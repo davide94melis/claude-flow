@@ -409,6 +409,11 @@
       - {db: FATTURE.DT_EMIS, code: Invoice.issueDate, mapped_in: [it.demo.of.fatturazione.InvoiceDao, it.demo.of.fatturazione.InvoiceService]}
     adjudication: human-gate
 
+# Link di navigazione (T-FE-02, 02b, 02c): il prefisso
+#   (?:(?!<!--|<%--).|<!--(?:(?!-->).)*-->|<%--(?:(?!--%>).)*--%>)*?
+# percorre il file solo fuori dai commenti o attraverso commenti completi: un link avvolto in un
+# commento HTML o JSP (sulla stessa riga o aperto piu' sopra) non e' piu' un arco del grafo e fa
+# cadere l'ancora; un commento completo altrove nella pagina no.
 # --- Frontend, batch e scambio file (Task 12) ------------------------------------------------
 # Nel JavaScript le funzioni stanno in colonna 0: `(?:(?!\nfunction\b).)*?` vuol dire "resta
 # dentro la funzione corrente" (si ferma alla dichiarazione della successiva), come nel Java.
@@ -458,8 +463,8 @@
   description: "Grafo di navigazione, primo salto: menu.jsp porta a ordini.jsp e a fatture.jsp con link veri (menu -> ordini -> ordine-dettaglio -> fatture)"
   file: code/fe/webapp/menu.jsp
   pattern: '(?sx)\A
-    (?= .*? <li>\s*<a\s+href="ordini\.jsp">[^<]+</a>\s*</li> )
-    (?= .*? <li>\s*<a\s+href="fatture\.jsp">[^<]+</a>\s*</li> )'
+    (?= (?:(?!<!--|<%--).|<!--(?:(?!-->).)*-->|<%--(?:(?!--%>).)*--%>)*? <li>\s*<a\s+href="ordini\.jsp">[^<]+</a>\s*</li> )
+    (?= (?:(?!<!--|<%--).|<!--(?:(?!-->).)*-->|<%--(?:(?!--%>).)*--%>)*? <li>\s*<a\s+href="fatture\.jsp">[^<]+</a>\s*</li> )'
   expect:
     kind: navigation-graph
     edges:
@@ -479,7 +484,7 @@
   pattern: '(?sx)\A
     (?= .*? \bOrderService\s+\w+\s*=\s*new\s+OrderService\(\)\s*; )
     (?= .*? \bList<Order>\s+\w+\s*=\s*\w+\.cerca\( )
-    (?= .*? <a\s+href="ordine-dettaglio\.jsp\?id=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
+    (?= (?:(?!<!--|<%--).|<!--(?:(?!-->).)*-->|<%--(?:(?!--%>).)*--%>)*? <a\s+href="ordine-dettaglio\.jsp\?id=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
   expect:
     kind: navigation-graph
     edge: {from: ordini.jsp, to: ordine-dettaglio.jsp, parameter: id}
@@ -493,7 +498,7 @@
   pattern: '(?sx)\A
     (?= .*? \bOrderService\s+\w+\s*=\s*new\s+OrderService\(\)\s*; )
     (?= .*? \bOrder\s+\w+\s*=\s*\w+\.findById\( )
-    (?= .*? <a\s+href="fatture\.jsp\?idOrdine=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
+    (?= (?:(?!<!--|<%--).|<!--(?:(?!-->).)*-->|<%--(?:(?!--%>).)*--%>)*? <a\s+href="fatture\.jsp\?idOrdine=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
   expect:
     kind: navigation-graph
     edge: {from: ordine-dettaglio.jsp, to: fatture.jsp, parameter: idOrdine}
