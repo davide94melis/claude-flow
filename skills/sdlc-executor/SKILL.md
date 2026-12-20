@@ -637,7 +637,7 @@ awk -v id="C-01" '
 
 Includi quell'estratto nel prompt del sottoagente con l'istruzione esplicita: **implementa ESATTAMENTE** lo schema request/response e i **codici errore** del contratto (nessuna deviazione), e **scrivi test di conformità** che verifichino schema e codici errore. FE e BE della stessa API implementano contro lo **stesso** `C-NN` → l'integrazione finale (PLAN, Wave Integrazione) è un **conformance-check**, non una riconciliazione ex-post.
 
-**File curati del profilo (`references/`)** — Usa `$REFS_PATH` solo se `[ -n "$CTX_ROOT" ] && [ -d "$REFS_PATH" ]` e `ls "$REFS_PATH"` mostra dei file (con `CTX_ROOT` vuoto diventerebbe `/references`: non leggerlo). Scegli quelli **pertinenti alla task** (stesso layer o stesso tipo di file, es. il controller gold-standard per una task controller) e aggiungili ai file di riferimento del prompt; non passare l'intera cartella. In `deep` gli stessi path vanno nel campo `file_riferimento` del sotto-lavoro.
+**File curati del profilo (`references/`)** — Le variabili shell non persistono tra una chiamata Bash e l'altra: nella STESSA chiamata del blocco «Contesto as-is» (che definisce `CTX_ROOT` e `$REFS_PATH`) aggiungi `[ -n "$CTX_ROOT" ] && [ -d "$REFS_PATH" ] && ls "$REFS_PATH"`; con `CTX_ROOT` vuoto non leggere nulla (diventerebbe `/references`). Se ci sono file, scegli quelli **pertinenti alla task** (stesso layer o stesso tipo di file, es. il controller gold-standard per una task controller), non l'intera cartella. I sottoagenti non vedono `$REFS_PATH`: passa i file scelti come **path assoluti già espansi**, sia nell'elenco del prompt sia, in `deep`, nel campo `file_riferimento` del sotto-lavoro (il workflow lo concatena alla lettera).
 
 Esempio di dispatch a un sottoagente:
 
@@ -661,7 +661,7 @@ Cosa fare:
 File di riferimento (leggi questi per capire le convenzioni):
 - <path>/repository/ExistingRepository.java
 - <path>/domain/ExistingEntity.java
-- <file pertinenti da $REFS_PATH, se presenti>
+- <file pertinenti da $REFS_PATH, se presenti: path assoluti già espansi>
 
 Requisiti dal gap report:
 [estratto rilevante dal gap report]

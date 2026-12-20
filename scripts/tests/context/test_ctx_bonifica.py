@@ -35,9 +35,21 @@ def test_executor_passes_curated_references(skill_text):
     text = skill_text("sdlc-executor")
     section = text[text.index("File di riferimento"):][:1500]
     assert "$REFS_PATH" in section
+    # l'istruzione (non solo la voce del template) sta fra l'intestazione e il template
+    rule = text[text.index("#### Come istruire un sottoagente"):text.index("File di riferimento")]
+    assert '[ -n "$CTX_ROOT" ]' in rule and "$REFS_PATH" in rule, "guard on empty CTX_ROOT missing"
+    assert "file_riferimento" in rule, "deep path (file_riferimento) missing"
+    assert "assolut" in rule, "sub-agents need absolute, already-expanded paths"
 
 
 def test_profile_setup_copies_references_per_mode(skill_text):
-    step7 = skill_text("sdlc-profile-setup").split("Verranno copiati", 1)[1][:1200]
+    text = skill_text("sdlc-profile-setup")
+    step7 = text.split("Verranno copiati", 1)[1][:1200]
     assert "<project_repo>/references" in step7          # standalone
     assert "<profiles_repo>/<nome>/references" in step7  # legacy
+    # ogni path sta nel proprio ramo di MODE, in questo ordine
+    step7 = text.split("Verranno copiati", 1)[1].split("## Step 8", 1)[0]
+    marks = ["MODE=standalone", "<project_repo>/references", "MODE=legacy",
+             "<profiles_repo>/<nome>/references"]
+    pos = [step7.find(m) for m in marks]
+    assert -1 not in pos and pos == sorted(pos), f"Step 7 branches out of order: {pos}"
