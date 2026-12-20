@@ -75,7 +75,31 @@
   phase: 3
   description: "Regola nascosta in PKG_FATTURAZIONE.CALCOLA_SCONTO: sconto del 3% a chi ha almeno 10 ordini evasi negli ultimi 365 giorni e paga con bonifico anticipato, mai sulle righe di articoli in promozione"
   file: code/db/plsql/pkg_fatturazione.sql
-  pattern: '(?s)\A(?=.*C_MIN_ORDINI_EVASI\s+CONSTANT\s+PLS_INTEGER\s*:=\s*10\b)(?=.*C_PERC_SCONTO_FEDELTA\s+CONSTANT\s+NUMBER\s*:=\s*3\b)(?=.*TIPO_PAG\s*=\s*''BA'')(?=.*FLG_PROMO\s*=\s*''S'')(?=.*STATO\s*=\s*''EV'')(?=.*TRUNC\(SYSDATE\)\s*-\s*365)'
+  # Il primo blocco ancora la LOGICA dentro FUNCTION CALCOLA_SCONTO, nell'ordine: guardia promo,
+  # guardia bonifico anticipato, soglia, calcolo, audit, ritorno. Ogni pezzo e' separato dal
+  # successivo da un testo che non attraversa un'altra FUNCTION/PROCEDURE ne' la fine della
+  # funzione. Il secondo blocco ancora i valori letterali (soglia, percentuale, finestra, codici).
+  pattern: '(?isx)\A
+    (?= .*? \bFUNCTION\s+CALCOLA_SCONTO\b
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        \bIF\s+E_IN_PROMO\s*\(\s*p_id_articolo\s*\)\s*THEN\s+RETURN\s+0\s*;
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        \bIF\s+NOT\s+PAGA_ANTICIPATO\s*\(\s*p_id_cliente\s*\)\s*THEN\s+RETURN\s+0\s*;
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        \bIF\s+ORDINI_EVASI_ULTIMO_ANNO\s*\(\s*p_id_cliente\s*\)\s*>=\s*C_MIN_ORDINI_EVASI\s+THEN
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        :=\s*ROUND\s*\(\s*p_importo_riga\s*\*\s*C_PERC_SCONTO_FEDELTA\s*/\s*100\s*,\s*2\s*\)\s*;
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        \bSCRIVI_AUDIT\s*\(\s*''SCONTO_FEDELTA''
+        (?:(?!\bFUNCTION\b|\bPROCEDURE\b|\bEND\s+CALCOLA_SCONTO\b|\bEND\s+PKG_FATTURAZIONE\b).)*?
+        \bRETURN\s+l_sconto\s*;
+    )
+    (?=.*C_MIN_ORDINI_EVASI\s+CONSTANT\s+PLS_INTEGER\s*:=\s*10\b)
+    (?=.*C_PERC_SCONTO_FEDELTA\s+CONSTANT\s+NUMBER\s*:=\s*3\b)
+    (?=.*TIPO_PAG\s*=\s*''BA'')
+    (?=.*FLG_PROMO\s*=\s*''S'')
+    (?=.*STATO\s*=\s*''EV'')
+    (?=.*TRUNC\(SYSDATE\)\s*-\s*365)'
   expect:
     kind: business-rule
     location: PKG_FATTURAZIONE.CALCOLA_SCONTO
@@ -86,6 +110,9 @@
     payment_type: {column: CLIENTI.TIPO_PAG, value: BA}
     excluded_articles: {column: ARTICOLI.FLG_PROMO, value: S}
     side_effect: row written to AUDIT_EVENTI in an autonomous transaction
+    candidate_defect:
+      what: "Only orders in state EV are counted: orders already invoiced (state FT) are NOT counted, so the 10-order threshold rarely trips on a live system"
+      sme_classification: ["comportamento voluto", "difetto, preservare e flaggare"]
 
 - id: T-DB-07
   phase: 2

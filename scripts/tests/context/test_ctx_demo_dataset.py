@@ -97,6 +97,43 @@ def test_trap_anchor(trap):
         assert stray == [], (trap["id"], stray)
 
 
+# Alterazioni della regola nascosta: ognuna, applicata in memoria al package, deve far
+# cadere l'ancora di T-DB-06. Un'ancora fatta di soli ingredienti sparsi nel file
+# resterebbe verde anche con la logica di CALCOLA_SCONTO rotta.
+RULE_MUTATIONS = {
+    "promo-guard-deleted": (r"IF\s+E_IN_PROMO\(p_id_articolo\)\s+THEN\s+RETURN\s+0;\s+END\s+IF;", ""),
+    "promo-guard-inverted": (r"IF\s+E_IN_PROMO\(", "IF NOT E_IN_PROMO("),
+    "bonifico-guard-deleted": (r"IF\s+NOT\s+PAGA_ANTICIPATO\(p_id_cliente\)\s+THEN\s+RETURN\s+0;\s+END\s+IF;", ""),
+    "bonifico-guard-inverted": (r"IF\s+NOT\s+PAGA_ANTICIPATO", "IF PAGA_ANTICIPATO"),
+    "threshold-made-strict": (r">=\s*C_MIN_ORDINI_EVASI", "> C_MIN_ORDINI_EVASI"),
+    "round-divisor-changed": (r"/\s*100,\s*2\)", "/ 10, 2)"),
+    "percent-constant-dropped": (r"\*\s*C_PERC_SCONTO_FEDELTA\s*/", "* 5 /"),
+    "audit-call-deleted": (r"(?s)SCRIVI_AUDIT\('SCONTO_FEDELTA'.*?l_sconto\);", ""),
+    "returns-zero": (r"RETURN\s+l_sconto;", "RETURN 0;"),
+    "function-renamed-everywhere": (r"CALCOLA_SCONTO", "CALCOLA_PREMIO"),
+    "function-renamed-in-body-only": (
+        r"(?s)(FUNCTION\s+CALCOLA_SCONTO\b.*?)FUNCTION\s+CALCOLA_SCONTO\b", r"\1FUNCTION CALCOLA_PREMIO"),
+    "threshold-literal-changed": (r"PLS_INTEGER(\s*):=(\s*)10;", r"PLS_INTEGER\1:=\g<2>9;"),
+    "percent-literal-changed": (r"NUMBER(\s+):=(\s*)3;", r"NUMBER\1:=\g<2>4;"),
+    "payment-code-changed": (r"TIPO_PAG\s*=\s*'BA'", "TIPO_PAG = 'BV'"),
+    "promo-flag-changed": (r"FLG_PROMO\s*=\s*'S'", "FLG_PROMO = 'N'"),
+    "state-changed": (r"STATO\s*=\s*'EV'", "STATO = 'FT'"),
+    "window-changed": (r"-\s*365\b", "- 364"),
+}
+
+
+@pytest.mark.parametrize("mutation", sorted(RULE_MUTATIONS))
+def test_hidden_rule_anchor_rejects_altered_logic(mutation):
+    trap = next(t for t in TRAPS if t["id"] == "T-DB-06")
+    original = (DATASET / trap["file"]).read_text("utf-8")
+    assert re.search(trap["pattern"], original, re.M), "baseline must match"
+
+    find, replace = RULE_MUTATIONS[mutation]
+    altered, applied = re.subn(find, replace, original, count=0 if mutation == "function-renamed-everywhere" else 1)
+    assert applied, f"mutation {mutation} does not apply to the package: update RULE_MUTATIONS"
+    assert re.search(trap["pattern"], altered, re.M) is None, mutation
+
+
 def _header_regex(opener: str, closer: str) -> re.Pattern[str]:
     tail = rf"\s*{re.escape(closer)}" if closer else ""
     return re.compile(rf"^{re.escape(opener)}\s*Rif\. ultima modifica: \S+{tail}$")
