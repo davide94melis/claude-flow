@@ -8,7 +8,7 @@ Ogni piano corrisponde a una o più delle nove attività del mazzo e produce sof
 
 | # | Piano | Attività del mazzo | Contenuto | Dipende da | Traguardo del mazzo | Stato |
 |---|---|---|---|---|---|---|
-| 01 | [Base: bonifica, contratti, codebase demo](2026-12-19-context-01-base.md) | 1 · 2 · 3 | B1-B4; schemi `claim`/`evidence`/`manifest`/`landscape` con validatore; `inject-asis-common.py`; dataset `ordini-fatturazione-brownfield` con storia git deterministica, fixture della fase 0 e trappole | — | 23 dic, *base pronta* | da eseguire |
+| 01 | [Base: bonifica, contratti, codebase demo](2026-12-19-context-01-base.md) | 1 · 2 · 3 | B1-B4; schemi `claim`/`evidence`/`manifest`/`landscape` con validatore; `inject-asis-common.py`; dataset `ordini-fatturazione-brownfield` con storia git deterministica, fixture della fase 0 e trappole | — | 23 dic, *base pronta* | **eseguito** il 2026-12-20 (`510a793..e430e7a`, 1330 test; ogni commit replicato su claude-flow) |
 | 02 | Pilota: `sdlc-asis-scan` + `sdlc-asis-backend` | 4 | inventario, grafo grezzo, `slice-plan.md` con ranking A/B e Divergenza; simboli, grafo, regole; `egress_guard` (invariante 3, D12); primo workflow `.js` con `node --check` in CI; golden della fase 1 e della fase 3 congelati dopo revisione umana | 01 | 28 dic, *pilota validato* | da scrivere |
 | 03 | `sdlc-asis-discovery` (fase 0, AS-IS MAP) | 5 | questionario, conduzione, trascrizione incrementale, degrado a tre gradini, generazione di `landscape.yaml` dai claim `topic: perimeter` | 01 | 29 dic | da scrivere |
 | 04a-e | Le cinque fasi: `db` · `frontend` · `integrations` · `capabilities` · `spec` | 6 | un piano per skill, sullo stampo del pilota; `spec` riusa il canale CLARIFY | 02 | 4 gen, *tutte le skill costruite* | da scrivere |
