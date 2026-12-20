@@ -386,10 +386,19 @@ git -C "$GIT_REPO_PATH" diff "$LAST_REVIEWER_SHA" HEAD -- "<path-a-CLARIFY.md>"
 3bis. **Cross-check bump AFU (stesso round)**: verifica che l'AFU sia stato rigenerato nello stesso round delle risposte:
 
    ```bash
-   AFU_FILE=$(ls "$BASE_PATH"/*/<dir>/requirements/AFU-*.md 2>/dev/null | head -1)
-   git -C "$GIT_REPO_PATH" log -1 --format="%h|%s|%ai" --grep="^\[solaria-update\]" -- "$AFU_FILE"
-   # versione/parent_version dal front-matter AFU
-   awk '/^---$/{c++; next} c==1' "$AFU_FILE" | grep -E "^versione:|^parent_version:"
+   # NB: escludi la copia EN — `AFU-<slug>.en.md` e' un MIRROR del primario e in ordine ASCII lo precede.
+   AFU_FILE=$(ls "$BASE_PATH"/*/<dir>/requirements/AFU-*.md 2>/dev/null | grep -v '\.en\.md$' | head -1) || true
+   # Guardia sul caso vuoto. Il `|| true` serve: senza, sotto `set -e -o pipefail` il glob senza match
+   # (o il `grep -v` che scarta l'unico file, il mirror .en) fa uscire la substitution con rc!=0 e lo step
+   # aborta PRIMA di arrivare qui, in silenzio. Il test `-z` copre la shell senza pipefail, dove AFU_FILE
+   # resta vuoto e i due comandi sotto girerebbero a vuoto (`git log` su pathspec vuoto, `awk` senza file).
+   if [ -z "$AFU_FILE" ]; then
+     echo "ATTENZIONE: nessun AFU primario trovato in \"$BASE_PATH\"/*/<dir>/requirements/AFU-*.md (il mirror AFU-*.en.md e' escluso di proposito). Cross-check bump AFU NON eseguibile: controlla BASE_PATH, <dir> e la presenza di requirements/. Non dedurne che il bump manchi: acquisisci comunque le risposte e segnala il disallineamento."
+   else
+     git -C "$GIT_REPO_PATH" log -1 --format="%h|%s|%ai" --grep="^\[solaria-update\]" -- "$AFU_FILE"
+     # versione/parent_version dal front-matter AFU
+     awk '/^---$/{c++; next} c==1' "$AFU_FILE" | grep -E "^versione:|^parent_version:"
+   fi
    ```
 
    - Se trovi il commit `[solaria-clarify]` sul CLARIFY **ma non** un `[solaria-update]` sull'AFU con `versione` incrementata → **avvisa l'utente**: "Round clarify incompleto lato Solaria: risposte presenti nel CLARIFY ma AFU non rigenerato/non bumpato. Acquisisco le risposte, ma segnalo il disallineamento — verifica con Solaria prima di procedere con sdlc-analyzer."

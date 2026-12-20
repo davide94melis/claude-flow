@@ -469,6 +469,10 @@ I mockup, **quando presenti**, vivono in `requirements/mockups/` perche' Solaria
 
 Leggi integralmente ogni documento MD convertito nella cartella `requirements/` (dentro la cartella del Piano). Per le immagini (mockup), usa Read sul file originale e descrivi nel dettaglio cosa vedi, mappando le UI ai componenti da implementare.
 
+**Filtra il set di documenti prima di leggerlo.** Non tutto cio' che sta in `requirements/` e' un documento di requisiti:
+- **Copie `.en`** — ogni `<nome>.en.md` (es. `AFU-<slug>.en.md`) e' un **mirror** tradotto del primario, **non** un documento aggiuntivo. Estrai i requisiti **solo dal primario** e ignora il mirror: leggerli entrambi farebbe comparire ogni `RB-…`/`AC-F…` due volte nella matrice di verifica (§3.3), in violazione della **Regola DRY nel consumo** (§3.1bis).
+- **`mockup-coherence-report.md` / `.en.md`** e **`a11y-report.md` / `.en.md`** (quest'ultimo presente solo se l'analista ha scelto di persisterlo) — sono **artefatti di record** prodotti dagli assessor Solaria sui mockup, non requisiti: non portano ID `RB-…`/`AC-…` e i loro rilievi non vanno trasformati in righe della matrice gap. Al massimo consultali come evidenza a supporto di un gap sui mockup.
+
 Da ogni documento, estrai:
 - Ogni requisito funzionale (cosa deve fare il sistema)
 - Ogni requisito tecnico (come deve farlo, vincoli, integrazioni)
@@ -483,7 +487,17 @@ Le AFU generate da Solaria con la struttura **feature-first** espongono anchor m
 1. **Front-matter YAML** (in testa a `requirements/AFU-<slug>.md`): leggi `nome`, `versione`, `parent_version` (se presente), `feature_index` (ID feature `F-01, F-02, ...`), `rule_index` (ID regola `RB-<AREA>-NN`).
 
    ```bash
-   AFU_FILE=$(ls "$BASE_PATH/todo"/<dir>/requirements/AFU-*.md 2>/dev/null | head -1)
+   # NB: escludi la copia EN — `AFU-<slug>.en.md` e' un MIRROR di `AFU-<slug>.md`, non un secondo
+   # documento, e in ordine ASCII precede il primario (quindi un `head -1` secco selezionerebbe l'inglese).
+   AFU_ANY=$(ls "$BASE_PATH/todo"/<dir>/requirements/AFU-*.md 2>/dev/null | head -1) || true
+   AFU_FILE=$(ls "$BASE_PATH/todo"/<dir>/requirements/AFU-*.md 2>/dev/null | grep -v '\.en\.md$' | head -1) || true
+   # Guardia: senza AFU primaria l'awk sotto girerebbe senza argomento file, leggerebbe stdin e
+   # fabbricherebbe un front-matter inesistente. Esci dallo snippet distinguendo i due casi.
+   if [ -z "$AFU_FILE" ] && [ -n "$AFU_ANY" ]; then
+     echo "STOP: in requirements/ c'e' solo la copia .en, manca l'AFU primaria AFU-<slug>.md - package Solaria incompleto: fermati e segnalalo all'utente." >&2; exit 1
+   elif [ -z "$AFU_FILE" ]; then
+     echo "NOTA: nessun AFU-*.md in requirements/ (Piano legacy / non-Solaria) - salta il parsing del front-matter e applica il 'Fallback AFU legacy (section-oriented)' descritto piu' sotto in questa stessa 3.1bis." >&2; exit 0
+   fi
    # Estrai il blocco front-matter (tra i primi due '---')
    awk '/^---$/{c++; next} c==1' "$AFU_FILE"
    ```

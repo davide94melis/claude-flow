@@ -328,6 +328,12 @@ Salva il nome. Verra' usato per creare la cartella `$BASE_PATH/todo/<YYYY-MM-DD>
 > Accetto MD, PDF, DOCX, XLSX, PPTX e immagini.
 
 > **Nota standalone**: se la Domanda 0 ha trovato e validato un manifest Solaria, questa domanda viene **skippata** — i file sono auto-popolati da `manifest.files[]` e si trovano gia' in `$BASE_PATH/todo/<plan>/requirements/` (inclusi i `requirements/mockups/` se presenti — i mockup sono opzionali). Il playbook test in `$BASE_PATH/todo/<plan>/tests/` non e' input della review (verra' usato in F2c).
+>
+> **Filtra `manifest.files[]` prima di usarlo come set di review.** Non tutto cio' che il manifest elenca e' un documento da rivedere:
+> - **Copie `.en`** — ogni `<nome>.en.<ext>` (es. `AFU-<slug>.en.md`) e' un **mirror** tradotto del primario, **non** un documento aggiuntivo. Rivedi **solo il primario** e ignora il mirror. Rivederli insieme farebbe apparire ogni `RB-…`/`AC-F…` due volte alla lettera e il **Check DRY** (§3.0) lo segnalerebbe come "Incoerenza": e' un falso positivo sistematico su ogni regola di business.
+> - **`mockup-coherence-report.md` / `.en.md`** e **`a11y-report.md` / `.en.md`** (quest'ultimo presente solo se l'analista ha scelto di persisterlo) — sono **artefatti di record** prodotti dagli assessor Solaria sui mockup, non requisiti. Non rivederli come documentazione funzionale; al massimo consultali come evidenza a supporto di un rilievo sui mockup.
+>
+> Il set di review e' quindi: l'**AFU primario** (`AFU-<slug>.md`, senza la copia `.en`), i **mockup** e gli eventuali documenti funzionali aggiuntivi forniti dall'utente.
 
 ### Domanda 3 — Codebase
 
@@ -409,7 +415,7 @@ Comunica all'utente lo stato della conversione:
 
 ### 3.0 — Riconoscimento struttura AFU (feature-first vs legacy)
 
-Prima dell'analisi, rileva la struttura dell'AFU in `requirements/AFU-*.md`:
+Prima dell'analisi, rileva la struttura dell'AFU in `requirements/AFU-*.md`, escludendo il mirror inglese `AFU-<slug>.en.md` — la detection si fa sempre sul documento primario:
 
 - **Feature-first**: ha front-matter YAML (`feature_index`, `rule_index`) e la §6 "Indice di copertura canoniche". In questo caso:
   - **Ancora ogni rilievo a un ID**: il campo "Dove" di ogni problema usa `F-NN` (feature), `RB-<AREA>-NN` (regola) o `AC-FNN-NN` (criterio), non "sezione/pagina".
