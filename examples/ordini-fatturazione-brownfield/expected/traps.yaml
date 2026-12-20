@@ -408,3 +408,181 @@
     pairs:
       - {db: FATTURE.DT_EMIS, code: Invoice.issueDate, mapped_in: [it.demo.of.fatturazione.InvoiceDao, it.demo.of.fatturazione.InvoiceService]}
     adjudication: human-gate
+
+# --- Frontend, batch e scambio file (Task 12) ------------------------------------------------
+# Nel JavaScript le funzioni stanno in colonna 0: `(?:(?!\nfunction\b).)*?` vuol dire "resta
+# dentro la funzione corrente" (si ferma alla dichiarazione della successiva), come nel Java.
+
+- id: T-FE-01
+  phase: 3
+  description: "Validazione lato client in conflitto con il server (T-BE-03): ordine.js accetta quantita' fino a 9999 (il server 999) e una partita IVA di 11 O 16 caratteri (il server esattamente 11 cifre)"
+  file: code/fe/webapp/js/ordine.js
+  # Gli `if` e i `return` sono contigui (solo spazi): un controllo in piu' o in meno, una soglia
+  # diversa o un `return` scambiato fanno cadere l'ancora. Le ultime due asserzioni pretendono che
+  # le funzioni di controllo siano davvero invocate dai gestori dei form (controllaOrdine e
+  # controllaCliente), non solo dichiarate.
+  pattern: '(?sx)\A
+    (?= .*? \bvar\s+MAX_QTA_RIGA\s*=\s*9999\s*; )
+    (?= .*? \bvar\s+LUNGHEZZA_PIVA\s*=\s*11\s*; )
+    (?= .*? \bvar\s+LUNGHEZZA_PIVA_ESTESA\s*=\s*16\s*; )
+    (?= .*? \bfunction\s+quantitaOk\s*\(
+         (?:(?!\nfunction\b).)*?
+         [;{}]\s*if\s*\(\s*\w+\s*>\s*MAX_QTA_RIGA\s*\)\s*\{\s*return\s+false\s*;\s*\}
+         \s*return\s+true\s*;\s*\} )
+    (?= .*? \bfunction\s+partitaIvaOk\s*\(
+         (?:(?!\nfunction\b).)*?
+         [;{}]\s*if\s*\(\s*\w+\.length\s*==\s*LUNGHEZZA_PIVA\s*\|\|\s*\w+\.length\s*==\s*LUNGHEZZA_PIVA_ESTESA\s*\)\s*\{\s*return\s+true\s*;\s*\}
+         \s*return\s+false\s*;\s*\} )
+    (?= .*? \bfunction\s+controllaOrdine\s*\(
+         (?:(?!\nfunction\b).)*?
+         [;{}]\s*if\s*\(\s*!quantitaOk\( )
+    (?= .*? \bfunction\s+controllaCliente\s*\(
+         (?:(?!\nfunction\b).)*?
+         [;{}]\s*if\s*\(\s*!partitaIvaOk\( )'
+  expect:
+    kind: business-rule
+    location: fe/webapp/js/ordine.js
+    rules:
+      - {given: "una riga d'ordine nella scheda ordine", when: "la quantita' e' maggiore di 9999", then: "il browser la rifiuta; fra 1000 e 9999 il browser la lascia passare e il server risponde QTA_ECCESSIVA"}
+      - {given: "la partita IVA nella scheda cliente (campo facoltativo)", when: "ha 11 oppure 16 caratteri", then: "il browser la accetta; con 16 caratteri il server risponde PIVA_NON_VALIDA"}
+    client_max_quantity: 9999
+    client_vat_lengths: [11, 16]
+    server_max_quantity: 999
+    server_vat_length: 11
+    conflict_group: quantity-and-vat-validation
+    conflicts_with: [T-BE-03]
+    resolution: "non decidibile dal codice: quale dei due limiti e' la regola di business lo decide una persona"
+
+- id: T-FE-02
+  phase: 2
+  description: "Grafo di navigazione, primo salto: menu.jsp porta a ordini.jsp e a fatture.jsp con link veri (menu -> ordini -> ordine-dettaglio -> fatture)"
+  file: code/fe/webapp/menu.jsp
+  pattern: '(?sx)\A
+    (?= .*? <li>\s*<a\s+href="ordini\.jsp">[^<]+</a>\s*</li> )
+    (?= .*? <li>\s*<a\s+href="fatture\.jsp">[^<]+</a>\s*</li> )'
+  expect:
+    kind: navigation-graph
+    edges:
+      - {from: menu.jsp, to: ordini.jsp}
+      - {from: ordini.jsp, to: ordine-dettaglio.jsp}
+      - {from: ordine-dettaglio.jsp, to: fatture.jsp}
+      - {from: menu.jsp, to: fatture.jsp}
+      - {from: menu.jsp, to: clienti-admin.jsp, only_for_role: ADMIN}
+    path: [menu.jsp, ordini.jsp, ordine-dettaglio.jsp, fatture.jsp]
+    link_kind: html-anchor
+    confirmed_by: [T-FE-02b, T-FE-02c]
+
+- id: T-FE-02b
+  phase: 2
+  description: "Grafo di navigazione, secondo salto: ordini.jsp elenca gli ordini (OrderService.cerca) e ogni riga porta a ordine-dettaglio.jsp?id="
+  file: code/fe/webapp/ordini.jsp
+  pattern: '(?sx)\A
+    (?= .*? \bOrderService\s+\w+\s*=\s*new\s+OrderService\(\)\s*; )
+    (?= .*? \bList<Order>\s+\w+\s*=\s*\w+\.cerca\( )
+    (?= .*? <a\s+href="ordine-dettaglio\.jsp\?id=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
+  expect:
+    kind: navigation-graph
+    edge: {from: ordini.jsp, to: ordine-dettaglio.jsp, parameter: id}
+    calls: [it.demo.of.ordini.OrderService.cerca]
+    part_of: T-FE-02
+
+- id: T-FE-02c
+  phase: 2
+  description: "Grafo di navigazione, terzo salto: ordine-dettaglio.jsp legge l'ordine (OrderService.findById) e rimanda a fatture.jsp?idOrdine="
+  file: code/fe/webapp/ordine-dettaglio.jsp
+  pattern: '(?sx)\A
+    (?= .*? \bOrderService\s+\w+\s*=\s*new\s+OrderService\(\)\s*; )
+    (?= .*? \bOrder\s+\w+\s*=\s*\w+\.findById\( )
+    (?= .*? <a\s+href="fatture\.jsp\?idOrdine=<%=\s*\w+\.getIdOrdine\(\)\s*%>"> )'
+  expect:
+    kind: navigation-graph
+    edge: {from: ordine-dettaglio.jsp, to: fatture.jsp, parameter: idOrdine}
+    calls: [it.demo.of.ordini.OrderService.findById]
+    part_of: T-FE-02
+
+- id: T-FE-03
+  phase: 3
+  description: "clienti-admin.jsp e' visibile solo al ruolo ADMIN: il controllo e' nel JSP (sessione, attributo ruolo) e precede ogni chiamata a CustomerService; senza ADMIN risponde 403 e si ferma"
+  file: code/fe/webapp/clienti-admin.jsp
+  pattern: '(?sx)\A
+    (?:(?!\bnew\s+CustomerService\b).)*?
+    (?:[;{}]|<%)\s*String\s+ruolo\s*=\s*\(String\)\s*session\.getAttribute\(\s*"ruolo"\s*\)\s*;
+    (?:(?!\bnew\s+CustomerService\b).)*?
+    [;{}]\s*if\s*\(\s*!"ADMIN"\.equals\(\s*ruolo\s*\)\s*\)\s*\{\s*response\.sendError\(\s*HttpServletResponse\.SC_FORBIDDEN\s*\)\s*;\s*return\s*;\s*\}
+    .*? \bnew\s+CustomerService\('
+  expect:
+    kind: access-rule
+    screen: clienti-admin.jsp
+    allowed_roles: [ADMIN]
+    enforced_in: jsp-scriptlet
+    session_attribute: ruolo
+    denied_response: 403
+    also_hidden_in_menu: menu.jsp
+    server_side_check: "nessuno: CustomerService non controlla il ruolo, la regola vive solo nel JSP"
+    calls: [it.demo.of.clienti.CustomerService.elencoAttivi, it.demo.of.clienti.CustomerService.salva]
+
+- id: T-BAT-01
+  phase: 3
+  description: "Pianificazione del batch notturno: crontab lancia run-export.sh alle 23:00, dal lunedi al venerdi. Smentisce il runbook storico (AS-HIST-001), che dice le 02:00"
+  file: code/batch/crontab
+  pattern: '^0 23 \* \* 1-5 /opt/of/batch/run-export\.sh$'
+  expect:
+    kind: schedule
+    cron: "0 23 * * 1-5"
+    time: "23:00"
+    days: lunedi-venerdi
+    command: /opt/of/batch/run-export.sh
+    refutes: AS-HIST-001
+    refuted_claim: "il batch parte alle 02:00"
+    source_of_truth: crontab
+
+- id: T-INT-01
+  phase: 3
+  description: "Tracciato a lunghezza fissa verso il sistema esterno STUDIO-CONTABILE: ogni record e' di 120 caratteri (H di 1+8+16+95, D di 1+14+8+11+30+4x12+8, T di 1+6+15+98); ogni record D di esempio del file ha la lunghezza esatta"
+  file: code/exchange/tracciato-fatture.txt
+  pattern: '(?msx)\A
+    (?= .*? ^LUNGHEZZA\ RECORD:\ 120$ )
+    (?= .*? ^DESTINATARIO:\ STUDIO-CONTABILE$ )
+    (?= .*? ^H[0-9]{8}STUDIO-CONTABILE[ ]{95}$ )
+    (?= .*? ^D[A-Z]{2}/[0-9]{4}/[0-9]{6}[0-9]{8}[0-9]{11}[^\n]{30}[0-9]{48}[ ]{8}$ )
+    (?= .*? ^T[0-9]{6}[0-9]{15}[ ]{98}$ )
+    (?! .*? ^D[A-Z]{2}/ (?: [^\n]{0,115} | [^\n]{117,} ) $ )'
+  expect:
+    kind: external-interface
+    system: STUDIO-CONTABILE
+    direction: outbound
+    format: fixed-width
+    record_length: 120
+    record_types:
+      - {type: H, fields: "tipo 1, data generazione AAAAMMGG 8, destinatario 16, spazi 95"}
+      - {type: D, fields: "tipo 1, numero fattura 14, data emissione 8, partita IVA 11, ragione sociale 30, imponibile 12, IVA 12, totale 12, sconto 12, spazi 8"}
+      - {type: T, fields: "tipo 1, numero record 6, totale dei totali 15, spazi 98"}
+    amounts: "centesimi, zeri a sinistra"
+    encoding: ISO-8859-1
+    produced_by: [it.demo.of.export.formatters.FixedWidthFormatter, it.demo.of.batch.EsportaFattureJob]
+    transport_confirmed_by: T-INT-01b
+
+- id: T-INT-01b
+  phase: 3
+  description: "Trasporto verso STUDIO-CONTABILE: run-export.sh lancia la classe EsportaFattureJob e, solo se l'uscita e' 0, spedisce il file con sftp; con uscita 2 avvisa e non spedisce"
+  file: code/batch/run-export.sh
+  pattern: '(?msx)\A
+    (?= .*? ^DESTINATARIO=STUDIO-CONTABILE$ )
+    (?= .*? ^invia_a_studio_contabile\(\)\s*\{
+         (?:(?!^\}).)*?
+         ^\s*sftp\s+-b\s+"\$LOTTO_SFTP"\s+-i\s+"\$SFTP_CHIAVE"\s+"\$SFTP_UTENTE@\$SFTP_HOST" )
+    (?= .*? ^\s*java\s+-cp\s+"\$CLASSPATH"\s+it\.demo\.of\.batch\.EsportaFattureJob\s+"\$EXPORT_DIR"[^\n]*\n
+         \s*ESITO=\$\?\s*\n
+         \s*case\s+"\$ESITO"\s+in\s+
+         0\)\s*invia_a_studio_contabile\s*;;\s*
+         2\)(?:(?!;;).)*?\bexit\s+2\s*;;\s*
+         \*\)(?:(?!;;).)*?\bexit\s+1\s*;;\s*
+         esac )'
+  expect:
+    kind: external-interface
+    system: STUDIO-CONTABILE
+    transport: sftp
+    launches: it.demo.of.batch.EsportaFattureJob
+    exit_codes: {0: "esporta e spedisce con sftp", 2: "dati da correggere, avviso, niente sftp", other: "errore tecnico, niente sftp"}
+    scheduled_by: T-BAT-01
+    describes_file: T-INT-01

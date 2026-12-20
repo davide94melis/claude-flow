@@ -1,0 +1,50 @@
+TRACCIATO FATTURE - ESPORTAZIONE NOTTURNA VERSO LO STUDIO CONTABILE
+=====================================================================
+
+Sistema esterno ........ STUDIO-CONTABILE (studio contabile del distributore)
+Direzione .............. in uscita: il batch scrive il file, run-export.sh lo spedisce con sftp
+Nome del file .......... FATTURE_AAAAMMGG.txt  (AAAAMMGG = giorno della generazione)
+Codifica ............... ISO-8859-1, fine riga CRLF, un record per riga
+Produttore ............. it.demo.of.batch.EsportaFattureJob (formatter FixedWidthFormatter)
+
+LUNGHEZZA RECORD: 120
+DESTINATARIO: STUDIO-CONTABILE
+
+Ogni record e' lungo esattamente 120 caratteri: i campi sono incolonnati, i testi sono
+allineati a sinistra e completati con spazi (quelli piu' lunghi vengono troncati), gli
+importi sono in centesimi, allineati a destra e completati con zeri a sinistra. Nessun
+separatore fra i campi. Il primo carattere dice il tipo di record.
+
+Un file contiene un record H, tanti record D quante sono le fatture, un record T.
+
+RECORD H - intestazione
+  pos   1       tipo, sempre H                                     (1)
+  pos   2 -   9 data di generazione AAAAMMGG                       (8)
+  pos  10 -  25 destinatario, sempre STUDIO-CONTABILE              (16)
+  pos  26 - 120 spazi                                              (95)
+
+RECORD D - una fattura
+  pos   1       tipo, sempre D                                     (1)
+  pos   2 -  15 numero fattura, es. FT/2024/000123                 (14)
+  pos  16 -  23 data di emissione AAAAMMGG                         (8)
+  pos  24 -  34 partita IVA del cliente                            (11)
+  pos  35 -  64 ragione sociale del cliente                        (30)
+  pos  65 -  76 imponibile in centesimi                            (12)
+  pos  77 -  88 IVA in centesimi                                   (12)
+  pos  89 - 100 totale fattura in centesimi                        (12)
+  pos 101 - 112 sconto in centesimi                                (12)
+  pos 113 - 120 spazi                                              (8)
+
+RECORD T - chiusura
+  pos   1       tipo, sempre T                                     (1)
+  pos   2 -   7 numero dei record D del file                       (6)
+  pos   8 -  22 somma dei totali fattura in centesimi              (15)
+  pos  23 - 120 spazi                                              (98)
+
+Un importo negativo non e' ammesso dal tracciato: il formatter si ferma con un errore.
+
+ESEMPIO (dati inventati)
+H20241115STUDIO-CONTABILE                                                                                               
+DFT/2024/0001232024111401234567897Ferramenta Rossi Srl          000000100000000000022000000000122000000000000000        
+DFT/2024/0001242024111409876543217Idraulica Bianchi Snc         000000024550000000005401000000029951000000003000        
+T000002000000000151951                                                                                                  

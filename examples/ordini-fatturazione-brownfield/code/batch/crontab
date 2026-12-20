@@ -1,0 +1,9 @@
+# Rif. ultima modifica: OF-2019
+# crontab dell'utente "ofbatch" sul server applicativo (si installa con: crontab crontab).
+# Un solo lavoro: l'esportazione notturna delle fatture verso lo studio contabile.
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=ced-ordini@example.com
+#
+# minuto ora giorno-del-mese mese giorno-della-settimana comando
+0 23 * * 1-5 /opt/of/batch/run-export.sh

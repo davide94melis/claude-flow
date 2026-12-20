@@ -134,7 +134,8 @@ def test_hidden_rule_anchor_rejects_altered_logic(mutation):
     assert re.search(trap["pattern"], altered, re.M) is None, mutation
 
 
-# Alterazioni della logica del backend (T-BE-03/05/06/07/08): come RULE_MUTATIONS, ma sul Java.
+# Alterazioni della logica del backend (T-BE-03/05/06/07/08) e, piu' sotto, di frontend, batch e
+# scambio file: come RULE_MUTATIONS, ma sul Java.
 # Ogni voce e' (trap, nome, cerca, sostituisci, tutte, deve_restare_verde). Le alterazioni
 # "naturali" (soglia diversa, controllo dimenticato, istruzione non eseguita, catch che inghiotte,
 # commento al posto del codice) devono far cadere l'ancora; i controlli `keeps` (solo
@@ -245,8 +246,81 @@ BACKEND_MUTATIONS = [
 ]
 
 
-@pytest.mark.parametrize("mutation", BACKEND_MUTATIONS, ids=lambda m: f"{m[0]}-{m[1]}")
-def test_backend_anchor_tracks_the_rule_it_guards(mutation):
+# Alterazioni di frontend, batch e scambio file (T-FE-*, T-BAT-01, T-INT-01*): stesso meccanismo del
+# backend. T-FE-01 e' il lato client del conflitto con T-BE-03: portare il limite a 999 o togliere
+# il ramo da 16 caratteri vuol dire che il conflitto sparisce, e l'ancora deve accorgersene.
+FRONTEND_MUTATIONS = [
+    # T-FE-01: quantita' <= 9999, partita IVA di 11 o 16 caratteri
+    _mut("T-FE-01", "qty-limit-aligned-to-server", r"MAX_QTA_RIGA = 9999", "MAX_QTA_RIGA = 999"),
+    _mut("T-FE-01", "qty-limit-changed", r"MAX_QTA_RIGA = 9999", "MAX_QTA_RIGA = 99999"),
+    _mut("T-FE-01", "qty-check-inclusive", r"qta > MAX_QTA_RIGA", "qta >= MAX_QTA_RIGA"),
+    _mut("T-FE-01", "qty-check-deleted",
+         r"\n\s+if \(qta > MAX_QTA_RIGA\) \{\s+return false;\s+\}", ""),
+    _mut("T-FE-01", "qty-over-limit-accepted",
+         r"(qta > MAX_QTA_RIGA\) \{\s+)return false;", r"\1return true;"),
+    _mut("T-FE-01", "qty-check-commented-out",
+         r"if \(qta > MAX_QTA_RIGA\) \{", "// if (qta > MAX_QTA_RIGA) {\n    if (false) {"),
+    _mut("T-FE-01", "piva-16-branch-removed",
+         r"\s*\|\|\s*piva\.length == LUNGHEZZA_PIVA_ESTESA", ""),
+    _mut("T-FE-01", "piva-16-length-changed", r"LUNGHEZZA_PIVA_ESTESA = 16", "LUNGHEZZA_PIVA_ESTESA = 15"),
+    _mut("T-FE-01", "piva-11-length-changed", r"LUNGHEZZA_PIVA = 11", "LUNGHEZZA_PIVA = 10"),
+    _mut("T-FE-01", "piva-16-and-11-both-required",
+         r"LUNGHEZZA_PIVA \|\| piva", "LUNGHEZZA_PIVA && piva"),
+    _mut("T-FE-01", "piva-any-length-accepted",
+         r"(LUNGHEZZA_PIVA_ESTESA\) \{\s+return true;\s+\}\s+)return false;", r"\1return true;"),
+    _mut("T-FE-01", "order-form-skips-qty-check", r"if \(!quantitaOk\(", "if (quantitaOk("),
+    _mut("T-FE-01", "customer-form-skips-piva-check", r"if \(!partitaIvaOk\(", "if (partitaIvaOk("),
+    _mut("T-FE-01", "keeps-reformatted-qty-check",
+         r"if \(qta > MAX_QTA_RIGA\) \{", "if (qta > MAX_QTA_RIGA)\n    {", keeps=True),
+    _mut("T-FE-01", "keeps-reworded-message", r"Quantita' non valida", "Quantita' errata", keeps=True),
+    # T-FE-02: archi del grafo di navigazione
+    _mut("T-FE-02", "menu-orders-link-retargeted", r'href="ordini\.jsp"', 'href="ordine.jsp"'),
+    _mut("T-FE-02", "menu-invoices-link-retargeted", r'href="fatture\.jsp"', 'href="fattura.jsp"'),
+    _mut("T-FE-02", "menu-orders-entry-removed", r'<li>\s*<a href="ordini\.jsp">[^<]+</a>\s*</li>', ""),
+    _mut("T-FE-02b", "list-detail-link-retargeted", r"ordine-dettaglio\.jsp\?id=", "ordine-dettaglio.jsp?ordine="),
+    _mut("T-FE-02b", "list-does-not-query", r"\.cerca\(", ".trova("),
+    _mut("T-FE-02c", "detail-invoice-link-retargeted", r"fatture\.jsp\?idOrdine=", "fatture.jsp?ordine="),
+    _mut("T-FE-02c", "detail-does-not-read-order", r"\.findById\(", ".carica("),
+    # T-FE-03: schermata riservata al ruolo ADMIN, controllo nel JSP e prima di ogni chiamata al servizio
+    _mut("T-FE-03", "role-changed", r'"ADMIN"\.equals', '"UTENTE".equals'),
+    _mut("T-FE-03", "check-inverted", r'if \(!"ADMIN"\.equals', 'if ("ADMIN".equals'),
+    _mut("T-FE-03", "check-deleted",
+         r'\n\s+if \(!"ADMIN"\.equals\(ruolo\)\) \{.*?return;\s+\}', ""),
+    _mut("T-FE-03", "denied-but-continues", r"(SC_FORBIDDEN\);\s+)return;", r"\1"),
+    _mut("T-FE-03", "denied-with-other-status", r"SC_FORBIDDEN", "SC_NOT_FOUND"),
+    _mut("T-FE-03", "role-taken-from-request",
+         r'\(String\) session\.getAttribute\("ruolo"\)', 'request.getParameter("ruolo")'),
+    _mut("T-FE-03", "check-moved-after-service",
+         r'(\n\s+String ruolo = .*?;)(.*?)(\n\s+if \(!"ADMIN"\.equals\(ruolo\)\) \{.*?return;\s+\})',
+         r"\1\n    CustomerService prima = new CustomerService();\2\3"),
+    _mut("T-FE-03", "keeps-reformatted-check",
+         r'if \(!"ADMIN"\.equals\(ruolo\)\) \{', 'if (!"ADMIN".equals(ruolo))\n    {', keeps=True),
+    # T-BAT-01: pianificazione del batch
+    _mut("T-BAT-01", "hour-changed-to-runbook-value", r"(?m)^0 23 ", "0 2 "),
+    _mut("T-BAT-01", "minute-changed", r"(?m)^0 23 ", "30 23 "),
+    _mut("T-BAT-01", "weekdays-widened", r" 1-5 /opt", " * /opt"),
+    _mut("T-BAT-01", "script-path-changed", r"/opt/of/batch/run-export\.sh", "/opt/of/batch/run-export2.sh"),
+    _mut("T-BAT-01", "entry-commented-out", r"(?m)^0 23 ", "# 0 23 "),
+    # T-INT-01: tracciato di 120 caratteri verso STUDIO-CONTABILE
+    _mut("T-INT-01", "declared-length-changed", r"LUNGHEZZA RECORD: 120", "LUNGHEZZA RECORD: 100"),
+    _mut("T-INT-01", "recipient-changed", r"DESTINATARIO: STUDIO-CONTABILE", "DESTINATARIO: STUDIO-ALTRO"),
+    _mut("T-INT-01", "header-record-one-char-short", r"(?m)^(H\d{8}STUDIO-CONTABILE) ", r"\1"),
+    _mut("T-INT-01", "detail-record-one-char-long", r"(?m)^(D[^\n]{119})$", r"\1 "),
+    _mut("T-INT-01", "trailer-record-one-char-short", r"(?m)^(T\d{21}) ", r"\1"),
+    # T-INT-01b: trasporto sftp, solo a uscita 0
+    _mut("T-INT-01b", "sftp-replaced-by-scp", r"sftp -b", "scp -b"),
+    _mut("T-INT-01b", "recipient-changed", r"(?m)^DESTINATARIO=STUDIO-CONTABILE", "DESTINATARIO=ALTRO"),
+    _mut("T-INT-01b", "wrong-batch-class", r'EsportaFattureJob "\$EXPORT_DIR"', 'EsportaFatture "$EXPORT_DIR"'),
+    _mut("T-INT-01b", "abort-exit-code-lost", r"exit 2 ;;", "exit 0 ;;"),
+    _mut("T-INT-01b", "ships-on-any-exit-code", r"(\n\s+)0\) invia_a_studio_contabile ;;", r"\1*) invia_a_studio_contabile ;;"),
+    _mut("T-INT-01b", "exit-status-not-captured", r"ESITO=\$\?", "ESITO=0"),
+]
+
+
+@pytest.mark.parametrize(
+    "mutation", BACKEND_MUTATIONS + FRONTEND_MUTATIONS, ids=lambda m: f"{m[0]}-{m[1]}"
+)
+def test_anchor_tracks_the_logic_it_guards(mutation):
     trap_id, name, find, replace, all_, keeps = mutation
     trap = next(t for t in TRAPS if t["id"] == trap_id)
     original = (DATASET / trap["file"]).read_text("utf-8")
@@ -332,3 +406,48 @@ def test_seed_personal_data_is_fake_but_well_formed():
     codici = re.findall(r"\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b", text)
     assert "RSSMRA80A01H501U" in codici
     assert [c for c in codici if _codice_fiscale_check_char(c[:15]) != c[15]] == []
+
+
+# --- Volume e contratto delle schermate (Task 12) ---------------------------------------------
+
+def test_demo_loc_in_range():
+    n = sum(1 for p in (DATASET / "code").rglob("*") if p.is_file()
+            for line in p.read_text("utf-8").splitlines() if line.strip())
+    assert 3000 <= n <= 5000, n     # spec §6: ~3-5k LOC
+
+
+BE_SOURCES = CODE / "be" / "src" / "main" / "java" / "it" / "demo" / "of"
+SERVICE_DIRS = {"OrderService": "ordini", "InvoiceService": "fatturazione", "CustomerService": "clienti"}
+
+
+def _public_methods(service: str) -> set[str]:
+    text = (BE_SOURCES / SERVICE_DIRS[service] / f"{service}.java").read_text("utf-8")
+    return set(re.findall(r"^    public\s+(?:[\w<>\[\], ?]+?\s+)(\w+)\s*\(", text, re.M))
+
+
+def test_screens_call_only_public_service_entry_points():
+    """Ogni `x.metodo(` su una variabile di tipo *Service nei JSP esiste davvero, pubblico, nel servizio."""
+    jsps = sorted((CODE / "fe" / "webapp").glob("*.jsp"))
+    assert {p.name for p in jsps} == {
+        "menu.jsp", "ordini.jsp", "ordine-dettaglio.jsp", "fatture.jsp", "clienti-admin.jsp"}
+    calls = 0
+    for jsp in jsps:
+        text = jsp.read_text("utf-8")
+        for service, var in re.findall(r"\b(\w+Service)\s+(\w+)\s*=\s*new\s+\1\(\)", text):
+            assert service in SERVICE_DIRS, (jsp.name, service)
+            for method in re.findall(rf"\b{var}\.(\w+)\(", text):
+                calls += 1
+                assert method in _public_methods(service), (jsp.name, service, method)
+    assert calls >= 12, calls
+
+
+def test_batch_script_launches_the_real_job_class_and_the_tracciato_matches_the_formatter():
+    script = (CODE / "batch" / "run-export.sh").read_text("utf-8")
+    job = (BE_SOURCES / "batch" / "EsportaFattureJob.java").read_text("utf-8")
+    assert "package it.demo.of.batch;" in job and "class EsportaFattureJob" in job
+    assert "it.demo.of.batch.EsportaFattureJob" in script
+    formatter = (BE_SOURCES / "export" / "formatters" / "FixedWidthFormatter.java").read_text("utf-8")
+    assert "LUNGHEZZA_RECORD = 120" in formatter
+    tracciato = (CODE / "exchange" / "tracciato-fatture.txt").read_text("utf-8")
+    records = [l for l in tracciato.splitlines() if re.match(r"^[HDT](?:[0-9A-Z]|[ ])", l) and len(l) >= 100]
+    assert records and {len(r) for r in records} == {120}, sorted({len(r) for r in records})
