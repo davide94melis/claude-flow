@@ -299,6 +299,60 @@ def test_unicode_line_separator_inside_a_string_does_not_shift_line_numbers(tmp_
     assert [number for number, _ in errors] == [2]
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_standard_json_constant_is_a_line_error_not_a_value(tmp_path, constant):
+    # R16: json.loads accepts these by default, but they are not JSON for any ECMA consumer.
+    path = _jsonl(
+        tmp_path,
+        '{"id": "a", "rev": 1}\n'
+        f'{{"id": "b", "rev": 1, "confidence": {constant}}}\n'
+        f'{{"id": "c", "rev": 1, "nested": {{"list": [1, {constant}]}}}}\n'
+        '{"id": "d", "rev": 1}\n',
+    )
+    rows, errors = read_jsonl(path)
+    assert [row.data["id"] for row in rows] == ["a", "d"]
+    assert [row.line for row in rows] == [1, 4]
+    expected = f"invalid JSON: non-standard constant {constant}"
+    assert errors == [(2, expected), (3, expected)]
+
+
+@pytest.fixture
+def int_digit_limit():
+    """Pin the interpreter's int<->str digit limit to its default (4300) for the test."""
+    import sys
+
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        yield 4300
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+def test_oversized_integer_line_is_a_line_error_not_a_crash(tmp_path, int_digit_limit):
+    huge = "9" * (int_digit_limit + 700)
+    path = _jsonl(
+        tmp_path,
+        '{"id": "a", "rev": 1}\n'
+        f'{{"id": "b", "rev": 1, "count": {huge}}}\n'
+        '{"id": "c", "rev": 1}\n',
+    )
+    rows, errors = read_jsonl(path)
+    assert [row.data["id"] for row in rows] == ["a", "c"]
+    assert [row.line for row in rows] == [1, 3]
+    assert [number for number, _ in errors] == [2]
+    assert errors[0][1].startswith("invalid JSON: ")
+
+
+def test_syntax_error_keeps_its_decode_message_and_column(tmp_path):
+    # the JSONDecodeError branch still comes first: a plain syntax error is not "non-standard".
+    rows, errors = read_jsonl(_jsonl(tmp_path, '{"id": "a", "rev": }\n'))
+    assert rows == []
+    assert errors[0][0] == 1
+    assert "column" in errors[0][1]
+    assert "non-standard" not in errors[0][1]
+
+
 def test_empty_file_gives_no_rows_and_no_errors(tmp_path):
     assert read_jsonl(_jsonl(tmp_path, "")) == ([], [])
 
@@ -364,6 +418,26 @@ def test_projection_of_no_rows_is_empty():
     assert project_last_rev([]) == {}
 
 
+def test_projection_returns_an_integer_valued_float_rev_row():
+    # R17: the schema accepts 2.0 as an integer; the newer revision must not vanish.
+    rows = [_row(1, id="a", rev=1, tag="old"), _row(2, id="a", rev=2.0, tag="new")]
+    projected = project_last_rev(rows)
+    assert projected["a"] is rows[1].data
+    assert projected["a"]["tag"] == "new"
+
+
+def test_integer_valued_float_rev_is_ordered_as_its_integer():
+    rows = [_row(1, id="a", rev=2.0, tag="float"), _row(2, id="a", rev=1, tag="int")]
+    assert project_last_rev(rows)["a"]["tag"] == "float"
+
+
+def test_non_integer_float_rev_is_still_skipped_by_projection():
+    rows = [_row(1, id="a", rev=1, tag="int"), _row(2, id="a", rev=1.5, tag="fraction")]
+    assert project_last_rev(rows)["a"]["tag"] == "int"
+    # NaN and infinity are not integer-valued either
+    assert project_last_rev([_row(1, id="a", rev=float("nan")), _row(2, id="b", rev=float("inf"))]) == {}
+
+
 # ---------------------------------------------------------------------------
 # ledger - revision order
 # ---------------------------------------------------------------------------
@@ -410,7 +484,7 @@ def test_revision_errors_skip_rows_without_a_usable_id_or_rev():
         _row(4, id="a", rev="1"),
         _row(5, id="a", rev=True),
         _row(6, id="a", rev=1),
-        _row(7, id="a", rev=1.0),
+        _row(7, id="a", rev=1.5),
         _row(8, id="a", rev=2),
     ]
     assert revision_errors(rows) == []
@@ -418,6 +492,33 @@ def test_revision_errors_skip_rows_without_a_usable_id_or_rev():
 
 def test_revision_errors_of_no_rows_is_empty():
     assert revision_errors([]) == []
+
+
+def test_integer_valued_float_rev_is_reported():
+    # R17: rev 1 then rev 2.0 -> ordered fine (2 > 1) but 2.0 is not an integer literal.
+    rows = [_row(1, id="a", rev=1), _row(2, id="a", rev=2.0)]
+    assert revision_errors(rows) == [(2, "rev must be an integer literal, got 2.0")]
+
+
+def test_integer_valued_float_rev_still_takes_part_in_the_order_check():
+    rows = [_row(1, id="a", rev=2), _row(2, id="a", rev=1.0)]
+    errors = revision_errors(rows)
+    assert [number for number, _ in errors] == [2, 2]
+    assert errors[0][1] == "rev must be an integer literal, got 1.0"
+    assert "does not exceed rev 2" in errors[1][1]
+
+
+def test_integer_valued_float_rev_counts_as_seen_for_later_rows():
+    rows = [_row(1, id="a", rev=2.0), _row(2, id="a", rev=2)]
+    errors = revision_errors(rows)
+    assert [number for number, _ in errors] == [1, 2]
+    assert "integer literal" in errors[0][1]
+    assert "does not exceed rev 2" in errors[1][1]
+
+
+def test_non_integer_float_rev_is_skipped_by_revision_errors():
+    rows = [_row(1, id="a", rev=1), _row(2, id="a", rev=1.5), _row(3, id="a", rev=float("nan"))]
+    assert revision_errors(rows) == []
 
 
 def test_reading_then_checking_a_ledger_file(tmp_path):
@@ -436,3 +537,15 @@ def test_reading_then_checking_a_ledger_file(tmp_path):
     assert errors == []
     assert [number for number, _ in revision_errors(rows)] == [3]
     assert project_last_rev(rows)["AS-X-001"]["status"] == "verified"
+
+
+def test_a_decimal_rev_read_from_a_file_is_projected_and_reported(tmp_path):
+    path = _jsonl(
+        tmp_path,
+        '{"id": "AS-X-001", "rev": 1, "status": "declared"}\n'
+        '{"id": "AS-X-001", "rev": 2.0, "status": "refuted"}\n',
+    )
+    rows, errors = read_jsonl(path)
+    assert errors == []
+    assert project_last_rev(rows)["AS-X-001"]["status"] == "refuted"
+    assert revision_errors(rows) == [(2, "rev must be an integer literal, got 2.0")]

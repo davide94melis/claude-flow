@@ -6,6 +6,8 @@ current state of each claim and ``revision_errors`` checks that revisions only m
 
 Schema conformance of a row is not checked here: rows whose ``id`` or ``rev`` are missing or
 of the wrong type are skipped by the two functions below and left to the schema validation.
+The one exception is an integer-valued float ``rev`` (``2.0``): the draft-07 schema accepts it
+as an integer, so it is ordered and projected as ``2`` and ``revision_errors`` reports it.
 """
 from __future__ import annotations
 
@@ -26,6 +28,14 @@ class Row:
     data: dict
 
 
+class _NonStandardConstant(ValueError):
+    """``NaN``, ``Infinity`` or ``-Infinity``: accepted by ``json`` but not valid JSON."""
+
+
+def _reject_constant(name: str) -> None:
+    raise _NonStandardConstant(name)
+
+
 def _json_type_name(value: object) -> str:
     if value is None:
         return "null"
@@ -40,8 +50,10 @@ def read_jsonl(path: Path) -> tuple[list[Row], list[tuple[int, str]]]:
 
     The text is normalized first (UTF-8, BOM and CRLF/CR tolerated). Blank and
     whitespace-only lines are ignored but still counted, so line numbers are the physical
-    ones. A line that is not valid JSON, or is valid JSON but not an object, is reported as
-    ``(line number, message)`` and the remaining lines are still read.
+    ones. A line that is not valid JSON (this includes the non-standard constants ``NaN``,
+    ``Infinity`` and ``-Infinity`` and integers too long for Python to read), or is valid JSON
+    but not an object, is reported as ``(line number, message)`` and the remaining lines are
+    still read.
 
     Raises:
         UnicodeDecodeError: the file is not valid UTF-8.
@@ -54,9 +66,15 @@ def read_jsonl(path: Path) -> tuple[list[Row], list[tuple[int, str]]]:
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
+            value = json.loads(line, parse_constant=_reject_constant)
         except json.JSONDecodeError as exc:
             errors.append((number, f"invalid JSON: {exc.msg} (column {exc.colno})"))
+            continue
+        except _NonStandardConstant as exc:
+            errors.append((number, f"invalid JSON: non-standard constant {exc}"))
+            continue
+        except ValueError as exc:  # e.g. an integer literal over the interpreter's digit limit
+            errors.append((number, f"invalid JSON: {exc}"))
             continue
         except RecursionError:
             errors.append((number, "invalid JSON: nesting is too deep"))
@@ -69,10 +87,18 @@ def read_jsonl(path: Path) -> tuple[list[Row], list[tuple[int, str]]]:
 
 
 def _id_and_rev(row: Row) -> tuple[str, int] | None:
-    """``(id, rev)`` of a row, or ``None`` when either is missing or not (str, int)."""
+    """``(id, rev)`` of a row, or ``None`` when either is missing or not (str, int).
+
+    An integer-valued float ``rev`` (``2.0``) counts as its integer, because the draft-07
+    schema accepts it as an integer and dropping it would make a newer revision vanish.
+    """
     claim_id = row.data.get("id")
     rev = row.data.get("rev")
-    if not isinstance(claim_id, str) or isinstance(rev, bool) or not isinstance(rev, int):
+    if not isinstance(claim_id, str) or isinstance(rev, bool):
+        return None
+    if isinstance(rev, float) and rev.is_integer():
+        return claim_id, int(rev)
+    if not isinstance(rev, int):
         return None
     return claim_id, rev
 
@@ -99,8 +125,9 @@ def revision_errors(rows: list[Row]) -> list[tuple[int, str]]:
     """Errors in the revision order: per ``id``, ``rev`` must strictly increase in file order.
 
     A duplicate or a regression is reported as ``(line number of the offending row, message)``;
-    each row is compared with the highest ``rev`` seen so far for its ``id``. Rows without a
-    usable ``id`` and ``rev`` are skipped.
+    each row is compared with the highest ``rev`` seen so far for its ``id``. An integer-valued
+    float ``rev`` (``2.0``) is ordered as its integer and also reported, because ``rev`` must be
+    an integer literal. Rows without a usable ``id`` and ``rev`` are skipped.
     """
     highest: dict[str, int] = {}
     errors: list[tuple[int, str]] = []
@@ -109,6 +136,9 @@ def revision_errors(rows: list[Row]) -> list[tuple[int, str]]:
         if key is None:
             continue
         claim_id, rev = key
+        raw_rev = row.data["rev"]
+        if isinstance(raw_rev, float):
+            errors.append((row.line, f"rev must be an integer literal, got {raw_rev!r}"))
         seen = highest.get(claim_id)
         if seen is not None and rev <= seen:
             errors.append((
