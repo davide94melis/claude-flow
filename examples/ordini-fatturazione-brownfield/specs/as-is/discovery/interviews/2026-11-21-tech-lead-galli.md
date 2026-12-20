@@ -16,7 +16,7 @@ D: Cosa è morto?
 Galli: Qualche tabella di storico, vecchia di anni, che credo nessuno legga più. Ma non saprei elencartele.
 
 D: Dove si rompe più spesso?
-Galli: Il batch notturno. Con una partita IVA vuota il batch notturno si ferma: il primo cliente senza partita IVA interrompe l'esportazione di tutte le fatture che vengono dopo.
+Galli: Il batch notturno. Con una partita IVA vuota il batch notturno si ferma: basta un cliente senza partita IVA e non viene esportata nessuna fattura.
 
 D: Qual è la parte che nessuno capisce più?
 Galli: Non lo so, non saprei indicarti una parte che nessuno capisce più. Da quando sono qui nessuno me ne ha mai parlato.

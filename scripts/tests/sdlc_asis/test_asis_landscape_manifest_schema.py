@@ -556,7 +556,7 @@ MANIFEST_CASES = [
     ok("manifest with every optional block", msetf(
         extractor_versions={"ctags": "6.0", "tree-sitter": "0.22"},
         prompt_versions={"claim-writer": "3"},
-        card_hashes={"AS-DIV-007": SHA, "AS-DIV-008": "0" * 64},
+        card_hashes={"as-is/AFU-ASIS-ordini.md": SHA, "as-is/AFU-ASIS-fatture.md": "0" * 64},
         inventory_sha256=SHA,
         discovery=discovery_block())),
     bad("document not an object", replace_with([]), at("<root>")),
@@ -587,13 +587,13 @@ MANIFEST_CASES = [
     *[bad(f"{key} not an object", msetf(**{key: ["ctags"]}), at(key))
       for key in ["extractor_versions", "prompt_versions"]],
     # --- card_hashes ----------------------------------------------------------------
-    ok("card_hashes map of sha256", msetf(card_hashes={"AS-DIV-007": SHA})),
+    ok("card_hashes map of sha256", msetf(card_hashes={"as-is/AFU-ASIS-ordini.md": SHA})),
     ok("card_hashes empty", msetf(card_hashes={})),
-    *[bad(f"card_hashes value {label}", msetf(card_hashes={"AS-DIV-007": value}), at("card_hashes/AS-DIV-007"))
+    *[bad(f"card_hashes value {label}", msetf(card_hashes={"as-is/AFU-ASIS-ordini.md": value}), at("card_hashes/as-is/AFU-ASIS-ordini.md"))
       for label, value in [("63 digits", "a" * 63), ("65 digits", "a" * 65), ("uppercase", "A" * 64),
                            ("non-hex", "g" * 64), ("empty", ""), ("number", 5)]],
-    bad("card_hashes one bad value among good ones", msetf(card_hashes={"AS-A-001": SHA, "AS-A-002": "x"}),
-        at("card_hashes/AS-A-002")),
+    bad("card_hashes one bad value among good ones", msetf(card_hashes={"as-is/AFU-ASIS-ordini.md": SHA, "as-is/AFU-ASIS-fatture.md": "x"}),
+        at("card_hashes/as-is/AFU-ASIS-fatture.md")),
     bad("card_hashes not an object", msetf(card_hashes=[SHA]), at("card_hashes")),
     # --- inventory_sha256 (DP3) -------------------------------------------------------
     ok("inventory_sha256 64 hex digits", msetf(inventory_sha256="0123456789abcdef" * 4)),
@@ -625,7 +625,7 @@ MANIFEST_CASES = [
         ("repos id", manifest_repo(id="ba-back-end\n"), at("repos/0/id")),
         ("repos commit_pin", manifest_repo(commit_pin=PIN + "\n"), at("repos/0/commit_pin")),
         ("inventory_sha256", msetf(inventory_sha256=SHA + "\n"), at("inventory_sha256")),
-        ("card_hashes value", msetf(card_hashes={"AS-DIV-007": SHA + "\n"}), at("card_hashes/AS-DIV-007")),
+        ("card_hashes value", msetf(card_hashes={"as-is/AFU-ASIS-ordini.md": SHA + "\n"}), at("card_hashes/as-is/AFU-ASIS-ordini.md")),
         ("discovery landscape_sha", with_discovery(landscape_sha=SHA + "\n"), at("discovery/landscape_sha")),
         ("discovery landscape", with_discovery(landscape="as-is/discovery/landscape.yaml\n"),
          at("discovery/landscape")),

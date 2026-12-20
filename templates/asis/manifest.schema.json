@@ -36,7 +36,7 @@
     "card_hashes": {
       "type": "object",
       "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$(?!\\n)" },
-      "description": "sha256 of each rendered card, by card name."
+      "description": "Map of render path to the sha256 of that render's inputs: the last-rev projection of the claims it renders plus the prompt_version used. A render is stale when the hash recomputed today differs from the recorded one."
     },
     "inventory_sha256": {
       "type": "string",
