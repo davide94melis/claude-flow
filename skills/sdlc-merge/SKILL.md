@@ -32,6 +32,31 @@ CHANGELOG_PATH="$(dirname "$BASE_PATH")/CHANGELOG.md"
 
 ---
 
+## Contesto as-is
+
+<!-- Generato da scripts/inject-asis-common.py: non modificarlo a mano, riesegui lo script con --replace. -->
+
+La mappa as-is (fase CONTEXT, solo brownfield) vive accanto ai piani, nella cartella `as-is/`. I path valgono in entrambe le modalità. Se la mappa non esiste, la skill procede esattamente come prima: nessun errore, nessuna cartella creata.
+
+```bash
+CTX_CFG="${SDLC_CFG:-}"
+[ -z "$CTX_CFG" ] && { [ -f .sdlc-local.json ] && CTX_CFG=.sdlc-local.json || CTX_CFG=.br-local.json; }
+CTX_ROOT=$(grep -oP '"project_repo"\s*:\s*"\K[^"]+' "$CTX_CFG" 2>/dev/null)
+if [ -z "$CTX_ROOT" ] && grep -q '"profiles_repo"' "$CTX_CFG" 2>/dev/null; then
+  CTX_ROOT="$(grep -oP '"profiles_repo"\s*:\s*"\K[^"]+' "$CTX_CFG")/$(grep -oP '"profilo"\s*:\s*"\K[^"]+' "$CTX_CFG")"
+fi
+ASIS_PATH="$CTX_ROOT/as-is"                          # mappa as-is (tech-owned)
+LANDSCAPE_PATH="$ASIS_PATH/discovery/landscape.yaml" # perimetro dichiarato (fase 0)
+ASIS_MANIFEST="$ASIS_PATH/manifest.json"             # freschezza e rinvio a discovery{}
+REFS_PATH="$CTX_ROOT/references"                     # estratti curati: codice gold-standard, template
+if [ -n "$CTX_ROOT" ] && [ -f "$ASIS_MANIFEST" ]; then ASIS_PRESENT=yes; else ASIS_PRESENT=no; fi
+echo "ASIS_PRESENT=$ASIS_PRESENT"
+```
+
+Se `ASIS_PRESENT=yes`, da `$ASIS_MANIFEST` leggi solo `repos[].commit_pin` e il blocco `discovery` (`discovery_mode`, `unverified_declared`): bastano per sapere se la mappa c'è e quanto vale. Apri `$LANDSCAPE_PATH` solo quando un passo della skill lo chiede esplicitamente.
+
+---
+
 ## Modalità di orchestrazione (classic | deep)
 
 Cascata standard (flag → keyword → `AskUserQuestion`, default `classic`), banner sempre a video. In `deep` invoca il Workflow tool `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-merge-integrate.js` (overlap analysis parallela per repo/area + adversarial-verify delle risoluzioni + completeness-critic + `isolation:'worktree'` per provare i merge in isolamento). Se il Workflow tool è assente → **degrada a `classic`** con banner **COPERTURA RIDOTTA**. **Mai** escalation silenziosa.
