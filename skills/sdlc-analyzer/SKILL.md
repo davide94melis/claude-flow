@@ -377,7 +377,7 @@ Registra la scelta come `DECOMP_MODE` e riportala nell'header/Assunzioni del TAS
 
 > Esiste una **data di inizio ufficiale** del Piano e una **deadline**? (formato `YYYY-MM-DD`, oppure "nessuna")
 
-Se il manifest standalone (`requirements/afu-manifest.json`) ha già un campo `deadline`, proponilo come default. Registra `START_DATE` e `DEADLINE` (o "non fornita"). La sezione "Cadenza verso la deadline" nel TASKS richiede **entrambe** le date: se una o entrambe mancano, viene omessa. L'header del PLAN riporta comunque i due campi (con `non fornita` dove manca), così progress-report ha una fonte uniforme; con entrambe assenti non calcolerà anticipo/ritardo.
+Se il manifest standalone (`afu-manifest.json` alla radice del piano, `$BASE_PATH/todo/<plan>/`) ha già un campo `deadline`, proponilo come default. Registra `START_DATE` e `DEADLINE` (o "non fornita"). La sezione "Cadenza verso la deadline" nel TASKS richiede **entrambe** le date: se una o entrambe mancano, viene omessa. L'header del PLAN riporta comunque i due campi (con `non fornita` dove manca), così progress-report ha una fonte uniforme; con entrambe assenti non calcolerà anticipo/ritardo.
 
 ### Prima di procedere
 
@@ -591,8 +591,8 @@ Data verifica: `<data>`
 Modalita': `standalone` | `legacy`
 Data inizio ufficiale: `<START_DATE o "non fornita">`
 Deadline: `<DEADLINE o "non fornita">`
-Processed AFU version: `<manifest.versione>`            # SOLO standalone — letto da requirements/afu-manifest.json
-AFU manifest: `requirements/afu-manifest.json`          # SOLO standalone
+Processed AFU version: `<manifest.versione>`            # SOLO standalone — letto da afu-manifest.json (radice del piano)
+AFU manifest: `afu-manifest.json`                       # SOLO standalone
 Test playbook: `tests/playbook.md` + `tests/playbook.xlsx`   # SOLO standalone se manifest.tests presente
 
 Branch verificato:
