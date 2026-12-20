@@ -96,7 +96,6 @@ if grep -q '"project_repo"' "$SDLC_CFG" 2>/dev/null; then
   PROJECT_NAME=$(grep -oP '"project_name"\s*:\s*"\K[^"]+' "$SDLC_CFG")
   BASE_PATH="$PROJECT_REPO/plans"
   CONST_PATH="$PROJECT_REPO/constitution"
-  DATASET_PATH="$PROJECT_REPO/dataset"        # solo standalone (popolato da Solaria-side)
   GIT_REPO_PATH="$PROJECT_REPO"
 elif grep -q '"profiles_repo"' "$SDLC_CFG" 2>/dev/null; then
   MODE="legacy"
@@ -105,7 +104,6 @@ elif grep -q '"profiles_repo"' "$SDLC_CFG" 2>/dev/null; then
   PROJECT_NAME="$PROFILO"
   BASE_PATH="$PROFILES_REPO/$PROFILO/plans"
   CONST_PATH="$PROFILES_REPO/$PROFILO/constitution"
-  DATASET_PATH=""                              # non esiste in legacy
   GIT_REPO_PATH="$PROFILES_REPO"
 fi
 ```

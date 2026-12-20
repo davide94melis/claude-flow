@@ -35,3 +35,33 @@ SKILLS: tuple[str, ...] = (
     "sdlc-updater",
     "sdlc-verifier",
 )
+
+# Le 7 skill con il blocco "Risoluzione Path" duale (standalone | legacy).
+DUALIZED: tuple[str, ...] = (
+    "sdlc-analyzer",
+    "sdlc-clarify",
+    "sdlc-estimator",
+    "sdlc-executor",
+    "sdlc-progress-report",
+    "sdlc-reviewer",
+    "sdlc-updater",
+)
+
+
+def path_core(text: str) -> str:
+    """Testo dalla riga `## Risoluzione Path` (inclusa) alla prima `### Sincronizzazione` (esclusa).
+
+    Solleva `ValueError` se una delle due intestazioni manca: un blocco assente
+    non deve passare per un blocco uguale agli altri.
+    """
+    lines = text.split("\n")
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("## Risoluzione Path")), None)
+    if start is None:
+        raise ValueError("heading '## Risoluzione Path' not found")
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("### Sincronizzazione")),
+        None,
+    )
+    if end is None:
+        raise ValueError("heading '### Sincronizzazione' not found after '## Risoluzione Path'")
+    return "\n".join(lines[start:end])

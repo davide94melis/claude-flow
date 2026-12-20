@@ -13,6 +13,16 @@ Skill target (Wave 1, path-only):
 Wave 2 e Wave 3 useranno lo stesso replacement + cambi addizionali specifici
 per skill (gestiti separatamente).
 """
+import sys
+
+RETIRED_MESSAGE = (
+    "dualize-paths.py is retired. The path dualization closed with WS0 (commit 87824b6); "
+    "the 'Risoluzione Path' blocks are now maintained directly in each SKILL.md. "
+    "Re-running this script would overwrite them with the old .br-local.json block, "
+    "writing into the claude-flow checkout path hard-coded in SKILLS below."
+)
+sys.exit(RETIRED_MESSAGE)
+
 import re
 from pathlib import Path
 
@@ -37,7 +47,6 @@ if grep -q '"project_repo"' .br-local.json 2>/dev/null; then
   PROJECT_NAME=$(grep -oP '"project_name"\\s*:\\s*"\\K[^"]+' .br-local.json)
   BASE_PATH="$PROJECT_REPO/plans"
   CONST_PATH="$PROJECT_REPO/constitution"
-  DATASET_PATH="$PROJECT_REPO/dataset"        # solo standalone (popolato da Solaria-side)
   GIT_REPO_PATH="$PROJECT_REPO"
 elif grep -q '"profiles_repo"' .br-local.json 2>/dev/null; then
   MODE="legacy"
@@ -46,7 +55,6 @@ elif grep -q '"profiles_repo"' .br-local.json 2>/dev/null; then
   PROJECT_NAME="$PROFILO"
   BASE_PATH="$PROFILES_REPO/$PROFILO/plans"
   CONST_PATH="$PROFILES_REPO/$PROFILO/constitution"
-  DATASET_PATH=""                              # non esiste in legacy
   GIT_REPO_PATH="$PROFILES_REPO"
 fi
 ```

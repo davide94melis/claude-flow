@@ -1,9 +1,31 @@
 """Bonifica dei difetti della fase CONTEXT (piano 01)."""
 from __future__ import annotations
 
+import subprocess
+import sys
+
+from ctx_helpers import DUALIZED, SCRIPTS, path_core
+
 
 def test_no_skill_reads_manifest_under_requirements(skills_dir):
     hits = [f"{p.parent.name}:{n}" for p in sorted(skills_dir.glob("*/SKILL.md"))
             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
             if "requirements/afu-manifest.json" in line]
     assert hits == [], f"manifest read under requirements/ (B1): {hits}"
+
+
+def test_dataset_path_removed_from_skills(skills_dir):
+    hits = [p.parent.name for p in skills_dir.glob("*/SKILL.md")
+            if "DATASET_PATH" in p.read_text(encoding="utf-8")]
+    assert hits == [], f"DATASET_PATH still assigned (B4, DP5): {sorted(hits)}"
+
+
+def test_dualized_path_core_identical(skill_text):
+    cores = {name: path_core(skill_text(name)) for name in DUALIZED}
+    assert len(set(cores.values())) == 1, "the path core diverged across the 7 dualized skills"
+
+
+def test_dualize_paths_refuses_to_run():
+    r = subprocess.run([sys.executable, "-I", str(SCRIPTS / "dualize-paths.py")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "retired" in r.stderr
