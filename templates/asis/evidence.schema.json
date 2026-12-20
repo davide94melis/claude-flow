@@ -18,29 +18,29 @@
   "properties": {
     "fact_id": {
       "type": "string",
-      "pattern": "^f#[0-9a-f]{8}$",
+      "pattern": "^f#[0-9a-f]{8}$(?!\\n)",
       "description": "f# followed by 8 hex digits."
     },
     "source_file": {
       "type": "string",
-      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.).+$",
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.).+$(?!\\n)",
       "description": "Path relative to the project root: no leading slash, no drive letter, no '..'."
     },
     "locator": {
       "type": "string",
-      "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$",
+      "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$(?!\\n)",
       "description": "L<n> or L<a>-L<b>, 1-based. The ordering a <= b and the upper bound are checked by the validator, which reads the file."
     },
     "span_sha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$",
+      "pattern": "^[0-9a-f]{64}$(?!\\n)",
       "description": "sha256 of the span, UTF-8 without BOM, line ends normalized to LF."
     },
     "extractor": {
       "type": "string",
       "anyOf": [
-        { "pattern": "^(inventory|import-graph|ddl|catalog|orm|ctags|tree-sitter|regex|config|crawl)(\\+llm)?$" },
-        { "pattern": "^(census|interview|legacy-doc)$" }
+        { "pattern": "^(inventory|import-graph|ddl|catalog|orm|ctags|tree-sitter|regex|config|crawl)(\\+llm)?$(?!\\n)" },
+        { "pattern": "^(census|interview|legacy-doc)$(?!\\n)" }
       ],
       "description": "<tool>, or <tool>+llm when a model interpreted the tool output. census, interview and legacy-doc never take the suffix: their evidence is the document itself."
     },
@@ -89,6 +89,14 @@
           }
         ]
       }
+    },
+    {
+      "if": { "properties": { "extractor": { "const": "interview" } }, "required": ["extractor"] },
+      "then": { "properties": { "method": { "const": "stakeholder-declared" } } }
+    },
+    {
+      "if": { "properties": { "extractor": { "const": "legacy-doc" } }, "required": ["extractor"] },
+      "then": { "properties": { "method": { "const": "legacy-doc" } } }
     }
   ]
 }

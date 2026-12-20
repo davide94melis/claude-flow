@@ -43,6 +43,15 @@ def person(**overrides: Any) -> dict:
     }
 
 
+def document(**overrides: Any) -> dict:
+    """A complete `declared_by` of kind `document`, with optional overrides."""
+    return {"kind": "document", "title": "Manual", "doc_date": "2019-03-01", "slug": "manual-2019", **overrides}
+
+
+# 2026-09-20 written with Arabic-Indic digits: `\d` would accept it under Python's `re`.
+NON_ASCII_DATE = "٢٠٢٦-٠٩-٢٠"
+
+
 def declared() -> dict:
     """Fields that turn the base claim into a complete `kind: declared` claim."""
     return {
@@ -259,6 +268,23 @@ CLAIM_CASES = [
         "at 'declared_by/kind':"),
     bad("declared_by without kind", with_declared_by({"reason": "x"}), "'kind' is a required property"),
     bad("declared_by not an object", with_declared_by("M. Rossi"), "at 'declared_by':"),
+    # --- anchors are newline-safe, dates are ASCII-only (ruling R13) ---------
+    # Under Python's `re`, a bare `$` also matches before a final newline: `AS-DIV-007\n`
+    # would be a second, distinct id and never supersede revision 1 of AS-DIV-007.
+    *[bad(f"{label} with a trailing newline", mutate, needle) for label, mutate, needle in [
+        ("id", setf(id="AS-DIV-007\n"), "at 'id':"),
+        ("evidence item", setf(evidence=["f#a91c0b3e\n"]), "at 'evidence/0':"),
+        ("refuted_by item", setf(status="refuted", refuted_by=["f#0000aaaa\n"], refutation="x"),
+         "at 'refuted_by/0':"),
+        ("conflict_group", setf(conflict_group="cg#modulo-core\n"), "at 'conflict_group':"),
+        ("declared_by person date", with_declared_by(person(date="2026-09-20\n")), "at 'declared_by/date':"),
+        ("declared_by document doc_date", with_declared_by(document(doc_date="2019-03-01\n")),
+         "at 'declared_by/doc_date':"),
+    ]],
+    bad("declared_by person date in non-ASCII digits", with_declared_by(person(date=NON_ASCII_DATE)),
+        "at 'declared_by/date':"),
+    bad("declared_by document doc_date in non-ASCII digits", with_declared_by(document(doc_date=NON_ASCII_DATE)),
+        "at 'declared_by/doc_date':"),
 ]
 
 
@@ -345,7 +371,10 @@ EVIDENCE_CASES = [
     # --- extractor -----------------------------------------------------------
     *[ok(f"extractor {tool}", setf(extractor=tool)) for tool in CODE_TOOLS],
     *[ok(f"extractor {tool}+llm", setf(extractor=f"{tool}+llm")) for tool in CODE_TOOLS],
-    *[ok(f"extractor {tool} (no suffix allowed)", setf(extractor=tool)) for tool in SOURCE_ONLY_TOOLS],
+    # interview and legacy-doc are paired with their own method (see the pairing block below)
+    ok("extractor census (no suffix allowed)", setf(extractor="census")),
+    ok("extractor interview (no suffix allowed)", interview()),
+    ok("extractor legacy-doc (no suffix allowed)", legacy()),
     *[bad(f"extractor {tool}+llm", setf(extractor=f"{tool}+llm"), "at 'extractor':") for tool in SOURCE_ONLY_TOOLS],
     *[bad(f"extractor {value!r}", setf(extractor=value), "at 'extractor':")
       for value in ["grep", "ctags+", "LLM", "tree-sitter+llm+llm", "ctags +llm", "+llm", ""]],
@@ -383,6 +412,34 @@ EVIDENCE_CASES = [
     ok("legacy-doc 1.0 verified with a note", legacy(confidence=1, human_verified=True, note="signed off by the owner")),
     bad("legacy-doc with extractor interview", legacy(extractor="interview"), "at 'extractor':"),
     bad("legacy-doc with extractor ctags", legacy(extractor="ctags"), "at 'extractor':"),
+    # --- anchors are newline-safe (ruling R13) ---------------------------------
+    *[bad(f"{label} with a trailing newline", mutate, needle) for label, mutate, needle in [
+        ("fact_id", setf(fact_id="f#a91c0b3e\n"), "at 'fact_id':"),
+        ("source_file", setf(source_file="src/A.java\n"), "at 'source_file':"),
+        ("locator range", setf(locator="L88-L104\n"), "at 'locator':"),
+        ("locator single line", setf(locator="L1\n"), "at 'locator':"),
+        ("span_sha256", setf(span_sha256="a" * 64 + "\n"), "at 'span_sha256':"),
+        ("extractor tool", setf(extractor="ctags\n"), "at 'extractor':"),
+        ("extractor tool+llm", setf(extractor="ctags+llm\n"), "at 'extractor':"),
+        ("extractor census", setf(extractor="census\n"), "at 'extractor':"),
+    ]],
+    # --- extractor <-> method pairing holds in both directions (ruling R14) -----
+    # Without it, `interview` or `legacy-doc` under another method skips the closed
+    # confidence map and the 0.4 ceiling.
+    bad("extractor interview with method static-read at 0.95 (bypass of the confidence map)",
+        setf(extractor="interview", method="static-read", confidence=0.95), "at 'method':"),
+    bad("extractor legacy-doc with method static-read at 0.95 unverified (bypass of the 0.4 ceiling)",
+        setf(extractor="legacy-doc", method="static-read", confidence=0.95, human_verified=False),
+        "at 'method':"),
+    bad("extractor interview with method dynamic-probe",
+        setf(extractor="interview", method="dynamic-probe"), "at 'method':"),
+    bad("extractor interview with method legacy-doc",
+        setf(extractor="interview", method="legacy-doc", confidence=0.3), "at 'method':"),
+    bad("extractor legacy-doc with method dynamic-probe",
+        setf(extractor="legacy-doc", method="dynamic-probe"), "at 'method':"),
+    bad("extractor legacy-doc with method stakeholder-declared",
+        setf(extractor="legacy-doc", method="stakeholder-declared", confidence=0.5), "at 'method':"),
+    ok("extractor census stays unpaired", setf(extractor="census", method="dynamic-probe")),
 ]
 
 
