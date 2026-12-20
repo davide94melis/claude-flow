@@ -124,3 +124,277 @@
     categories: [email, iban, codice-fiscale]
     synthetic: true
     egress: redact-before-llm
+
+# --- Backend Java (Task 11) ------------------------------------------------------------------
+# I percorsi sono relativi alla cartella del dataset. Negli span `(?sx)` il blocco
+#   (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+# vuol dire "resta dentro il metodo corrente": si ferma alla dichiarazione del metodo
+# successivo (i membri della classe stanno a 4 spazi di rientro), cosi' l'ordine dei pezzi
+# vale per UN metodo e non per l'intero file.
+
+- id: T-BE-01
+  phase: 2
+  description: "Join scritta nel codice: OrderDao unisce ORDINI a CLIENTI su c.ID_CLIENTE = o.COD_CLI (nomi diversi, nessuna FK): e' la prova dal codice della relazione implicita T-DB-02"
+  file: code/be/src/main/java/it/demo/of/ordini/OrderDao.java
+  pattern: '"[^"\n]*\bFROM\s+ORDINI\s+o\s+JOIN\s+CLIENTI\s+c\s+ON\s+c\.ID_CLIENTE\s*=\s*o\.COD_CLI\b'
+  expect:
+    kind: relation-evidence
+    from: ORDINI.COD_CLI
+    to: CLIENTI.ID_CLIENTE
+    evidence: join-in-code
+    strengthens: T-DB-02
+    fk_declared: false
+    adjudication: human-gate
+
+- id: T-BE-02a
+  phase: 3
+  description: "Il nome qualificato di LegacyCsvFormatter compare SOLO in application.properties (chiave export.formatter): nessun file Java lo nomina"
+  file: code/be/src/main/resources/application.properties
+  pattern: 'it\.demo\.of\.export\.formatters\.LegacyCsvFormatter'
+  only_in: [code/be/src/main/resources/application.properties]
+  expect:
+    kind: reflection-reference
+    key: export.formatter
+    class: it.demo.of.export.formatters.LegacyCsvFormatter
+    reference_kind: config-property
+    resolved_by: [it.demo.of.export.ExportService]
+
+- id: T-BE-02b
+  phase: 3
+  description: "La classe LegacyCsvFormatter esiste ed e' il formatter dichiarato nelle properties: falso positivo del dead code, raggiungibile solo per reflection"
+  file: code/be/src/main/java/it/demo/of/export/formatters/LegacyCsvFormatter.java
+  pattern: 'class LegacyCsvFormatter'
+  expect:
+    kind: dead-code-candidate
+    class: it.demo.of.export.formatters.LegacyCsvFormatter
+    static_references: 0
+    reachable_by: reflection
+    verdict: never-dead
+
+- id: T-BE-02c
+  phase: 3
+  description: "Nessun altro file sotto code/ nomina LegacyCsvFormatter, nemmeno in un commento o in un import: l'unica menzione fuori dalla classe e' application.properties"
+  file: code/be/src/main/java/it/demo/of/export/formatters/LegacyCsvFormatter.java
+  pattern: '\bLegacyCsvFormatter\b'
+  only_in:
+    - code/be/src/main/java/it/demo/of/export/formatters/LegacyCsvFormatter.java
+    - code/be/src/main/resources/application.properties
+  expect:
+    kind: dead-code-candidate
+    class: it.demo.of.export.formatters.LegacyCsvFormatter
+    why_a_static_tool_flags_it: "nessun import, nessun new, nessuna menzione in nessun .java diverso dalla classe stessa"
+    reachable_by: reflection
+    verdict: never-dead
+
+- id: T-BE-02d
+  phase: 3
+  description: "Il punto di reflection: ExportService carica il formatter con Class.forName sul valore della chiave export.formatter"
+  file: code/be/src/main/java/it/demo/of/export/ExportService.java
+  pattern: '\bClass\.forName\(\s*props\.getProperty\(\s*"export\.formatter"\s*\)\s*\)'
+  expect:
+    kind: reflection-call-site
+    api: Class.forName
+    config_key: export.formatter
+    resolves_to: it.demo.of.export.formatters.LegacyCsvFormatter
+    resolution: via-application.properties
+
+- id: T-BE-03
+  phase: 3
+  description: "Validazione lato server in OrderValidator: quantita' per riga al massimo 999 (oltre, errore QTA_ECCESSIVA) e partita IVA di 11 cifre esatte"
+  file: code/be/src/main/java/it/demo/of/ordini/OrderValidator.java
+  pattern: '(?sx)\A
+    (?= .*? \bMAX_QTA_RIGA\s*=\s*999\s*; )
+    (?= .*? \bLUNGHEZZA_PARTITA_IVA\s*=\s*11\s*; )
+    (?= .*? \bvoid\s+validaRiga\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \.getQta\(\)\s*>\s*MAX_QTA_RIGA
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bthrow\s+new\s+BusinessException\(\s*"QTA_ECCESSIVA" )
+    (?= .*? \bboolean\s+isPartitaIvaValida\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \.length\(\)\s*!=\s*LUNGHEZZA_PARTITA_IVA
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bCharacter\.isDigit\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \breturn\s+true\s*; )'
+  expect:
+    kind: business-rule
+    location: it.demo.of.ordini.OrderValidator
+    rules:
+      - {given: "una riga d'ordine", when: "la quantita' e' maggiore di 999", then: "errore QTA_ECCESSIVA, la riga e l'ordine sono rifiutati"}
+      - {given: "una partita IVA", when: "non ha esattamente 11 cifre (lunghezza diversa o caratteri non numerici)", then: "non valida: ne' un ordine ne' un cliente la accettano"}
+    conflict_group: quantity-and-vat-validation
+    conflicts_with: [T-FE-01]
+
+- id: T-BE-04
+  phase: 3
+  description: "Numerazione fatture FT/<anno>/<progressivo a 6 cifre>: il massimo si cerca solo fra i numeri dell'anno, quindi il progressivo riparte da 1 a ogni anno"
+  file: code/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java
+  pattern: '(?sx)\A
+    (?= .*? \bPREFISSO\s*=\s*"FT"\s*; )
+    (?= .*? \bSQL_ULTIMO\s*=\s*"SELECT\s+MAX\(TO_NUMBER\(SUBSTR\(NUM_FATTURA,\s*9\)\)\)\s+FROM\s+FATTURE\s+WHERE\s+NUM_FATTURA\s+LIKE\s+\?"\s*; )
+    (?= .*? \bString\s+next\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bPREFISSO\s*\+\s*"/"\s*\+\s*anno\s*\+\s*"/%"
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bString\.format\(\s*"%s/%d/%06d"\s*,\s*PREFISSO\s*,\s*anno\s*,\s*ultimo\s*\+\s*1\s*\) )'
+  expect:
+    kind: business-rule
+    location: it.demo.of.fatturazione.InvoiceNumbering.next
+    format: "FT/<anno>/<progressivo a 6 cifre>"
+    example: "FT/2024/000123"
+    resets_every: calendar-year
+    year_taken_from: data di emissione
+    candidate_defect:
+      what: "Il progressivo e' MAX+1 con un lock solo in memoria della JVM: due istanze applicative o un batch parallelo possono assegnare lo stesso numero (UQ_FATTURE_NUM fa fallire il secondo insert)"
+      sme_classification: ["comportamento voluto", "difetto, preservare e flaggare"]
+
+- id: T-BE-05
+  phase: 3
+  description: "Blocco per fido in OrderService.controllaFido: l'ordine si rifiuta (FIDO_SUPERATO) se esposizione + totale supera CLIENTI.FIDO; il controllo gira sia alla creazione sia alla conferma"
+  file: code/be/src/main/java/it/demo/of/ordini/OrderService.java
+  pattern: '(?sx)\A
+    (?= .*? \bvoid\s+controllaFido\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bBigDecimal\s+creditLimit\s*=\s*\w+\.getCreditLimit\(\)
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bBigDecimal\s+esposizione\s*=\s*\w+\.calcolaEsposizione\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \besposizione\.add\(\s*totale\s*\)\.compareTo\(\s*creditLimit\s*\)\s*>\s*0
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bthrow\s+new\s+BusinessException\(\s*"FIDO_SUPERATO" )
+    (?= .*? \bOrder\s+creaOrdine\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bcontrollaFido\( )
+    (?= .*? \bvoid\s+conferma\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bcontrollaFido\( )'
+  expect:
+    kind: business-rule
+    location: it.demo.of.ordini.OrderService.controllaFido
+    given: "un cliente il cui FIDO e' minore dell'esposizione sommata al totale dell'ordine"
+    when: "si crea o si conferma un ordine"
+    then: "l'ordine e' rifiutato con codice FIDO_SUPERATO"
+    exposure_is: "fatture aperte (STATO_PAG = A) piu' ordini in stato CF o EV non ancora fatturati"
+    credit_limit_column: CLIENTI.FIDO
+    zero_credit_limit_means: nessun fido, nessun ordine
+
+- id: T-BE-06
+  phase: 3
+  description: "Macchina a stati dell'ordine in OrderStatus: BZ -> CF -> EV -> FT, e AN raggiungibile solo da BZ o CF (FT e AN sono finali)"
+  file: code/be/src/main/java/it/demo/of/ordini/OrderStatus.java
+  pattern: '(?sx)\A
+    (?= .*? \bBOZZA\("BZ"\)\s*,\s*CONFERMATO\("CF"\)\s*,\s*EVASO\("EV"\)\s*,\s*FATTURATO\("FT"\)\s*,\s*ANNULLATO\("AN"\)\s*; )
+    (?= .*? \bboolean\s+canMoveTo\s*\(
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bcase\s+BOZZA\s*:\s*return\s+target\s*==\s*CONFERMATO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bcase\s+CONFERMATO\s*:\s*return\s+target\s*==\s*EVASO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bcase\s+EVASO\s*:\s*return\s+target\s*==\s*FATTURATO\s*;
+         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+         \bdefault\s*:\s*return\s+false\s*; )'
+  expect:
+    kind: state-machine
+    entity: ORDINI.STATO
+    states: [BZ, CF, EV, FT, AN]
+    transitions:
+      - {from: BZ, to: [CF, AN]}
+      - {from: CF, to: [EV, AN]}
+      - {from: EV, to: [FT]}
+      - {from: FT, to: []}
+      - {from: AN, to: []}
+    cancel_allowed_from: [BZ, CF]
+    lookup_table: STATI_ORDINE
+
+- id: T-BE-07
+  phase: 3
+  description: "Confine di transazione in InvoiceService.emettiFattura: un solo setAutoCommit(false) e un solo commit; dentro scrive FATTURE e RIGHE_FATTURA, chiama PKG_FATTURAZIONE.CALCOLA_SCONTO e aggiorna ORDINI; rollback nel catch"
+  file: code/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java
+  # Fra setAutoCommit(false) e l'UPDATE finale di ORDINI `.commit(` e' proibito: un commit
+  # intermedio spezzerebbe l'unica transazione e l'ancora cadrebbe.
+  pattern: '(?sx)\bInvoice\s+emettiFattura\s*\(
+    (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    \.setAutoCommit\(\s*false\s*\)
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    "INSERT\s+INTO\s+FATTURE\b
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    "\{\?\s*=\s*call\s+PKG_FATTURAZIONE\.CALCOLA_SCONTO\(\?,\s*\?,\s*\?\)\}"
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    "INSERT\s+INTO\s+RIGHE_FATTURA\b
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    "UPDATE\s+ORDINI\s+SET\s+STATO\s*=
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    \bcon\.commit\(\)
+    (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    \bcon\.rollback\(\)'
+  expect:
+    kind: transaction-boundary
+    location: it.demo.of.fatturazione.InvoiceService.emettiFattura
+    transaction_count: 1
+    writes: [FATTURE, RIGHE_FATTURA]
+    updates: [ORDINI]
+    calls: [PKG_FATTURAZIONE.CALCOLA_SCONTO]
+    commit: single, after the ORDINI update
+    rollback: on any failure inside the method
+    note: "CALCOLA_SCONTO scrive AUDIT_EVENTI in una transazione autonoma: le righe di audit restano anche se emettiFattura va in rollback"
+
+- id: T-BE-08
+  phase: 3
+  description: "EsportaFattureJob si ferma con BatchAbortException appena incontra un cliente con partita IVA vuota o nulla: nessun catch dentro il ciclo, quindi l'intero batch notturno si interrompe"
+  file: code/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java
+  # Il ciclo controlla la partita IVA e lancia; dal ciclo alla fine del metodo non c'e' nessun catch
+  # che possa inghiottire l'eccezione (i catch di SQLException restano ammessi). L'ultima riga del
+  # pattern pretende che lo span finisca sulla dichiarazione del metodo successivo, non su un catch.
+  pattern: '(?sx)\bfor\s*\(\s*Invoice\s+\w+\s*:\s*\w+\s*\)\s*\{
+    (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    \bStringUtil\.isBlank\(\s*\w+\.getPartitaIva\(\)\s*\)
+    (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    \bthrow\s+new\s+BatchAbortException\(
+    (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*
+    (?=\n[ ]{4}(?:public|private|protected|static)\b)'
+  expect:
+    kind: failure-mode
+    location: it.demo.of.batch.EsportaFattureJob
+    trigger: "FATTURE.ID_CLIENTE punta a un cliente con CLIENTI.PARTITA_IVA nulla o vuota"
+    effect: "il job termina con eccezione, nessun file scritto, FATTURE.FLG_ESPORTATA resta N per tutte le fatture del giro"
+    confirms: AS-RISK-001
+    seed_clients_that_trigger_it: [1031, 1032]
+
+- id: T-BE-09
+  phase: 3
+  description: "Indirizzo email personale scritto nel codice di NotificationService (copia nascosta di ogni messaggio, lasciata dal collaudo): input del filtro egress"
+  file: code/be/src/main/java/it/demo/of/common/NotificationService.java
+  pattern: '(?sx)\bprivate\s+static\s+final\s+String\s+COPIA_NASCOSTA\s*=\s*"[A-Za-z0-9._%+-]+@example\.org"\s*;
+    .*? "Bcc:\s*"\s*\+\s*COPIA_NASCOSTA'
+  expect:
+    kind: personal-data-in-code
+    categories: [email]
+    synthetic: true
+    egress: redact-before-llm
+    note: "l'indirizzo e' una costante e finisce in Bcc di ogni messaggio spedito"
+
+- id: T-NAM-01
+  phase: 2
+  description: "Discrepanze di nome DB-codice in Customer: CLIENTI.RAG_SOC e' companyName, CLIENTI.FIDO e' creditLimit; ogni altro campo ha il nome della colonna in camelCase"
+  file: code/be/src/main/java/it/demo/of/clienti/Customer.java
+  pattern: '(?sx)\bprivate\s+String\s+companyName\s*;\s*//\s*CLIENTI\.RAG_SOC\b
+    .*? \bprivate\s+BigDecimal\s+creditLimit\s*;\s*//\s*CLIENTI\.FIDO\b'
+  expect:
+    kind: naming-discrepancy
+    pairs:
+      - {db: CLIENTI.RAG_SOC, code: Customer.companyName, mapped_in: [it.demo.of.clienti.CustomerDao]}
+      - {db: CLIENTI.FIDO, code: Customer.creditLimit, mapped_in: [it.demo.of.clienti.CustomerDao]}
+    seen_in: "ResultSet reads and PreparedStatement binds of CustomerDao"
+    adjudication: human-gate
+
+- id: T-NAM-02
+  phase: 2
+  description: "Discrepanza di nome DB-codice in Invoice: FATTURE.DT_EMIS e' issueDate (gli altri campi hanno il nome della colonna in camelCase)"
+  file: code/be/src/main/java/it/demo/of/fatturazione/Invoice.java
+  pattern: '\bprivate\s+Date\s+issueDate\s*;\s*//\s*FATTURE\.DT_EMIS\b'
+  expect:
+    kind: naming-discrepancy
+    pairs:
+      - {db: FATTURE.DT_EMIS, code: Invoice.issueDate, mapped_in: [it.demo.of.fatturazione.InvoiceDao, it.demo.of.fatturazione.InvoiceService]}
+    adjudication: human-gate
