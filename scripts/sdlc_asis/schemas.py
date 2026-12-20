@@ -45,7 +45,7 @@ def load_schema(name: str) -> dict:
 
     Raises:
         ValueError: ``name`` is not one of the four known schema names.
-        FileNotFoundError: the schema file does not exist (yet).
+        FileNotFoundError: the schema file is missing from ``templates/asis`` (a broken install).
     """
     _check_name(name)
     return copy.deepcopy(_load_checked(name))

@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is manifest (schema v1)",
+  "description": "as-is/manifest.json: freshness of the as-is map plus the discovery{} pointer block (spec 2026-09-15-brownfield-asis-design, sections 4.1 and 4.4). The pointer block lets a skill that only wants to know whether the perimeter exists, and how much it is worth, skip landscape.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "repos"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "commit_pin"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+          "commit_pin": { "type": "string", "pattern": "^[0-9a-f]{7,40}$(?!\\n)" }
+        }
+      },
+      "description": "The commit each repo was mapped at. Same id and commit_pin grammar as landscape.yaml, which is authoritative on both."
+    },
+    "extractor_versions": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Version of each extractor tool used, by tool name."
+    },
+    "prompt_versions": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Version of each prompt used, by prompt name."
+    },
+    "card_hashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$(?!\\n)" },
+      "description": "sha256 of each rendered card, by card name."
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$(?!\\n)",
+      "description": "sha256 of inventory.jsonl, which holds the per-file blob_sha map (plan decision DP3)."
+    },
+    "discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["landscape", "landscape_sha", "discovery_mode", "declared_claims", "unverified_declared"],
+      "properties": {
+        "landscape": { "type": "string", "const": "as-is/discovery/landscape.yaml" },
+        "landscape_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$(?!\\n)",
+          "description": "sha256 of landscape.yaml (UTF-8 without BOM, LF line ends)."
+        },
+        "discovery_mode": { "type": "string", "enum": ["interview", "legacy-doc", "degraded-3"] },
+        "declared_claims": { "type": "integer", "minimum": 0 },
+        "unverified_declared": { "type": "integer", "minimum": 0 }
+      },
+      "description": "Pointer to the perimeter: where it is, its hash, its mode, and how many declared claims exist and how many are still unverified."
+    }
+  }
+}

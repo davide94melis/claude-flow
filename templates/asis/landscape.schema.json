@@ -1,0 +1,195 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is landscape (schema v1)",
+  "description": "The declared perimeter of phase 0, as-is/discovery/landscape.yaml AFTER it has been loaded from YAML (spec 2026-09-15-brownfield-asis-design, section 4.2b). The loader must hand over dates and commit pins as strings. An 'asset' is an item of repos[], databases[], interfaces[] or batch[]: all four share id, access, owner, blocker, probe_allowed and access_evidence, and add their own fields. The four item schemas are written out in full (no $ref, house style): keep the common fields identical. Rules of the form 'if X then Y' are if/then blocks inside allOf.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["perimeter"],
+  "properties": {
+    "perimeter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["discovery_mode", "revalidated_at", "declared_by", "repos"],
+      "properties": {
+        "discovery_mode": {
+          "type": "string",
+          "enum": ["interview", "legacy-doc", "degraded-3"],
+          "description": "degraded-3 is the form without an interlocutor: declared_by.kind is none and no asset is granted."
+        },
+        "revalidated_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$(?!\\n)",
+          "description": "ISO date (YYYY-MM-DD) of the last revalidation of the perimeter."
+        },
+        "declared_by": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["person", "document", "none"] },
+            "role": { "type": "string" },
+            "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$(?!\\n)" },
+            "title": { "type": "string" },
+            "doc_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$(?!\\n)" },
+            "reason": { "type": "string" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "kind": { "const": "person" } }, "required": ["kind"] },
+              "then": {
+                "required": ["role", "date"],
+                "additionalProperties": false,
+                "properties": { "kind": {}, "role": {}, "date": {} }
+              }
+            },
+            {
+              "if": { "properties": { "kind": { "const": "document" } }, "required": ["kind"] },
+              "then": {
+                "required": ["title", "doc_date"],
+                "additionalProperties": false,
+                "properties": { "kind": {}, "title": {}, "doc_date": {} }
+              }
+            },
+            {
+              "if": { "properties": { "kind": { "const": "none" } }, "required": ["kind"] },
+              "then": {
+                "required": ["reason"],
+                "additionalProperties": false,
+                "properties": { "kind": {}, "reason": {} }
+              }
+            }
+          ],
+          "description": "Who declared the perimeter, discriminated by kind: person (role, date), document (title, doc_date) or none (reason). Each kind carries exactly its own fields."
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "access", "url"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+              "owner": { "type": "string" },
+              "blocker": { "type": "string" },
+              "probe_allowed": { "type": "boolean" },
+              "access_evidence": { "type": "string", "pattern": "^f#[0-9a-f]{8}$(?!\\n)" },
+              "url": { "type": "string" },
+              "commit_pin": { "type": "string", "pattern": "^[0-9a-f]{7,40}$(?!\\n)" },
+              "language": { "type": "string" }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "access": { "const": "granted" } }, "required": ["access"] },
+                "then": { "required": ["access_evidence", "commit_pin"] }
+              }
+            ]
+          },
+          "description": "Code repositories. A granted repo also pins the commit the as-is map describes."
+        },
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "access"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+              "owner": { "type": "string" },
+              "blocker": { "type": "string" },
+              "probe_allowed": { "type": "boolean" },
+              "access_evidence": { "type": "string", "pattern": "^f#[0-9a-f]{8}$(?!\\n)" },
+              "engine": { "type": "string" },
+              "env": { "type": "string" }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "access": { "const": "granted" } }, "required": ["access"] },
+                "then": { "required": ["access_evidence"] }
+              }
+            ]
+          }
+        },
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "access"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+              "owner": { "type": "string" },
+              "blocker": { "type": "string" },
+              "probe_allowed": { "type": "boolean" },
+              "access_evidence": { "type": "string", "pattern": "^f#[0-9a-f]{8}$(?!\\n)" },
+              "kind": { "type": "string" },
+              "protocol": { "type": "string" },
+              "direction": { "type": "string", "enum": ["inbound", "outbound", "bidirectional"] },
+              "counterparty": { "type": "string" },
+              "env": { "type": "string" }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "access": { "const": "granted" } }, "required": ["access"] },
+                "then": { "required": ["access_evidence"] }
+              }
+            ]
+          }
+        },
+        "batch": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "access"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+              "owner": { "type": "string" },
+              "blocker": { "type": "string" },
+              "probe_allowed": { "type": "boolean" },
+              "access_evidence": { "type": "string", "pattern": "^f#[0-9a-f]{8}$(?!\\n)" },
+              "scheduler": { "type": "string" },
+              "declared_cadence": { "type": "string" }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "access": { "const": "granted" } }, "required": ["access"] },
+                "then": { "required": ["access_evidence"] }
+              }
+            ]
+          }
+        },
+        "out_of_scope": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "reason", "evidence"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "reason": { "type": "string" },
+              "evidence": { "type": "string", "pattern": "^f#[0-9a-f]{8}$(?!\\n)" }
+            }
+          },
+          "description": "What the client said not to look at, and the anchor of who said it. Not an asset: no access, owner or blocker."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "discovery_mode": { "const": "degraded-3" } }, "required": ["discovery_mode"] },
+          "then": {
+            "properties": {
+              "declared_by": { "properties": { "kind": { "const": "none" } } },
+              "repos": { "items": { "properties": { "access": { "not": { "const": "granted" } } } } },
+              "databases": { "items": { "properties": { "access": { "not": { "const": "granted" } } } } },
+              "interfaces": { "items": { "properties": { "access": { "not": { "const": "granted" } } } } },
+              "batch": { "items": { "properties": { "access": { "not": { "const": "granted" } } } } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
