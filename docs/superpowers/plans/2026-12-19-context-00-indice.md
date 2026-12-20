@@ -1,0 +1,34 @@
+# Fase CONTEXT (brownfield, dal codice alle specifiche) — indice dei piani
+
+**Spec:** `docs/superpowers/specs/2026-09-15-brownfield-asis-design.md` (Rev. 4).
+**Branch:** `feat/context-phase`, da `origin/main` (`904696f`), che contiene la spec dalla PR #13.
+**Traguardo:** 11 gennaio 2027. In quella data devono esistere le 10 skill nuove (22 in totale), provate sul codebase demo. Fonte: mazzo `20261217_Context phase_Skills build plan_v1.pptx`.
+
+Ogni piano corrisponde a una o più delle nove attività del mazzo e produce software che si prova da solo. I piani dal 02 in poi si scrivono **quando il precedente è chiuso**, perché citano nomi, campi e firme che solo il piano 01 fissa: scriverli adesso vorrebbe dire inventarli.
+
+| # | Piano | Attività del mazzo | Contenuto | Dipende da | Traguardo del mazzo | Stato |
+|---|---|---|---|---|---|---|
+| 01 | [Base: bonifica, contratti, codebase demo](2026-12-19-context-01-base.md) | 1 · 2 · 3 | B1-B4; schemi `claim`/`evidence`/`manifest`/`landscape` con validatore; `inject-asis-common.py`; dataset `ordini-fatturazione-brownfield` con storia git deterministica, fixture della fase 0 e trappole | — | 23 dic, *base pronta* | da eseguire |
+| 02 | Pilota: `sdlc-asis-scan` + `sdlc-asis-backend` | 4 | inventario, grafo grezzo, `slice-plan.md` con ranking A/B e Divergenza; simboli, grafo, regole; `egress_guard` (invariante 3, D12); primo workflow `.js` con `node --check` in CI; golden della fase 1 e della fase 3 congelati dopo revisione umana | 01 | 28 dic, *pilota validato* | da scrivere |
+| 03 | `sdlc-asis-discovery` (fase 0, AS-IS MAP) | 5 | questionario, conduzione, trascrizione incrementale, degrado a tre gradini, generazione di `landscape.yaml` dai claim `topic: perimeter` | 01 | 29 dic | da scrivere |
+| 04a-e | Le cinque fasi: `db` · `frontend` · `integrations` · `capabilities` · `spec` | 6 | un piano per skill, sullo stampo del pilota; `spec` riusa il canale CLARIFY | 02 | 4 gen, *tutte le skill costruite* | da scrivere |
+| 05 | `sdlc-impact` + aggancio a `sdlc-analyzer` §3.2 | 7 | blast radius, set di non-regressione, `baseline:truncated-radius`; Modalità 3 di `sdlc-codebase-explorer`; i due punti di `sdlc-debug` che hardcodano i path legacy | 04 | 7 gen | da scrivere |
+| 06 | `sdlc-conductor` | 8 | macchina a stati sul filesystem, i tre regimi di §4.3, trigger larghi | 05 | 8 gen | da scrivere |
+| 07 | Verifica e documentazione | 9 | golden test con e senza mappa (`golden-compare-gap.py`), run con egress bloccato, completezza del grafo; slot **CONTEXT** in `docs/Fasi-New-way-of-working.md`; conteggi 12 → 22 in README, guida HTML e `plugin.json` | 06 | 11 gen, *tutto verificato* | da scrivere |
+
+## Fuori da questa finestra
+
+- **Contratto AFU e gate delta** (§4.5, passo 7 della spec): va concordato con il team che possiede il contratto. Il mazzo lo esclude esplicitamente.
+- **Adattamento al sistema del cliente** (profilo dello stack, configurazione a più livelli): sta nel piano interno del cliente, non nella spec, che resta agnostica per scelta dell'utente. Diventa un piano a sé quando arrivano gli accessi.
+- **Ponte R19**, fusione as-is ↔ `PROFILE.json`, strato runtime: §10 della spec.
+
+## Regole che valgono per tutti i piani
+
+- **Dove si costruisce, e `claude-flow`.** Le skill e gli script vivono in `plugins/sdlc-suite/`. **Ogni modifica si replica anche su `claude-flow`** (richiesta dell'utente, 2026-12-19), riclonato il 2026-12-19 in `C:/Users/davmelis/Documents/MyGitHub/claude-flow` e lavorato sul branch `feat/context-phase`:
+  - un commit gemello per ogni task, con lo stesso messaggio, dopo che la revisione del task è passata;
+  - mappatura `plugins/sdlc-suite/X` ↔ `claude-flow/X`, con la tabella completa nelle Global Constraints del piano 01;
+  - `claude-flow` è **pubblico**, il marketplace è interno: spec e piani vi arrivano con i nomi del cliente resi generici (scelta dell'utente), mentre il codice è identico;
+  - push solo su conferma.
+- **Dataset demo** in `plugins/sdlc-suite/examples/` (DP7 del piano 01), così ha la sua controparte in `claude-flow/examples/`.
+- **Base dei test.** Su `origin/main` non ci sono né `scripts/tests/conftest.py` né lo step pytest della CI: stanno sul `main` locale (la dashboard, non pushata). Il piano 01 li ricrea **identici byte per byte**, così il merge con la dashboard resta pulito. Nel merge, `verify.yml` andrà in conflitto sulla numerazione degli step: la risoluzione è l'unione dei due elenchi.
+- **Sottoagenti su Sonnet** (preferenza dell'utente, 2026-10-02): implementazione e revisione per task con `model: sonnet`.
