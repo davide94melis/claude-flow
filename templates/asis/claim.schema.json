@@ -1,0 +1,160 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is ledger claim (schema v1)",
+  "description": "One revision of one claim in as-is/claims.jsonl (spec 2026-09-15-brownfield-asis-design, section 4.1). The ledger is append-only: every line is a revision (id + rev), the current state is the last revision. Rules of the form 'if X then Y' are if/then blocks inside the single root allOf.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "rev", "statement", "kind", "status", "evidence"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^AS-[A-Z][A-Z0-9]*-[0-9]{3}$",
+      "description": "Claim id, AS-<AREA>-NNN."
+    },
+    "rev": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increasing revision number of the claim."
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The assertion itself."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["redocumentation", "design-recovery", "data-derived", "config-derived", "declared"],
+      "description": "Where the claim comes from. Never changes across revisions."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["confirmed", "inferred", "declared", "refuted", "gap"]
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^f#[0-9a-f]{8}$" },
+      "description": "Anchors (fact ids in evidence.ndjson). A claim without at least one anchor is an orphan and never enters the ledger."
+    },
+    "refuted_by": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^f#[0-9a-f]{8}$" },
+      "description": "Facts that justify a refutation. Required when status is refuted."
+    },
+    "refutation": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Why the claim was refuted. Required when status is refuted."
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repos": { "type": "array", "items": { "type": "string" } },
+        "modules": { "type": "array", "items": { "type": "string" } },
+        "tables": { "type": "array", "items": { "type": "string" } },
+        "endpoints": { "type": "array", "items": { "type": "string" } },
+        "screens": { "type": "array", "items": { "type": "string" } },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      },
+      "description": "The artifacts the claim talks about. Required for kind declared."
+    },
+    "topic": {
+      "type": "string",
+      "enum": ["perimeter", "architecture", "criticality", "risk", "history"],
+      "description": "Only for kind declared."
+    },
+    "criticality": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "0 not mentioned, 1 marginal, 2 relevant, 3 heart of the system. Present if and only if topic is criticality."
+    },
+    "declared_by": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["person", "document", "none"] },
+        "role": { "type": "string" },
+        "name": { "type": "string" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "session": { "type": "string" },
+        "title": { "type": "string" },
+        "doc_date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "slug": { "type": "string" },
+        "reason": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "person" } }, "required": ["kind"] },
+          "then": {
+            "required": ["role", "name", "date", "session"],
+            "additionalProperties": false,
+            "properties": { "kind": {}, "role": {}, "name": {}, "date": {}, "session": {} }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "document" } }, "required": ["kind"] },
+          "then": {
+            "required": ["title", "doc_date", "slug"],
+            "additionalProperties": false,
+            "properties": { "kind": {}, "title": {}, "doc_date": {}, "slug": {} }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "none" } }, "required": ["kind"] },
+          "then": {
+            "required": ["reason"],
+            "additionalProperties": false,
+            "properties": { "kind": {}, "reason": {} }
+          }
+        }
+      ],
+      "description": "Attribution of a declared claim, discriminated by kind: person, document, or none (a gap with no interlocutor). Each kind carries exactly its own fields."
+    },
+    "conflict_group": {
+      "type": "string",
+      "pattern": "^cg#[a-z0-9][a-z0-9-]*$",
+      "description": "Groups mutually contradictory claims. A conflict group never resolves by itself."
+    },
+    "liveness": {
+      "type": "object",
+      "description": "Free-form: where the code is actually exercised, for example {source, hits}."
+    },
+    "behavior": {
+      "type": "object",
+      "description": "Free-form: pre, post and inv conditions."
+    },
+    "verification": {
+      "type": "object",
+      "description": "Free-form: test_ref and the like."
+    },
+    "review": {
+      "type": "object",
+      "description": "Free-form: sme, verdict, date."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "refuted" } }, "required": ["status"] },
+      "then": { "required": ["refuted_by", "refutation"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "declared" } }, "required": ["kind"] },
+      "then": { "required": ["declared_by", "topic", "scope"] },
+      "else": {
+        "properties": {
+          "declared_by": { "not": {} },
+          "topic": { "not": {} },
+          "criticality": { "not": {} }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "topic": { "const": "criticality" } }, "required": ["topic"] },
+      "then": { "required": ["criticality"] },
+      "else": { "properties": { "criticality": { "not": {} } } }
+    }
+  ]
+}

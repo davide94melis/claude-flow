@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is evidence fact (schema v1)",
+  "description": "One fact in as-is/evidence.ndjson (spec 2026-09-15-brownfield-asis-design, section 4.1, Rev. 4). A fact anchors a span of a file: source_file + locator + span_sha256. Adding an extractor tool requires raising the schema version.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "fact_id",
+    "source_file",
+    "locator",
+    "span_sha256",
+    "extractor",
+    "extractor_version",
+    "method",
+    "confidence",
+    "human_verified"
+  ],
+  "properties": {
+    "fact_id": {
+      "type": "string",
+      "pattern": "^f#[0-9a-f]{8}$",
+      "description": "f# followed by 8 hex digits."
+    },
+    "source_file": {
+      "type": "string",
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.).+$",
+      "description": "Path relative to the project root: no leading slash, no drive letter, no '..'."
+    },
+    "locator": {
+      "type": "string",
+      "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$",
+      "description": "L<n> or L<a>-L<b>, 1-based. The ordering a <= b and the upper bound are checked by the validator, which reads the file."
+    },
+    "span_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "sha256 of the span, UTF-8 without BOM, line ends normalized to LF."
+    },
+    "extractor": {
+      "type": "string",
+      "anyOf": [
+        { "pattern": "^(inventory|import-graph|ddl|catalog|orm|ctags|tree-sitter|regex|config|crawl)(\\+llm)?$" },
+        { "pattern": "^(census|interview|legacy-doc)$" }
+      ],
+      "description": "<tool>, or <tool>+llm when a model interpreted the tool output. census, interview and legacy-doc never take the suffix: their evidence is the document itself."
+    },
+    "extractor_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "method": {
+      "type": "string",
+      "enum": ["static-read", "dynamic-probe", "stakeholder-declared", "legacy-doc"]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "human_verified": {
+      "type": "boolean"
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "method": { "const": "stakeholder-declared" } }, "required": ["method"] },
+      "then": {
+        "properties": {
+          "extractor": { "const": "interview" },
+          "confidence": { "enum": [0.9, 0.7, 0.5, 0.3] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "legacy-doc" } }, "required": ["method"] },
+      "then": {
+        "properties": { "extractor": { "const": "legacy-doc" } },
+        "allOf": [
+          {
+            "if": { "properties": { "confidence": { "exclusiveMinimum": 0.4 } }, "required": ["confidence"] },
+            "then": {
+              "required": ["human_verified", "note"],
+              "properties": { "human_verified": { "const": true } }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,475 @@
+"""Task 6 - the first data contracts of the as-is map: `claim` and `evidence`.
+
+Every case mutates an in-memory copy of a valid base document (spec section 4.1) and
+checks the verdict of `validate_document`. A rejected case also names the substring
+that must appear in at least one error message, so a typo in a mutation cannot make a
+negative case pass for the wrong reason.
+"""
+from __future__ import annotations
+
+import copy
+from typing import Any, Callable
+
+import pytest
+
+from sdlc_asis import schemas
+from sdlc_asis.schemas import load_schema, validate_document
+
+Mutation = Callable[[dict], Any]
+
+# ---------------------------------------------------------------------------
+# claim - base documents
+# ---------------------------------------------------------------------------
+
+BASE_CLAIM: dict = {
+    "id": "AS-DIV-007",
+    "rev": 1,
+    "statement": "WHEN a dividend is in foreign currency THE SYSTEM SHALL apply the ECB fixing",
+    "kind": "design-recovery",
+    "status": "inferred",
+    "evidence": ["f#a91c0b3e"],
+}
+
+
+def person(**overrides: Any) -> dict:
+    """A complete `declared_by` of kind `person`, with optional overrides."""
+    return {
+        "kind": "person",
+        "role": "solution-architect",
+        "name": "M. Rossi",
+        "date": "2026-09-20",
+        "session": "interviews/2026-09-20-architetto-rossi.md",
+        **overrides,
+    }
+
+
+def declared() -> dict:
+    """Fields that turn the base claim into a complete `kind: declared` claim."""
+    return {
+        "kind": "declared",
+        "status": "declared",
+        "topic": "architecture",
+        "scope": {"modules": ["it.x"]},
+        "declared_by": person(),
+    }
+
+
+def declared_gap() -> dict:
+    """Like `declared()`, but a `gap` with no interlocutor."""
+    return {
+        **declared(),
+        "status": "gap",
+        "declared_by": {"kind": "none", "reason": "no-interlocutor"},
+    }
+
+
+def ok(label: str, mutate: Mutation):
+    return pytest.param(mutate, None, id=label)
+
+
+def bad(label: str, mutate: Mutation, needle: str):
+    return pytest.param(mutate, needle, id=label)
+
+
+def setf(**fields: Any) -> Mutation:
+    return lambda doc: doc.update(copy.deepcopy(fields))
+
+
+def as_declared(**fields: Any) -> Mutation:
+    """Base claim -> complete declared claim, then `fields` on top."""
+
+    def mutate(doc: dict) -> None:
+        doc.update(declared())
+        doc.update(copy.deepcopy(fields))
+
+    return mutate
+
+
+def with_declared_by(declared_by: dict) -> Mutation:
+    def mutate(doc: dict) -> None:
+        doc.update(declared())
+        doc["declared_by"] = copy.deepcopy(declared_by)
+
+    return mutate
+
+
+def drop(*keys: str) -> Mutation:
+    def mutate(doc: dict) -> None:
+        for key in keys:
+            doc.pop(key)
+
+    return mutate
+
+
+def declared_without(*keys: str) -> Mutation:
+    def mutate(doc: dict) -> None:
+        doc.update(declared())
+        for key in keys:
+            doc.pop(key)
+
+    return mutate
+
+
+# ---------------------------------------------------------------------------
+# claim - cases
+# ---------------------------------------------------------------------------
+
+REQUIRED_CLAIM = ["id", "rev", "statement", "kind", "status", "evidence"]
+VALID_IDS = ["AS-DIV-007", "AS-A1-001", "AS-ARCH-002", "AS-X-999"]
+BAD_IDS = [
+    "AS-div-7", "AS-DIV-7", "AS-DIV-0007", "AS-1V-007", "as-DIV-007",
+    "AS--007", "AS-DIV-007 ", "AS-DIV_007", "AS-DIV-00A", "",
+]
+BAD_FACT_REFS = ["f#a91c", "f#A91C0B3E", "f#a91c0b3e0", "a91c0b3e", "f#g91c0b3e", "f-a91c0b3e", ""]
+SCOPE_KEYS = ["repos", "modules", "tables", "endpoints", "screens", "capabilities"]
+
+CLAIM_CASES = [
+    # --- minimum cases from the brief ---------------------------------------
+    ok("valid inferred claim", lambda c: c),
+    bad("orphan claim: empty evidence", setf(evidence=[]), "at 'evidence':"),
+    bad("declared without declared_by", declared_without("declared_by"), "'declared_by' is a required property"),
+    bad("refuted without refuted_by", setf(status="refuted", refutation="x"), "'refuted_by' is a required property"),
+    ok("refuted with refuted_by+refutation",
+       setf(status="refuted", refuted_by=["f#0000aaaa"], refutation="x")),
+    bad("criticality without topic",
+        lambda c: (c.update(declared()), c.update(topic="risk", criticality=2)), "at 'criticality':"),
+    bad("topic on non-declared claim", setf(topic="risk"), "at 'topic':"),
+    bad("declared_by person without session",
+        lambda c: (c.update(declared()), c["declared_by"].pop("session")), "'session' is a required property"),
+    ok("declared_by none with reason", lambda c: c.update(declared_gap())),
+    bad("bad id grammar", setf(id="AS-div-7"), "at 'id':"),
+    # --- required keys -------------------------------------------------------
+    *[bad(f"missing required {key}", drop(key), f"'{key}' is a required property") for key in REQUIRED_CLAIM],
+    bad("empty statement", setf(statement=""), "at 'statement':"),
+    bad("statement not a string", setf(statement=7), "at 'statement':"),
+    bad("unknown root key", setf(owner="x"), "Additional properties are not allowed"),
+    # --- id ------------------------------------------------------------------
+    *[ok(f"id {value!r} is valid", setf(id=value)) for value in VALID_IDS],
+    *[bad(f"id {value!r} is rejected", setf(id=value), "at 'id':") for value in BAD_IDS],
+    # --- rev -----------------------------------------------------------------
+    ok("rev 1", setf(rev=1)),
+    ok("rev 12", setf(rev=12)),
+    bad("rev 0", setf(rev=0), "at 'rev':"),
+    bad("rev -1", setf(rev=-1), "at 'rev':"),
+    bad("rev 1.5", setf(rev=1.5), "at 'rev':"),
+    bad("rev as string", setf(rev="1"), "at 'rev':"),
+    bad("rev as boolean", setf(rev=True), "at 'rev':"),
+    # --- kind ----------------------------------------------------------------
+    *[ok(f"kind {kind} (non-declared)", setf(kind=kind))
+      for kind in ["redocumentation", "design-recovery", "data-derived", "config-derived"]],
+    ok("kind declared (complete)", lambda c: c.update(declared())),
+    bad("kind outside the enum", setf(kind="inferred"), "at 'kind':"),
+    # --- status --------------------------------------------------------------
+    *[ok(f"status {status}", setf(status=status)) for status in ["confirmed", "inferred", "declared", "gap"]],
+    bad("status outside the enum", setf(status="open"), "at 'status':"),
+    # --- evidence / refuted_by ------------------------------------------------
+    ok("evidence with two facts", setf(evidence=["f#a91c0b3e", "f#b03e55aa"])),
+    bad("evidence as a string", setf(evidence="f#a91c0b3e"), "at 'evidence':"),
+    *[bad(f"evidence item {value!r}", setf(evidence=[value]), "at 'evidence/0':") for value in BAD_FACT_REFS],
+    bad("refuted_by empty",
+        setf(status="refuted", refuted_by=[], refutation="x"), "at 'refuted_by':"),
+    bad("refuted_by item with short hash",
+        setf(status="refuted", refuted_by=["f#0000aa"], refutation="x"), "at 'refuted_by/0':"),
+    # --- scope ---------------------------------------------------------------
+    *[ok(f"scope.{key}", as_declared(scope={key: ["a", "b"]})) for key in SCOPE_KEYS],
+    ok("scope with all six keys", as_declared(scope={key: ["a"] for key in SCOPE_KEYS})),
+    ok("scope on a non-declared claim", setf(scope={"tables": ["POSIZ"]})),
+    bad("scope with an unknown key", as_declared(scope={"modules": ["a"], "packages": ["b"]}),
+        "Additional properties are not allowed"),
+    bad("scope.modules not an array", as_declared(scope={"modules": "it.x"}), "at 'scope/modules':"),
+    bad("scope.modules with a non-string", as_declared(scope={"modules": [1]}), "at 'scope/modules/0':"),
+    bad("scope not an object", as_declared(scope=["it.x"]), "at 'scope':"),
+    # --- topic ---------------------------------------------------------------
+    *[ok(f"topic {topic}", as_declared(topic=topic)) for topic in ["perimeter", "architecture", "risk", "history"]],
+    ok("topic criticality with criticality", as_declared(topic="criticality", criticality=3)),
+    bad("topic outside the enum", as_declared(topic="security"), "at 'topic':"),
+    # --- criticality ---------------------------------------------------------
+    *[ok(f"criticality {value}", as_declared(topic="criticality", criticality=value)) for value in [0, 1, 2, 3]],
+    bad("criticality 4", as_declared(topic="criticality", criticality=4), "at 'criticality':"),
+    bad("criticality -1", as_declared(topic="criticality", criticality=-1), "at 'criticality':"),
+    bad("criticality 1.5", as_declared(topic="criticality", criticality=1.5), "at 'criticality':"),
+    bad("criticality as string", as_declared(topic="criticality", criticality="2"), "at 'criticality':"),
+    bad("topic criticality without criticality", as_declared(topic="criticality"),
+        "'criticality' is a required property"),
+    bad("criticality on a topic that is not criticality", as_declared(topic="architecture", criticality=2),
+        "at 'criticality':"),
+    # --- conflict_group ------------------------------------------------------
+    ok("conflict_group cg#modulo-core", setf(conflict_group="cg#modulo-core")),
+    ok("conflict_group cg#a1", setf(conflict_group="cg#a1")),
+    ok("conflict_group on a declared claim", as_declared(conflict_group="cg#modulo-core")),
+    *[bad(f"conflict_group {value!r}", setf(conflict_group=value), "at 'conflict_group':")
+      for value in ["cg#", "cg#-x", "cg#Modulo", "cg#a_b", "modulo-core", "cg:modulo"]],
+    # --- free optional fields -------------------------------------------------
+    ok("liveness, behavior, verification, review, refutation are free",
+       setf(liveness={"source": "apm-90d", "hits": 12410},
+            behavior={"pre": "a", "post": "b", "inv": "c"},
+            verification={"test_ref": "parity/dividends.feature:41"},
+            review={"sme": "x", "verdict": "voluto", "date": "2026-09-20"},
+            refutation="no counter-evidence yet")),
+    # --- status = refuted ----------------------------------------------------
+    bad("refuted with refuted_by but no refutation",
+        setf(status="refuted", refuted_by=["f#0000aaaa"]), "'refutation' is a required property"),
+    bad("refuted with neither", setf(status="refuted"), "'refuted_by' is a required property"),
+    ok("refuted declared claim, complete (spec example)",
+       as_declared(status="refuted", topic="criticality", criticality=3, conflict_group="cg#modulo-core",
+                   scope={"repos": ["ba-back-end"], "modules": ["it.x.posizioni"], "tables": ["POSIZ"]},
+                   evidence=["f#7d21aa01"], refuted_by=["f#c410bb02"],
+                   refutation="90-day churn = 3 commits; the measured hot spot is elsewhere")),
+    ok("refuted_by without status refuted is tolerated", setf(refuted_by=["f#0000aaaa"])),
+    # --- kind = declared -----------------------------------------------------
+    *[bad(f"declared without {key}", declared_without(key), f"'{key}' is a required property")
+      for key in ["topic", "scope"]],
+    ok("declared gap, complete", lambda c: c.update(declared_gap())),
+    # --- kind != declared ----------------------------------------------------
+    bad("declared_by on a non-declared claim", setf(declared_by=person()), "at 'declared_by':"),
+    bad("criticality on a non-declared claim", setf(criticality=1), "at 'criticality':"),
+    bad("topic criticality + criticality on a non-declared claim", setf(topic="criticality", criticality=1),
+        "at 'topic':"),
+    # --- declared_by = person ------------------------------------------------
+    ok("declared_by person, complete", with_declared_by(person())),
+    *[bad(f"declared_by person without {key}",
+          with_declared_by({k: v for k, v in person().items() if k != key}),
+          f"'{key}' is a required property") for key in ["role", "name", "date", "session"]],
+    *[bad(f"declared_by person with date {value!r}", with_declared_by(person(date=value)), "at 'declared_by/date':")
+      for value in ["20/09/2026", "2026-9-20", "2026-09-20T10:00", "yesterday"]],
+    bad("declared_by person carrying a document field", with_declared_by(person(slug="x")),
+        "Additional properties are not allowed"),
+    bad("declared_by person carrying a reason", with_declared_by(person(reason="x")),
+        "Additional properties are not allowed"),
+    # --- declared_by = document ----------------------------------------------
+    ok("declared_by document, complete",
+       with_declared_by({"kind": "document", "title": "Manual", "doc_date": "2019-03-01", "slug": "manual-2019"})),
+    *[bad(f"declared_by document without {key}",
+          with_declared_by({k: v for k, v in
+                            {"kind": "document", "title": "Manual", "doc_date": "2019-03-01", "slug": "m"}.items()
+                            if k != key}),
+          f"'{key}' is a required property") for key in ["title", "doc_date", "slug"]],
+    bad("declared_by document with a bad doc_date",
+        with_declared_by({"kind": "document", "title": "Manual", "doc_date": "March 2019", "slug": "m"}),
+        "at 'declared_by/doc_date':"),
+    bad("declared_by document carrying person fields",
+        with_declared_by({"kind": "document", "title": "Manual", "doc_date": "2019-03-01", "slug": "m",
+                          "name": "x"}), "Additional properties are not allowed"),
+    # --- declared_by = none --------------------------------------------------
+    bad("declared_by none without reason", with_declared_by({"kind": "none"}), "'reason' is a required property"),
+    bad("declared_by none carrying a name", with_declared_by({"kind": "none", "reason": "x", "name": "y"}),
+        "Additional properties are not allowed"),
+    # --- declared_by discriminator -------------------------------------------
+    bad("declared_by with an unknown kind", with_declared_by({"kind": "robot", "reason": "x"}),
+        "at 'declared_by/kind':"),
+    bad("declared_by without kind", with_declared_by({"reason": "x"}), "'kind' is a required property"),
+    bad("declared_by not an object", with_declared_by("M. Rossi"), "at 'declared_by':"),
+]
+
+
+@pytest.mark.parametrize("mutate,needle", CLAIM_CASES)
+def test_claim_schema(mutate: Mutation, needle: str | None) -> None:
+    claim = copy.deepcopy(BASE_CLAIM)
+    mutate(claim)
+    _assert_verdict(validate_document("claim", claim), needle)
+
+
+# ---------------------------------------------------------------------------
+# evidence - base documents and cases
+# ---------------------------------------------------------------------------
+
+BASE_FACT: dict = {
+    "fact_id": "f#a91c0b3e",
+    "source_file": "src/div/FxResolver.java",
+    "locator": "L88-L104",
+    "span_sha256": "9f2c" * 16,
+    "extractor": "ctags+llm",
+    "extractor_version": "2.1",
+    "method": "static-read",
+    "confidence": 0.82,
+    "human_verified": True,
+}
+REQUIRED_FACT = [
+    "fact_id", "source_file", "locator", "span_sha256", "extractor",
+    "extractor_version", "method", "confidence", "human_verified",
+]
+CODE_TOOLS = [
+    "inventory", "import-graph", "ddl", "catalog", "orm", "ctags", "tree-sitter", "regex", "config", "crawl",
+]
+SOURCE_ONLY_TOOLS = ["census", "interview", "legacy-doc"]
+
+
+def interview(**overrides: Any) -> Mutation:
+    """Base fact -> a stakeholder-declared fact, then `overrides` on top."""
+    fields = {"source_file": "as-is/discovery/interviews/2026-09-20-architetto-rossi.md",
+              "extractor": "interview", "extractor_version": "1.0",
+              "method": "stakeholder-declared", "confidence": 0.5, **overrides}
+    return setf(**fields)
+
+
+def legacy(**overrides: Any) -> Mutation:
+    """Base fact -> a legacy-doc fact (0.3, unverified), then `overrides` on top."""
+    fields = {"source_file": "as-is/discovery/sources/manual-2019.md",
+              "extractor": "legacy-doc", "extractor_version": "1.0",
+              "method": "legacy-doc", "confidence": 0.3, "human_verified": False, **overrides}
+    return setf(**fields)
+
+
+EVIDENCE_CASES = [
+    # --- minimum cases from the brief ---------------------------------------
+    ok("valid static-read fact", lambda f: f),
+    bad("legacy-doc 0.5 without human_verified", legacy(confidence=0.5), "at '<root>':"),
+    ok("legacy-doc 0.5 with human_verified and note",
+       legacy(confidence=0.5, human_verified=True, note="checked against the production module")),
+    bad("stakeholder-declared with 0.8", interview(confidence=0.8), "at 'confidence':"),
+    bad("interview+llm", interview(extractor="interview+llm"), "at 'extractor':"),
+    ok("tree-sitter+llm", setf(extractor="tree-sitter+llm")),
+    bad("locator L0", setf(locator="L0"), "at 'locator':"),
+    bad("absolute source_file", setf(source_file="/etc/passwd"), "at 'source_file':"),
+    bad("source_file with ..", setf(source_file="../outside.java"), "at 'source_file':"),
+    # --- required keys -------------------------------------------------------
+    *[bad(f"missing required {key}", drop(key), f"'{key}' is a required property") for key in REQUIRED_FACT],
+    bad("unknown root key", setf(origin="x"), "Additional properties are not allowed"),
+    # --- fact_id -------------------------------------------------------------
+    *[bad(f"fact_id {value!r}", setf(fact_id=value), "at 'fact_id':")
+      for value in ["f#a91c", "f#A91C0B3E", "f#a91c0b3e0", "a91c0b3e", ""]],
+    # --- source_file ---------------------------------------------------------
+    ok("source_file in a nested folder", setf(source_file="as-is/discovery/interviews/2026-09-20-x.md")),
+    *[bad(f"source_file {value!r}", setf(source_file=value), "at 'source_file':")
+      for value in ["/src/A.java", "C:/src/A.java", "c:\\src\\A.java", "src/../A.java", "..", "../A.java", ""]],
+    # --- locator -------------------------------------------------------------
+    ok("locator single line", setf(locator="L1")),
+    ok("locator range", setf(locator="L88-L104")),
+    *[bad(f"locator {value!r}", setf(locator=value), "at 'locator':")
+      for value in ["L0", "L01", "L88-104", "L88-", "L1-L0", "88", "L88-L104-L5", "l88", "L-3", ""]],
+    # --- span_sha256 ---------------------------------------------------------
+    ok("span_sha256 64 hex digits", setf(span_sha256="0123456789abcdef" * 4)),
+    *[bad(f"span_sha256 {label}", setf(span_sha256=value), "at 'span_sha256':")
+      for label, value in [("63 digits", "a" * 63), ("65 digits", "a" * 65), ("uppercase", "A" * 64),
+                           ("non-hex", "g" * 64), ("empty", "")]],
+    # --- extractor -----------------------------------------------------------
+    *[ok(f"extractor {tool}", setf(extractor=tool)) for tool in CODE_TOOLS],
+    *[ok(f"extractor {tool}+llm", setf(extractor=f"{tool}+llm")) for tool in CODE_TOOLS],
+    *[ok(f"extractor {tool} (no suffix allowed)", setf(extractor=tool)) for tool in SOURCE_ONLY_TOOLS],
+    *[bad(f"extractor {tool}+llm", setf(extractor=f"{tool}+llm"), "at 'extractor':") for tool in SOURCE_ONLY_TOOLS],
+    *[bad(f"extractor {value!r}", setf(extractor=value), "at 'extractor':")
+      for value in ["grep", "ctags+", "LLM", "tree-sitter+llm+llm", "ctags +llm", "+llm", ""]],
+    # --- extractor_version, human_verified, note ------------------------------
+    bad("extractor_version empty", setf(extractor_version=""), "at 'extractor_version':"),
+    bad("extractor_version not a string", setf(extractor_version=2.1), "at 'extractor_version':"),
+    bad("human_verified not a boolean", setf(human_verified="yes"), "at 'human_verified':"),
+    ok("note on a static-read fact", setf(note="manual check")),
+    bad("note not a string", setf(note=5), "at 'note':"),
+    # --- method / confidence --------------------------------------------------
+    bad("method outside the enum", setf(method="guess"), "at 'method':"),
+    ok("dynamic-probe", setf(method="dynamic-probe")),
+    ok("confidence 0", setf(confidence=0)),
+    ok("confidence 1", setf(confidence=1)),
+    bad("confidence -0.1", setf(confidence=-0.1), "at 'confidence':"),
+    bad("confidence 1.1", setf(confidence=1.1), "at 'confidence':"),
+    bad("confidence as string", setf(confidence="0.5"), "at 'confidence':"),
+    # --- method = stakeholder-declared ----------------------------------------
+    *[ok(f"stakeholder-declared with {value}", interview(confidence=value)) for value in [0.9, 0.7, 0.5, 0.3]],
+    *[bad(f"stakeholder-declared with {value}", interview(confidence=value), "at 'confidence':")
+      for value in [0.8, 0.6, 0.4, 1, 0]],
+    bad("stakeholder-declared with extractor ctags", interview(extractor="ctags"), "at 'extractor':"),
+    bad("stakeholder-declared with extractor legacy-doc", interview(extractor="legacy-doc"), "at 'extractor':"),
+    # --- method = legacy-doc ---------------------------------------------------
+    ok("legacy-doc 0.3 unverified", legacy()),
+    ok("legacy-doc at the 0.4 ceiling, unverified", legacy(confidence=0.4)),
+    ok("legacy-doc 0 unverified", legacy(confidence=0)),
+    bad("legacy-doc 0.41 unverified", legacy(confidence=0.41), "at '<root>':"),
+    bad("legacy-doc 0.5 verified but without a note", legacy(confidence=0.5, human_verified=True),
+        "'note' is a required property"),
+    bad("legacy-doc 0.5 with a note but unverified", legacy(confidence=0.5, note="checked"),
+        "at 'human_verified':"),
+    bad("legacy-doc 0.5 verified with an empty note", legacy(confidence=0.5, human_verified=True, note=""),
+        "at 'note':"),
+    ok("legacy-doc 1.0 verified with a note", legacy(confidence=1, human_verified=True, note="signed off by the owner")),
+    bad("legacy-doc with extractor interview", legacy(extractor="interview"), "at 'extractor':"),
+    bad("legacy-doc with extractor ctags", legacy(extractor="ctags"), "at 'extractor':"),
+]
+
+
+@pytest.mark.parametrize("mutate,needle", EVIDENCE_CASES)
+def test_evidence_schema(mutate: Mutation, needle: str | None) -> None:
+    fact = copy.deepcopy(BASE_FACT)
+    mutate(fact)
+    _assert_verdict(validate_document("evidence", fact), needle)
+
+
+# ---------------------------------------------------------------------------
+# schema loading and the shape of validate_document
+# ---------------------------------------------------------------------------
+
+FORBIDDEN_KEYWORDS = {"$ref", "definitions", "oneOf"}
+
+
+def _assert_verdict(errors: list[str], needle: str | None) -> None:
+    if needle is None:
+        assert errors == []
+        return
+    assert errors, "the document should have been rejected"
+    assert any(needle in message for message in errors), errors
+
+
+def _keys(node: Any) -> set[str]:
+    """Every dict key found anywhere inside a JSON-like value."""
+    if isinstance(node, dict):
+        return set(node) | {key for child in node.values() for key in _keys(child)}
+    if isinstance(node, list):
+        return {key for child in node for key in _keys(child)}
+    return set()
+
+
+@pytest.mark.parametrize("name", ["claim", "evidence"])
+def test_schema_is_draft07_closed_and_in_house_style(name: str) -> None:
+    schema = load_schema(name)
+    assert schema["$schema"] == "http://json-schema.org/draft-07/schema#"
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert not (_keys(schema) & FORBIDDEN_KEYWORDS)
+
+
+@pytest.mark.parametrize("name", ["", "Claim", "claims", "other", "../claim", "claim.schema", None])
+def test_load_schema_rejects_unknown_names(name: Any) -> None:
+    with pytest.raises(ValueError):
+        load_schema(name)
+
+
+def test_validate_document_rejects_unknown_names() -> None:
+    with pytest.raises(ValueError):
+        validate_document("other", {})
+
+
+def test_load_schema_returns_an_independent_copy() -> None:
+    first = load_schema("claim")
+    first["properties"].clear()
+    assert load_schema("claim")["properties"], "mutating a returned schema must not touch the cached one"
+
+
+def test_load_schema_checks_the_schema_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    real = schemas.Draft7Validator.check_schema
+    monkeypatch.setattr(schemas.Draft7Validator, "check_schema", staticmethod(lambda s: (calls.append("x"), real(s))))
+    schemas._load_checked.cache_clear()
+    load_schema("evidence")
+    load_schema("evidence")
+    assert calls == ["x"]
+    schemas._load_checked.cache_clear()
+
+
+def test_root_errors_are_reported_at_the_root() -> None:
+    assert validate_document("claim", []) == ["at '<root>': [] is not of type 'object'"]
+
+
+def test_errors_carry_the_json_path_and_come_sorted() -> None:
+    claim = copy.deepcopy(BASE_CLAIM)
+    claim.update(id="bad", rev=0, evidence=["f#a91c0b3e", "oops"])
+    errors = validate_document("claim", claim)
+    assert errors == sorted(errors)
+    assert len(errors) == 3
+    assert all(message.startswith("at '") and "': " in message for message in errors)
+    assert any(message.startswith("at 'evidence/1': ") for message in errors)
+    assert any(message.startswith("at 'id': ") for message in errors)
+    assert any(message.startswith("at 'rev': ") for message in errors)
+
+
+def test_a_valid_document_yields_an_empty_list() -> None:
+    assert validate_document("claim", BASE_CLAIM) == []
+    assert validate_document("evidence", BASE_FACT) == []
