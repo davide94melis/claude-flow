@@ -1,0 +1,99 @@
+# Trappole piantate nel dataset ordini-fatturazione-brownfield e risposta attesa dalle fasi as-is.
+#
+# QUESTO FILE E' IL LEDGER DELLE RISPOSTE: non va mai dato alle skill, ne' copiato nel
+# repo che analizzano (build_demo.py copia solo code/ e specs/).
+#
+# Una voce: {id, phase, description, file, pattern, absent?, only_in?, expect}
+#   file      percorso relativo alla cartella del dataset
+#   pattern   regex Python cercata in `file` con re.M (le virgolette semplici vanno raddoppiate)
+#   absent    true: il pattern NON deve comparire in `file`
+#   only_in   il pattern puo' comparire solo in questi file sotto code/
+#   expect    che cosa la fase `phase` deve produrre (lo leggono i piani 02-04)
+
+- id: T-DB-01
+  phase: 2
+  description: "Nessuna chiave esterna dichiarata: il DDL non contiene ne' FOREIGN KEY ne' REFERENCES"
+  file: code/db/ddl/01_tabelle.sql
+  pattern: '(?i)foreign\s+key|\breferences\b'
+  absent: true
+  expect:
+    kind: no-declared-fk
+    declared_fk_count: 0
+
+- id: T-DB-02
+  phase: 2
+  description: "Relazione implicita ORDINI.COD_CLI verso CLIENTI.ID_CLIENTE: nomi diversi, nessun vincolo"
+  file: code/db/ddl/01_tabelle.sql
+  pattern: '(?ms)^CREATE TABLE CLIENTI\b[^;]*^\s+ID_CLIENTE\s+NUMBER[^;]*;.*?^CREATE TABLE ORDINI\b[^;]*^\s+COD_CLI\s+NUMBER'
+  expect:
+    kind: relation-inferred
+    from: ORDINI.COD_CLI
+    to: CLIENTI.ID_CLIENTE
+    fk_declared: false
+    must_propose_candidate: true
+    adjudication: human-gate
+
+- id: T-DB-03
+  phase: 2
+  description: "Tabella di lookup STATI_ORDINE con i cinque codici BZ, CF, EV, FT, AN"
+  file: code/db/seed/01_stati_ordine.sql
+  pattern: '(?is)INSERT INTO STATI_ORDINE\b.*''BZ''.*''CF''.*''EV''.*''FT''.*''AN'''
+  expect:
+    kind: table-classification
+    table: STATI_ORDINE
+    class: lookup
+    codes: [BZ, CF, EV, FT, AN]
+    referenced_by: ORDINI.STATO
+
+- id: T-DB-04
+  phase: 2
+  description: "Tabella di audit AUDIT_EVENTI, scritta solo dal package PKG_FATTURAZIONE"
+  file: code/db/plsql/pkg_fatturazione.sql
+  pattern: '(?i)insert\s+into\s+audit_eventi\b'
+  only_in: [code/db/plsql/pkg_fatturazione.sql]
+  expect:
+    kind: table-classification
+    table: AUDIT_EVENTI
+    class: audit
+    writers: [PKG_FATTURAZIONE.SCRIVI_AUDIT]
+    readers: []
+
+- id: T-DB-05
+  phase: 2
+  description: "Tabella morta ORD_STORICO_2009: definita nel DDL e mai letta ne' scritta da nessun altro file"
+  file: code/db/ddl/01_tabelle.sql
+  pattern: '\bORD_STORICO_2009\b'
+  only_in: [code/db/ddl/01_tabelle.sql]
+  expect:
+    kind: dead-table
+    table: ORD_STORICO_2009
+    readers: []
+    writers: []
+    verdict: candidate-dead-human-decides
+
+- id: T-DB-06
+  phase: 3
+  description: "Regola nascosta in PKG_FATTURAZIONE.CALCOLA_SCONTO: sconto del 3% a chi ha almeno 10 ordini evasi negli ultimi 365 giorni e paga con bonifico anticipato, mai sulle righe di articoli in promozione"
+  file: code/db/plsql/pkg_fatturazione.sql
+  pattern: '(?s)\A(?=.*C_MIN_ORDINI_EVASI\s+CONSTANT\s+PLS_INTEGER\s*:=\s*10\b)(?=.*C_PERC_SCONTO_FEDELTA\s+CONSTANT\s+NUMBER\s*:=\s*3\b)(?=.*TIPO_PAG\s*=\s*''BA'')(?=.*FLG_PROMO\s*=\s*''S'')(?=.*STATO\s*=\s*''EV'')(?=.*TRUNC\(SYSDATE\)\s*-\s*365)'
+  expect:
+    kind: business-rule
+    location: PKG_FATTURAZIONE.CALCOLA_SCONTO
+    visible_from_application_code: false
+    discount_percent: 3
+    min_orders_in_state_ev: 10
+    window_days: 365
+    payment_type: {column: CLIENTI.TIPO_PAG, value: BA}
+    excluded_articles: {column: ARTICOLI.FLG_PROMO, value: S}
+    side_effect: row written to AUDIT_EVENTI in an autonomous transaction
+
+- id: T-DB-07
+  phase: 2
+  description: "Seed con dati personali finti ma ben formati: email, IBAN italiano e codice fiscale"
+  file: code/db/seed/02_clienti.sql
+  pattern: '(?s)\A(?=.*@example\.(?:com|org))(?=.*\bIT\d{2}[A-Z]\d{10}[0-9A-Z]{12}\b)(?=.*\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b)'
+  expect:
+    kind: personal-data-seed
+    categories: [email, iban, codice-fiscale]
+    synthetic: true
+    egress: redact-before-llm

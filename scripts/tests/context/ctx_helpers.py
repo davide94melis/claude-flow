@@ -19,6 +19,8 @@ SCRIPTS: Path = PLUGIN_ROOT / "scripts"
 MARKETPLACE_ROOT: Path | None = (
     PLUGIN_ROOT.parents[1] if PLUGIN_ROOT.parent.name == "plugins" else None
 )
+# Codebase demo brownfield (ordini e fatturazione): banco di prova delle skill as-is (DP7).
+DATASET: Path = PLUGIN_ROOT / "examples" / "ordini-fatturazione-brownfield"
 
 # Le 12 skill del plugin, in ordine alfabetico.
 SKILLS: tuple[str, ...] = (
