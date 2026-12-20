@@ -1,6 +1,6 @@
 """Command line of the as-is tooling.
 
-    python -I sdlc-asis.py validate <project_root> [--sdlc-local PATH]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py validate <project_root> [--sdlc-local PATH]
 
 ``validate`` prints one ``CODE where: message`` line per violation, then ``OK`` or
 ``N violation(s)``. Exit status: 0 no violations, 1 violations, 2 wrong arguments or a

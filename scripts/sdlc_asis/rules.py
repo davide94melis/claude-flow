@@ -57,6 +57,10 @@ SDLC_LOCAL_NAME = ".sdlc-local.json"
 
 _ASSET_SECTIONS = ("repos", "databases", "interfaces", "batch")
 _IMPLICIT_TAGS_KEPT = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"})
+_EXPLICIT_TAGS_DROPPED = frozenset(
+    f"tag:yaml.org,2002:{name}" for name in ("int", "float", "timestamp", "binary", "omap", "pairs", "set")
+)
+_EVIDENCE_ENCODED_FIELDS = ("source_file", "locator", "span_sha256")
 
 
 @dataclass(frozen=True)
@@ -72,8 +76,11 @@ class _LandscapeLoader(yaml.SafeLoader):
     """SafeLoader that resolves ONLY booleans and null implicitly (ruling R15).
 
     Every other plain scalar stays a string, so ``2026-11-20`` is not turned into a date and
-    an all-digit commit pin such as ``1234567`` is not turned into an integer. Explicit tags
-    (``!!int``) still work; python object tags do not, as in any SafeLoader.
+    an all-digit commit pin such as ``1234567`` is not turned into an integer. The constructors
+    of the other scalar-like standard tags (``!!int``, ``!!float``, ``!!timestamp``, ``!!binary``,
+    ``!!omap``, ``!!pairs``, ``!!set``) are dropped too, so such a tag is a YAML error, never a
+    converted value or a crash inside a constructor. Python object tags are refused, as in any
+    SafeLoader.
     """
 
 
@@ -82,6 +89,11 @@ _LandscapeLoader.yaml_implicit_resolvers = {
     first_char: kept
     for first_char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
     if (kept := [(tag, pattern) for tag, pattern in resolvers if tag in _IMPLICIT_TAGS_KEPT])
+}
+_LandscapeLoader.yaml_constructors = {
+    tag: constructor
+    for tag, constructor in yaml.SafeLoader.yaml_constructors.items()
+    if tag not in _EXPLICIT_TAGS_DROPPED
 }
 
 
@@ -187,7 +199,7 @@ def _load_landscape(layout: _Layout) -> tuple[Any, list[Violation]]:
         return _UNREADABLE, [Violation(exc.code, LANDSCAPE_PATH, exc.message)]
     try:
         return yaml.load(text, Loader=_LandscapeLoader), []  # noqa: S506 - a SafeLoader subclass
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError, KeyError, TypeError) as exc:  # the last three: constructor safety net
         return _UNREADABLE, [Violation(YAML, LANDSCAPE_PATH, f"unreadable YAML: {exc}")]
     except RecursionError:
         return _UNREADABLE, [Violation(YAML, LANDSCAPE_PATH, "unreadable YAML: nesting is too deep")]
@@ -298,10 +310,26 @@ def _span_problem(layout: _Layout, source_file: str, locator: Any, recorded: Any
     return None
 
 
+def _is_utf8_encodable(value: Any) -> bool:
+    """False only for a string with a lone surrogate: JSON allows the escape u+d800, UTF-8 cannot encode it."""
+    if not isinstance(value, str):
+        return True
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _fact_violations(layout: _Layout, row: Row) -> list[Violation]:
     """FACT_ID_MISMATCH and the SPAN_* codes of one evidence line."""
     where = f"{EVIDENCE_PATH}:{row.line}"
     data = row.data
+    unencodable = [key for key in _EVIDENCE_ENCODED_FIELDS if not _is_utf8_encodable(data.get(key))]
+    if unencodable:  # hashing and path checks would raise: report it and skip them for this fact
+        return [
+            Violation(SCHEMA, where, f"{key} is not encodable as UTF-8 (lone surrogate)") for key in unencodable
+        ]
     fact_id, source_file, locator, recorded = (
         data.get(key) for key in ("fact_id", "source_file", "locator", "span_sha256")
     )

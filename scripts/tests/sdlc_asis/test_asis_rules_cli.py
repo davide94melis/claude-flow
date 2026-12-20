@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ INTERVIEW = "as-is/discovery/interviews/2026-11-20-architetto-neri.md"
 AUTHORIZATION = "as-is/discovery/authorizations/2026-11-18-accesso-ba-back-end.md"
 SDLC_LOCAL = ".sdlc-local.json"
 UNKNOWN_FACT = "f#00000000"
+_REMOVED_ENV = ("PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8")
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +327,13 @@ def test_python_object_tags_are_not_constructed(make_project):
     assert _found(root) == [("YAML", LANDSCAPE)]
 
 
+@pytest.mark.parametrize("tagged", ["!!int abc", "!!bool maybe", "!!timestamp 2026-13-45", "!!float x"])
+def test_invalid_explicit_yaml_tags_are_one_violation_not_a_crash(make_project, tagged):
+    root = make_project  # a constructor would raise ValueError/KeyError: that must still be a YAML violation
+    _write_landscape(root, f"perimeter: {tagged}\n")
+    assert _found(root) == [("YAML", LANDSCAPE)]
+
+
 def test_unreadable_yaml_still_gets_the_landscape_hash_check(make_project):
     root = make_project
     (root / LANDSCAPE).write_bytes(b"perimeter: [unclosed\n")  # hash NOT refreshed
@@ -416,6 +425,23 @@ def test_odd_typed_fields_never_crash_the_validator(make_project, break_it):
     violations = check_project(root)
     assert violations, "an odd-typed document must be reported"
     assert any(v.code == "SCHEMA" for v in violations)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("source_file", "as-is/x\ud800"), ("locator", "L1\ud800"), ("span_sha256", "a" * 63 + "\ud800")],
+    ids=["source_file", "locator", "span_sha256"],
+)
+def test_lone_surrogate_in_an_evidence_field_is_a_schema_violation_not_a_crash(make_project, field, value):
+    root = make_project  # JSON allows the escape "\ud800"; UTF-8 cannot encode it, so no fact id can be derived
+    rows = _rows(root, EVIDENCE)
+    rows[0][field] = value
+    lines = "".join(json.dumps(row) + "\n" for row in rows)  # ensure_ascii keeps the escape in the file
+    (root / EVIDENCE).write_bytes(lines.encode("ascii"))
+    violations = check_project(root)
+    assert {violation.code for violation in violations} == {"SCHEMA"}
+    assert {violation.where for violation in violations} == {f"{EVIDENCE}:1"}
+    assert any("not encodable as UTF-8" in violation.message for violation in violations)
 
 
 # ---------------------------------------------------------------------------
@@ -724,11 +750,14 @@ def test_claims_that_are_not_declared_do_not_count(make_project):
 # ---------------------------------------------------------------------------
 
 
-def _run_cli(*args: str | Path) -> subprocess.CompletedProcess:
-    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONIOENCODING", "PYTHONUTF8")}
-    return subprocess.run(
-        [sys.executable, "-I", str(LAUNCHER), *map(str, args)], capture_output=True, env=env, check=False
-    )
+def _run_cli(*args: str | Path, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """Run the launcher as documented (no ``-I``) from a temp folder, without PYTHON* overrides."""
+    env = {key: value for key, value in os.environ.items() if key not in _REMOVED_ENV}
+    with tempfile.TemporaryDirectory() as scratch:
+        return subprocess.run(
+            [sys.executable, str(LAUNCHER), *map(str, args)],
+            capture_output=True, env=env, cwd=cwd or scratch, check=False,
+        )
 
 
 def _stdout_lines(result: subprocess.CompletedProcess) -> list[str]:
@@ -796,6 +825,18 @@ def test_cli_sdlc_local_option(make_project, tmp_path):
     assert lines[0].startswith(f"REPO_SET_DIVERGENCE {local.as_posix()}: ")
 
 
+def test_cli_reports_an_invalid_yaml_tag_as_a_violation_not_a_traceback(make_project):
+    root = make_project  # a traceback also exits 1: the stdout lines tell the two apart
+    _write_landscape(root, "perimeter: !!int abc\n")
+    result = _run_cli("validate", root)
+    lines = _stdout_lines(result)
+    assert result.returncode == 1
+    assert b"Traceback" not in result.stderr
+    assert result.stderr == b""
+    assert lines[0].startswith("YAML as-is/discovery/landscape.yaml: ")
+    assert lines[-1] == "1 violation(s)"
+
+
 def test_cli_prints_one_line_per_violation_even_for_multiline_messages(make_project):
     root = make_project
     _write_landscape(root, "perimeter:\n  repos:\n    - id: a\n   access: b\n")  # PyYAML's message spans lines
@@ -835,9 +876,5 @@ def test_cli_turns_unreadable_inputs_into_violations_not_tracebacks(make_project
 def test_launcher_works_from_any_working_directory(make_project, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONIOENCODING", "PYTHONUTF8")}
-    result = subprocess.run(
-        [sys.executable, "-I", str(LAUNCHER), "validate", str(make_project)],
-        capture_output=True, env=env, cwd=elsewhere, check=False,
-    )
-    assert result.returncode == 0
+    result = _run_cli("validate", make_project, cwd=elsewhere)
+    assert result.returncode == 0, result.stderr.decode("utf-8")
