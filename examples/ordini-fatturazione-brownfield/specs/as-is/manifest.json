@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "repos": [
+    {
+      "id": "of-legacy",
+      "commit_pin": "d2b1f6bedce9c4dd421e19a21ce175440e2e132b"
+    }
+  ],
+  "discovery": {
+    "landscape": "as-is/discovery/landscape.yaml",
+    "landscape_sha": "8c8e76d725863a7a121ad14db6a53d09220ab0ea310adb00b58419b592dc4a28",
+    "discovery_mode": "interview",
+    "declared_claims": 7,
+    "unverified_declared": 6
+  }
+}

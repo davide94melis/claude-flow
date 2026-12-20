@@ -1,0 +1,16 @@
+{
+  "inviolable_principles": {
+    "read_only_analysis": {
+      "rule": "L'analisi as-is e' in sola lettura: nessuna scrittura sul repository of-legacy e nessuna esecuzione del suo codice.",
+      "verification": "ogni accesso e' coperto dall'autorizzazione in as-is/discovery/authorizations/"
+    },
+    "data_protection": {
+      "rule": "I dati personali non escono dal perimetro del progetto: ogni testo diretto a un modello passa dal filtro egress.",
+      "verification": "controllo prima di ogni invio"
+    }
+  },
+  "quality_standards": {
+    "traceability": "ogni affermazione dell'analisi ha almeno un'evidenza ancorata a un tratto di file",
+    "review": "ogni claim dichiarato resta non verificato finche' una fase non lo conferma o lo smentisce"
+  }
+}

@@ -25,8 +25,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from jsonschema import Draft7Validator
 
-from ctx_helpers import DATASET
+from ctx_helpers import DATASET, PLUGIN_ROOT
+from sdlc_asis.rules import check_project
 
 TRAPS_FILE = DATASET / "expected" / "traps.yaml"
 CODE = DATASET / "code"
@@ -709,3 +711,68 @@ def test_cli_prints_the_head_sha_and_refuses_a_non_empty_dir(built, tmp_path):
         [sys.executable, str(BUILD_SCRIPT), str(out)], cwd=cwd, env=env, capture_output=True, text=True
     )
     assert again.returncode == 1 and again.stdout == "" and "not empty" in again.stderr
+
+
+# --- Fixture della fase 0 (Task 14): il banco costruito si valida da capo a fondo -----------
+
+LANDSCAPE = DATASET / "specs" / "as-is" / "discovery" / "landscape.yaml"
+PROFILE_SCHEMA = PLUGIN_ROOT / "templates" / "profile.schema.json"
+DISCOVERY_TRAPS = {
+    "T-DISC-01": ("AS-ARCH-001", 1),
+    "T-DISC-02": ("AS-ARCH-002", 1),
+    "T-DISC-03": ("cg#fk-dichiarate", 2),
+    "T-DISC-04": ("AS-HIST-001", 3),
+    "T-DISC-05": ("AS-ARCH-005", 7),
+}
+
+
+def test_built_specs_validate(built):
+    violations = check_project(built[0] / "of-specs")
+    assert violations == [], "\n".join(f"{v.code} {v.where}: {v.message}" for v in violations)
+
+
+def test_commit_pin_matches_built_head(built):
+    head = built[1]
+    pin = yaml.safe_load(LANDSCAPE.read_text("utf-8"))["perimeter"]["repos"][0]["commit_pin"]
+    assert pin == head, (
+        f"code/ changed: set commit_pin to {head} in specs/as-is/discovery/landscape.yaml "
+        f"and repos[0].commit_pin in specs/as-is/manifest.json, then refresh landscape_sha"
+    )
+
+
+def test_demo_profile_validates():
+    schema = json.loads(PROFILE_SCHEMA.read_text("utf-8"))
+    profile = json.loads((DATASET / "specs" / "constitution" / "PROFILE.json").read_text("utf-8"))
+    errors = [e.message for e in Draft7Validator(schema).iter_errors(profile)]
+    assert errors == []
+    assert "$schema" not in profile
+    const = json.loads((DATASET / "specs" / "constitution" / "CONST.json").read_text("utf-8"))
+    assert "$schema" not in const and const
+
+
+def test_discovery_traps_declared():
+    by_id = {trap["id"]: trap for trap in TRAPS}
+    for trap_id, (pattern, phase) in DISCOVERY_TRAPS.items():
+        assert trap_id in by_id, trap_id
+        trap = by_id[trap_id]
+        assert trap["file"] == "specs/as-is/claims.jsonl", trap_id
+        assert trap["pattern"] == pattern, trap_id
+        assert trap["phase"] == phase, trap_id
+    assert by_id["T-DISC-01"]["expect"]["status"] == "refuted"
+    assert by_id["T-DISC-02"]["expect"]["status"] == "confirmed"
+    assert by_id["T-DISC-04"]["expect"]["status"] == "refuted"
+    assert by_id["T-DISC-05"]["expect"]["status"] == "gap"
+    assert by_id["T-BE-08"]["expect"]["confirms"] == "AS-RISK-001"
+    assert by_id["T-BAT-01"]["expect"]["refutes"] == "AS-HIST-001"
+
+
+def test_traps_resolve_to_the_declared_claims():
+    """`confirms`/`refutes` e i `pattern` di T-DISC-* puntano a claim che esistono nel ledger."""
+    ledger = (DATASET / "specs" / "as-is" / "claims.jsonl").read_text("utf-8")
+    ids = {json.loads(line)["id"] for line in ledger.splitlines() if line}
+    assert ids == {"AS-ARCH-001", "AS-ARCH-002", "AS-ARCH-003", "AS-ARCH-004", "AS-ARCH-005", "AS-RISK-001", "AS-HIST-001"}
+    for trap in TRAPS:
+        for key in ("confirms", "refutes"):
+            target = trap["expect"].get(key)
+            if target and target.startswith("AS-"):
+                assert target in ids, (trap["id"], target)

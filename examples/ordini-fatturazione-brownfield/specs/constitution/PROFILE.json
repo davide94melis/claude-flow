@@ -1,0 +1,60 @@
+{
+  "project": {
+    "name": "ordini-fatturazione",
+    "client": "Distributore all'ingrosso (dominio sintetico)",
+    "description": "Gestione ordini e fatturazione di un distributore all'ingrosso: banco di prova delle skill as-is.",
+    "domain": "Ordini, fatturazione ed esportazione delle fatture verso lo studio contabile",
+    "type": "brownfield"
+  },
+  "tech_stack": {
+    "repositories": [
+      {
+        "sigla": "OF",
+        "path": "../of-legacy",
+        "type": "backend",
+        "language": "java",
+        "framework": "JDBC e JSP, senza framework",
+        "build_tool": "maven"
+      }
+    ],
+    "backend": {
+      "language": "java",
+      "persistence": "JDBC diretto su Oracle",
+      "batch": "shell con cron"
+    },
+    "frontend": {
+      "language": "javascript",
+      "style": "JSP lato server con validazioni duplicate nel client"
+    },
+    "languages": [
+      "java",
+      "plsql",
+      "sql",
+      "javascript",
+      "shell"
+    ],
+    "infrastructure": {
+      "database": "Oracle (OF_ORA)",
+      "scheduler": "cron",
+      "exchange": "SFTP verso lo studio contabile"
+    }
+  },
+  "architecture": {
+    "style": "monolite a strati: maschere JSP, servizi, DAO, package PL/SQL",
+    "integration_patterns": [
+      "file a lunghezza fissa su SFTP"
+    ],
+    "deployment": "applicazione web e batch notturno su cron"
+  },
+  "conventions": {
+    "naming": "nomi italiani nel database, misti nel codice",
+    "history_header": "prima riga di ogni file: Rif. ultima modifica: <TICKET>"
+  },
+  "domain": {
+    "glossary": {
+      "ordine": "richiesta di un cliente all'ingrosso, con righe e stato (BZ, CF, EV, FT, AN)",
+      "fattura": "documento emesso per gli ordini evasi, con numero FT/<anno>/<progressivo>",
+      "studio contabile": "controparte che riceve il file di esportazione delle fatture"
+    }
+  }
+}

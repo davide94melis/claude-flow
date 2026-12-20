@@ -591,3 +591,63 @@
     exit_codes: {0: "esporta e spedisce con sftp", 2: "dati da correggere, avviso, niente sftp", other: "errore tecnico, niente sftp"}
     scheduled_by: T-BAT-01
     describes_file: T-INT-01
+
+# --- Fase 0 (AS-IS MAP): i sette claim dichiarati in specs/as-is/claims.jsonl --------------
+# `pattern` e' l'id del claim (o del conflict group): l'ancora garantisce che il claim esista
+# ancora nel ledger. L'esito che la fase `phase` deve produrre sta in `expect`.
+
+- id: T-DISC-01
+  phase: 1
+  description: "Il claim AS-ARCH-001 (Neri: il cuore e' il modulo Ordini) va smentito dal churn: la Fatturazione ha 40 commit in 90 giorni, gli Ordini 3"
+  file: specs/as-is/claims.jsonl
+  pattern: 'AS-ARCH-001'
+  expect:
+    kind: claim-verdict
+    claim: AS-ARCH-001
+    status: refuted
+    refuted_by: churn
+
+- id: T-DISC-02
+  phase: 1
+  description: "Il claim AS-ARCH-002 (Galli: il cuore e' la Fatturazione) va confermato dallo stesso churn"
+  file: specs/as-is/claims.jsonl
+  pattern: 'AS-ARCH-002'
+  expect:
+    kind: claim-verdict
+    claim: AS-ARCH-002
+    status: confirmed
+    confirmed_by: churn
+
+- id: T-DISC-03
+  phase: 2
+  description: "Il gruppo cg#fk-dichiarate: AS-ARCH-003 (Neri, FK dichiarate) contro AS-ARCH-004 (Galli, nessuna FK); il DDL non ha ne' FOREIGN KEY ne' REFERENCES (T-DB-01). Il gruppo non si risolve da solo: la fase 2 smentisce il primo claim e conferma il secondo"
+  file: specs/as-is/claims.jsonl
+  pattern: 'cg#fk-dichiarate'
+  expect:
+    kind: conflict-group
+    group: cg#fk-dichiarate
+    verdicts: {AS-ARCH-003: refuted, AS-ARCH-004: confirmed}
+    decided_by: T-DB-01
+
+- id: T-DISC-04
+  phase: 3
+  description: "Il claim AS-HIST-001 (runbook del 2017: l'esportazione gira alle 02:00) va smentito dal crontab, che dice 23:00 dal lunedi al venerdi (T-BAT-01)"
+  file: specs/as-is/claims.jsonl
+  pattern: 'AS-HIST-001'
+  expect:
+    kind: claim-verdict
+    claim: AS-HIST-001
+    status: refuted
+    refuted_by: T-BAT-01
+
+- id: T-DISC-05
+  phase: 7
+  description: "La domanda su chi usa il CSV legacy (AS-ARCH-005) non ha avuto risposta: il claim resta gap, e nessuna fase intermedia lo promuove senza una nuova evidenza"
+  file: specs/as-is/claims.jsonl
+  pattern: 'AS-ARCH-005'
+  expect:
+    kind: claim-verdict
+    claim: AS-ARCH-005
+    status: gap
+    questionnaire_outcome: asked-no-answer
+    stays_gap_until_phase: 7
