@@ -29,3 +29,15 @@ def test_dualize_paths_refuses_to_run():
     r = subprocess.run([sys.executable, "-I", str(SCRIPTS / "dualize-paths.py")],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "retired" in r.stderr
+
+
+def test_executor_passes_curated_references(skill_text):
+    text = skill_text("sdlc-executor")
+    section = text[text.index("File di riferimento"):][:1500]
+    assert "$REFS_PATH" in section
+
+
+def test_profile_setup_copies_references_per_mode(skill_text):
+    step7 = skill_text("sdlc-profile-setup").split("Verranno copiati", 1)[1][:1200]
+    assert "<project_repo>/references" in step7          # standalone
+    assert "<profiles_repo>/<nome>/references" in step7  # legacy

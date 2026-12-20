@@ -346,9 +346,18 @@ Chiedi per file di riferimento opzionali.
 > - **Codice gold-standard** — file di esempio che rappresentino le convenzioni "perfette" del progetto
 > - **Template specifici** — template per controller, servizi, componenti, ecc.
 >
-> Per ognuno, dammi il path del file. Verranno copiati nella cartella `references/` del profilo.
+> Per ognuno, dammi il path del file. Verranno copiati nella cartella `references/` del progetto (standalone) o del profilo (legacy).
 
-Se l'utente fornisce file, copiali:
+Se l'utente fornisce file, copiali nella cartella giusta per `MODE` (qui non si usa `$REFS_PATH`: `.sdlc-local.json` puo' non esistere ancora). `<project_repo>` e' il `PROJECT_REPO` dello Step 2.
+
+**Se `MODE=standalone`**:
+
+```bash
+mkdir -p "<project_repo>/references"
+cp "<file>" "<project_repo>/references/"
+```
+
+**Se `MODE=legacy`**:
 
 ```bash
 mkdir -p "<profiles_repo>/<nome>/references"
