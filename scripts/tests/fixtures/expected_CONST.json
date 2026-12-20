@@ -1,5 +1,4 @@
 {
-  "$schema": "../../const-schema.json",
   "inviolable_principles": {
     "security": {
       "rule": "Tutto il codice deve rispettare gli standard OWASP Top 10. Nessuna eccezione.",

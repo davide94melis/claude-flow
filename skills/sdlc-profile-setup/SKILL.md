@@ -162,14 +162,14 @@ Salva il path come `PROJECT_REPO`. Se il repo non e' valido, segnala e chiedi di
 >
 > Esempio: `C:/Users/davmelis/Documents/MyGitHub/deloitte-profiles`
 
-Dopo la risposta, verifica che sia un repo git valido e che contenga lo schema:
+Dopo la risposta, verifica che sia un repo git valido e che lo schema del plugin sia raggiungibile (lo schema non sta nel repo dei profili):
 
 ```bash
 git -C "<path>" rev-parse --is-inside-work-tree 2>/dev/null && echo "OK: git repo" || echo "ERRORE: non e' un repo git"
-ls "<path>/profile-schema.json" 2>/dev/null && echo "OK: schema trovato" || echo "WARNING: profile-schema.json non trovato"
+ls "${CLAUDE_PLUGIN_ROOT}/templates/profile.schema.json" 2>/dev/null && echo "OK: schema trovato" || echo "WARNING: profile.schema.json non trovato nel plugin"
 ```
 
-Salva il path come `PROFILES_REPO`. Se il repo non e' valido, segnala e chiedi di riprovare. Se lo schema non c'e', avvisa ma procedi (verra' creato se necessario).
+Salva il path come `PROFILES_REPO`. Se il repo non e' valido, segnala e chiedi di riprovare. Se lo schema del plugin non c'e', avvisa ma procedi (la struttura del PROFILE e' quella dello Step 8.2).
 
 ---
 
@@ -402,7 +402,7 @@ Aspetta la risposta. Se l'utente vuole modifiche, applicale e ripresenta il JSON
 
 ### 8.2 — Genera PROFILE.json dai dati raccolti negli Step 1-7
 
-Assembla i dati raccolti negli Step 1-7 in `PROFILE.json` (struttura come da `profile-schema.json`). Include solo le sezioni con dati reali — ometti campi vuoti o sezioni saltate.
+Assembla i dati raccolti negli Step 1-7 in `PROFILE.json` (struttura come da `profile.schema.json` del plugin, `${CLAUDE_PLUGIN_ROOT}/templates/profile.schema.json`). Include solo le sezioni con dati reali — ometti campi vuoti o sezioni saltate.
 
 **In `deep`** (cerchio *light*, vedi "## Modalità di orchestrazione" e l'eccezione §7.6): nessun workflow pesante. Due sub-step leggeri: (1) auto-detect multi-repo più approfondito con explorer `sdlc-codebase-explorer` in "modalità senza profilo" sui codebase dello Step 3; (2) un **completeness-critic** sul PROFILE **prima della conferma** — un PROFILE errato viene ereditato da TUTTE le altre 8 skill, quindi vale una verifica scettica (campi stack/convenzioni/dominio coerenti col codice rilevato?). Banner **COPERTURA RIDOTTA** se degradi a `classic`.
 
@@ -410,13 +410,16 @@ Struttura del JSON:
 
 ```json
 {
-  "$schema": "../../profile-schema.json",
   "project": {
     "name": "<nome>",
     "client": "<client>",
     "description": "<description>"
   },
-  "tech_stack": { },
+  "tech_stack": {
+    "repositories": [
+      { "sigla": "<SIGLA>", "path": "<path>", "type": "backend", "language": "<linguaggio>", "framework": "<framework>" }
+    ]
+  },
   "conventions": { },
   "design_system": { },
   "domain": { },
@@ -424,6 +427,8 @@ Struttura del JSON:
   "progress_report_template": { "mode": "official", "path": null, "confirmed_at": null, "confirmed_by": null }
 }
 ```
+
+**`tech_stack.repositories[]` — una voce per ogni repository dello Step 3.** `sigla` e `path` sono quelli raccolti allo Step 3 (nessun altro step li porta nel JSON). `type` e' uno fra `backend`, `frontend`, `mobile`, `batch`, `db`, `integration`, `other`: lo ricavi da cio' che lo Step 4 ha rilevato (4.1 → `backend`, 4.2 → `frontend`; se non rilevato, la correzione dell'utente allo Step 5 oppure `other`). `language`, `framework`, `build_tool`, `test_framework` vengono dallo Step 4 (omettili se non rilevati). Lo schema richiede solo `sigla` e `type`; il blocco sopra mostra una voce a titolo d'esempio. La radice del PROFILE e' chiusa: niente `$schema` ne' chiavi fuori da quelle del blocco.
 
 **`progress_report_template` (report Excel — #6):** governa quale layout usa `sdlc-progress-report`.
 

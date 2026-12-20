@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PROFILE.json",
+  "description": "Profilo di progetto letto da tutte le skill sdlc-*: stack, repository, architettura, convenzioni, design system, dominio. Radice chiusa (additionalProperties: false): una chiave non prevista e' un errore. Gli oggetti interni sono aperti, salvo dove indicato. Le istanze non portano '$schema' (lo schema sta nel plugin: templates/profile.schema.json). I principi inviolabili e gli standard di qualita' stanno in CONST.json, non qui.",
+  "type": "object",
+  "required": ["project", "tech_stack"],
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": "object",
+      "description": "Identita' del progetto.",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Nome del progetto (slug o nome esteso)." },
+        "client": { "type": "string" },
+        "description": { "type": "string" },
+        "domain": { "type": "string", "description": "Dominio di business in una riga. Il dettaglio (glossario, regole, stati) sta in 'domain' alla radice." },
+        "type": { "type": "string", "enum": ["greenfield", "brownfield"] }
+      }
+    },
+    "tech_stack": {
+      "type": "object",
+      "description": "Stack tecnico. 'repositories' elenca le repo di codice (sigla e path dallo Step 3 di sdlc-profile-setup, tipo/linguaggio/framework dallo Step 4); 'backend' e 'frontend' sono i riepiloghi per area; 'services' e' una lista oppure una mappa sigla -> servizio (forma dei dataset brownfield).",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "description": "Una voce per repository di codice del progetto.",
+          "items": {
+            "type": "object",
+            "required": ["sigla", "type"],
+            "properties": {
+              "sigla": { "type": "string", "minLength": 1, "description": "Abbreviazione breve della repo (es. BE, FE, GW)." },
+              "path": { "type": "string", "description": "Path locale del clone." },
+              "type": { "type": "string", "enum": ["backend", "frontend", "mobile", "batch", "db", "integration", "other"] },
+              "language": { "type": "string" },
+              "framework": { "type": "string" },
+              "build_tool": { "type": "string" },
+              "test_framework": { "type": "string" }
+            }
+          }
+        },
+        "backend": { "type": "object" },
+        "frontend": { "type": "object" },
+        "languages": { "type": "array", "items": { "type": "string" } },
+        "infrastructure": { "type": "object" },
+        "services": { "type": ["array", "object"] }
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "properties": {
+        "style": { "type": "string" },
+        "auth": { "type": "string" },
+        "integration_patterns": { "type": "array", "items": { "type": "string" } },
+        "deployment": { "type": "string" }
+      }
+    },
+    "conventions": {
+      "type": "object",
+      "description": "Libero: i consumatori leggono a cascata (executor, debug, verifier)."
+    },
+    "design_system": { "type": "object" },
+    "domain": { "type": "object" },
+    "custom_agents": { "type": "array" },
+    "progress_report_template": {
+      "type": "object",
+      "description": "Layout del report Excel di sdlc-progress-report.",
+      "properties": {
+        "mode": { "type": "string", "enum": ["official", "custom"] },
+        "path": { "type": ["string", "null"], "description": "Path repo-relative del manifest custom; null con mode 'official'." },
+        "confirmed_at": { "type": ["string", "null"] },
+        "confirmed_by": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
