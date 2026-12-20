@@ -13,8 +13,15 @@ in quei file sotto `code/`.
 """
 from __future__ import annotations
 
+import importlib.util
+import json
+import os
 import re
+import subprocess
+import sys
+from datetime import datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 
 import pytest
 import yaml
@@ -488,3 +495,217 @@ def test_batch_script_launches_the_real_job_class_and_the_tracciato_matches_the_
     tracciato = (CODE / "exchange" / "tracciato-fatture.txt").read_text("utf-8")
     records = [l for l in tracciato.splitlines() if re.match(r"^[HDT](?:[0-9A-Z]|[ ])", l) and len(l) >= 100]
     assert records and {len(r) for r in records} == {120}, sorted({len(r) for r in records})
+
+
+# --- Storia git deterministica: `churn.yaml` + `build_demo.py` (Task 13) --------------------
+
+CHURN_FILE = DATASET / "churn.yaml"
+BUILD_SCRIPT = DATASET / "build_demo.py"
+
+# La tabella del piano: glob relativa a `code/` -> commit dentro i 90 giorni prima di head_date.
+EXPECTED_CHURN = {
+    "be/src/main/java/it/demo/of/fatturazione/**": 40,
+    "db/plsql/**": 8,
+    "fe/**": 6,
+    "batch/**": 5,
+    "be/src/main/java/it/demo/of/ordini/**": 3,
+    "be/src/main/java/it/demo/of/clienti/**": 2,
+}
+
+
+def _load_build_module():
+    """Importa `build_demo.py` per percorso, come fa chi lo usa dalla cartella del dataset."""
+    spec = importlib.util.spec_from_file_location("build_demo", BUILD_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_demo"] = module
+    # Niente `__pycache__` dentro il dataset: il test dei fine riga lo leggerebbe come un suo file.
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+@pytest.fixture(scope="module")
+def build_demo():
+    return _load_build_module()
+
+
+@pytest.fixture(scope="module")
+def built(build_demo, tmp_path_factory):
+    """Una build condivisa: (cartella di output, SHA dell'HEAD di of-legacy)."""
+    out = tmp_path_factory.mktemp("built") / "out"
+    return out, build_demo.build(out)
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    done = subprocess.run(
+        ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True, encoding="utf-8"
+    )
+    return done.stdout
+
+
+def _churn() -> dict:
+    return yaml.safe_load(CHURN_FILE.read_text("utf-8"))
+
+
+def _window_start(churn: dict) -> datetime:
+    return datetime.fromisoformat(churn["head_date"]) - timedelta(days=churn["window_days"])
+
+
+def _snapshot_files(root: Path) -> dict[str, bytes]:
+    """Byte di ogni file sotto `root`, con i fine riga normalizzati a LF."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _copy_code(destination: Path, *, newline: bytes) -> Path:
+    """Copia `code/` in `destination` con i fine riga indicati."""
+    for rel, data in _snapshot_files(CODE).items():
+        target = destination / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data.replace(b"\n", newline))
+    return destination
+
+
+def test_churn_file_matches_the_plan_table():
+    churn = _churn()
+    assert {g["glob"]: g["commits"] for g in churn["groups"]} == EXPECTED_CHURN
+    assert [g["prefix"] for g in churn["groups"]] == ["FAT", "PLS", "FE", "BAT", "ORD", "CLI"]
+    assert churn["head_date"] == "2026-12-01T18:00:00+01:00"
+    assert churn["import_date"] == "2025-01-15T09:00:00+01:00"
+    assert 3 <= len(churn["authors"]) <= 4
+    assert all(a["email"].endswith("@of-legacy.example") for a in churn["authors"])
+
+
+def test_build_is_deterministic(built, build_demo, tmp_path):
+    assert build_demo.build(tmp_path / "b") == built[1]
+
+
+def test_build_is_deterministic_across_line_endings(built, build_demo, tmp_path):
+    crlf = _copy_code(tmp_path / "code-crlf", newline=b"\r\n")
+    assert b"\r\n" in (crlf / "batch" / "crontab").read_bytes()
+    assert build_demo.build(tmp_path / "out", source=crlf) == built[1]
+
+
+def test_final_tree_equals_snapshot(built):
+    legacy = built[0] / "of-legacy"
+    snapshot = _snapshot_files(CODE)
+    assert sorted(_git(legacy, "ls-files").split("\n")[:-1]) == sorted(snapshot)
+    assert _git(legacy, "status", "--porcelain") == ""  # l'albero di lavoro coincide con HEAD
+    on_disk = {k: v for k, v in _snapshot_files(legacy).items() if not k.startswith(".git/")}
+    assert on_disk == snapshot
+
+
+def test_every_churn_commit_rewrites_one_ticket_line_of_one_file(built):
+    legacy = built[0] / "of-legacy"
+    stats = _git(legacy, "log", "--reverse", "--numstat", "--format=@@%H").split("@@")[1:]
+    assert len(stats) == 1 + sum(EXPECTED_CHURN.values())
+    first, *rest = stats
+    assert len([r for r in first.strip().split("\n")[1:] if r]) == len(_snapshot_files(CODE))  # l'import porta tutto
+    for entry in rest:
+        rows = [r for r in entry.strip().split("\n")[1:] if r]
+        assert len(rows) == 1 and rows[0].startswith("1\t1\t"), entry
+
+
+def test_churn_counts_match_churn_yaml(built):
+    legacy = built[0] / "of-legacy"
+    churn = _churn()
+    since = _window_start(churn).isoformat()
+    for group in churn["groups"]:
+        shas = _git(legacy, "log", f"--since={since}", "--format=%H", "--", f":(glob){group['glob']}").split()
+        assert len(shas) == group["commits"] == EXPECTED_CHURN[group["glob"]], group["glob"]
+    # Nessun commit fuori dai gruppi, oltre all'import.
+    assert len(_git(legacy, "log", f"--since={since}", "--format=%H").split()) == sum(EXPECTED_CHURN.values())
+
+
+def test_import_commit_outside_window(built):
+    legacy = built[0] / "of-legacy"
+    churn = _churn()
+    dates = [datetime.fromisoformat(d) for d in _git(legacy, "log", "--reverse", "--format=%cI").split()]
+    assert dates[0] == datetime.fromisoformat(churn["import_date"])
+    assert dates[0] < _window_start(churn)
+    assert dates[1] >= _window_start(churn)
+    assert dates[-1] == datetime.fromisoformat(churn["head_date"])
+    assert dates == sorted(dates)
+
+
+def test_commits_use_fixed_fictional_identities(built):
+    legacy = built[0] / "of-legacy"
+    churn = _churn()
+    allowed = {f"{a['name']} <{a['email']}>" for a in churn["authors"]}
+    rows = _git(legacy, "log", "--format=%an <%ae>|%cn <%ce>|%ad|%cd", "--date=raw").strip().split("\n")
+    used = set()
+    for row in rows:
+        author, committer, author_date, committer_date = row.split("|")
+        assert author == committer and author in allowed and author_date == committer_date
+        used.add(author)
+    assert len(used) >= 3
+    assert _git(legacy, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
+
+
+def test_specs_copy_points_to_itself(built):
+    specs = built[0] / "of-specs"
+    raw = (specs / ".sdlc-local.json").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+    config = json.loads(raw)
+    assert Path(config["project_repo"]).is_absolute()
+    assert Path(config["project_repo"]).resolve() == specs.resolve()
+    assert config["project_name"] == "ordini-fatturazione" and config["asis_repos"] == "of-legacy"
+    assert all(not isinstance(v, (dict, list)) for v in config.values())  # piatto, leggibile con grep
+    assert re.search(r'"project_repo":\s*"[^"\\]+"', raw.decode("utf-8"))  # senza backslash da escapare
+
+
+def test_build_refuses_non_empty_out_dir(build_demo, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "marker.txt").write_text("gia' qui", "utf-8")
+    with pytest.raises(FileExistsError):
+        build_demo.build(out)
+    assert [p.name for p in out.iterdir()] == ["marker.txt"]
+
+
+def test_build_accepts_an_existing_empty_out_dir(build_demo, built, tmp_path):
+    out = tmp_path / "vuota"
+    out.mkdir()
+    assert build_demo.build(out) == built[1]
+
+
+def test_build_fails_clearly_when_a_grouped_file_has_no_header(build_demo, tmp_path):
+    code = _copy_code(tmp_path / "code", newline=b"\n")
+    victim = code / "be/src/main/java/it/demo/of/fatturazione/VatCalculator.java"
+    lines = victim.read_bytes().split(b"\n", 1)
+    victim.write_bytes(b"// niente intestazione\n" + lines[1])
+    with pytest.raises(ValueError, match=r"VatCalculator\.java.*Rif\. ultima modifica"):
+        build_demo.build(tmp_path / "out", source=code)
+    assert not (tmp_path / "out" / "of-legacy").exists()  # niente repo a meta'
+
+
+def test_build_fails_when_a_group_glob_matches_nothing(build_demo, tmp_path):
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "solo.sql").write_bytes(b"-- Rif. ultima modifica: OF-1\nselect 1;\n")
+    with pytest.raises(ValueError, match="matches no file"):
+        build_demo.build(tmp_path / "out", source=code)
+
+
+def test_cli_prints_the_head_sha_and_refuses_a_non_empty_dir(built, tmp_path):
+    """R19: lo script gira come lo lancia l'utente, senza `-I`, da una cartella estranea e con l'ambiente ripulito."""
+    env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8"}}
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    out = tmp_path / "cli-out"
+    run = subprocess.run(
+        [sys.executable, str(BUILD_SCRIPT), str(out)], cwd=cwd, env=env, capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == built[1]
+    again = subprocess.run(
+        [sys.executable, str(BUILD_SCRIPT), str(out)], cwd=cwd, env=env, capture_output=True, text=True
+    )
+    assert again.returncode == 1 and again.stdout == "" and "not empty" in again.stderr

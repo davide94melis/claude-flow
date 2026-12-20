@@ -1,0 +1,47 @@
+# Churn controllato del codebase demo: quanti commit toccano ogni modulo nei 90 giorni
+# prima di `head_date`. Lo legge `build_demo.py`, che ne ricava la storia git di `of-legacy`.
+#
+# Le date sono tra virgolette: PyYAML le risolverebbe in `datetime` in modo diverso
+# da versione a versione, e la storia deve restare identica su ogni macchina.
+head_date: "2026-12-01T18:00:00+01:00"
+# Fuori dalla finestra dei 90 giorni: il commit di import non conta come churn.
+import_date: "2025-01-15T09:00:00+01:00"
+window_days: 90
+# Ticket scritto nell'intestazione dei file toccati dalla storia, nel commit di import.
+import_ticket: IMPORT-2019
+
+# Autori fittizi: i commit li usano a rotazione, nell'ordine cronologico.
+authors:
+  - name: Marco Bellandi
+    email: m.bellandi@of-legacy.example
+  - name: Giulia Ferraris
+    email: g.ferraris@of-legacy.example
+  - name: Paolo Sanvito
+    email: p.sanvito@of-legacy.example
+  - name: Elena Roncalli
+    email: e.roncalli@of-legacy.example
+
+# `glob` e' relativo a `code/` (`**` = qualunque sottocartella); `commits` e' il numero
+# di commit dentro la finestra; `prefix` apre il ticket dei commit intermedi (`FAT-7`).
+# A parita' di data vale l'ordine di questa lista.
+groups:
+  # L'hot spot: smentisce "il cuore e' Ordini" (AS-ARCH-001) e conferma AS-ARCH-002.
+  - glob: "be/src/main/java/it/demo/of/fatturazione/**"
+    prefix: FAT
+    commits: 40
+  - glob: "db/plsql/**"
+    prefix: PLS
+    commits: 8
+  - glob: "fe/**"
+    prefix: FE
+    commits: 6
+  - glob: "batch/**"
+    prefix: BAT
+    commits: 5
+  # Il modulo dichiarato "cuore": quasi fermo.
+  - glob: "be/src/main/java/it/demo/of/ordini/**"
+    prefix: ORD
+    commits: 3
+  - glob: "be/src/main/java/it/demo/of/clienti/**"
+    prefix: CLI
+    commits: 2
