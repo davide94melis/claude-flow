@@ -1,0 +1,523 @@
+"""Cross-file validation of an as-is project.
+
+``check_project`` reads the documents under ``<project_root>/as-is/`` and returns every
+violation of the rules below, as a sorted list of :class:`Violation`. Invariant 1 of the as-is
+map (no claim without a resolvable anchor) is enforced here: a claim, or the landscape, may only
+cite facts of ``evidence.ndjson``, and a fact must anchor a span that exists and hashes as recorded.
+
+Reading never raises for an expected failure (missing, non-UTF-8 or unparsable file, malformed
+line, out-of-range locator, path escaping the project): each becomes a violation. A rule whose
+input could not be read at all is skipped, so one unreadable file gives one violation and not an
+avalanche of dependent ones; a single bad line does not skip anything. Lines that fail their
+schema still take part in the cross-file rules wherever their fields have a usable type.
+
+Violation codes (a closed set, one per rule):
+    MISSING_FILE, JSON, YAML, SCHEMA, REV_ORDER, FACT_UNKNOWN, FACT_ID_MISMATCH,
+    SPAN_FILE_MISSING, SPAN_OUT_OF_RANGE, SPAN_MISMATCH, ACCESS_EVIDENCE_NOT_AUTHORIZATION,
+    REPO_SET_DIVERGENCE, MANIFEST_PIN_MISMATCH, LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH.
+
+``where`` is a project-relative path with forward slashes, plus ``:<line>`` for findings on one
+line of ``claims.jsonl`` or ``evidence.ndjson``.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Iterator, NamedTuple
+
+import yaml
+
+from .ledger import Row, project_last_rev, read_jsonl, revision_errors
+from .schemas import validate_document
+from .spans import fact_id_for, file_sha256, normalize_text, span_sha256
+
+MISSING_FILE = "MISSING_FILE"
+JSON = "JSON"
+YAML = "YAML"
+SCHEMA = "SCHEMA"
+REV_ORDER = "REV_ORDER"
+FACT_UNKNOWN = "FACT_UNKNOWN"
+FACT_ID_MISMATCH = "FACT_ID_MISMATCH"
+SPAN_FILE_MISSING = "SPAN_FILE_MISSING"
+SPAN_OUT_OF_RANGE = "SPAN_OUT_OF_RANGE"
+SPAN_MISMATCH = "SPAN_MISMATCH"
+ACCESS_EVIDENCE_NOT_AUTHORIZATION = "ACCESS_EVIDENCE_NOT_AUTHORIZATION"
+REPO_SET_DIVERGENCE = "REPO_SET_DIVERGENCE"
+MANIFEST_PIN_MISMATCH = "MANIFEST_PIN_MISMATCH"
+LANDSCAPE_SHA_MISMATCH = "LANDSCAPE_SHA_MISMATCH"
+DECLARED_COUNT_MISMATCH = "DECLARED_COUNT_MISMATCH"
+
+MANIFEST_PATH = "as-is/manifest.json"
+CLAIMS_PATH = "as-is/claims.jsonl"
+EVIDENCE_PATH = "as-is/evidence.ndjson"
+LANDSCAPE_PATH = "as-is/discovery/landscape.yaml"
+AUTHORIZATIONS_DIR = "as-is/discovery/authorizations"
+SDLC_LOCAL_NAME = ".sdlc-local.json"
+
+_ASSET_SECTIONS = ("repos", "databases", "interfaces", "batch")
+_IMPLICIT_TAGS_KEPT = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"})
+
+
+@dataclass(frozen=True)
+class Violation:
+    """One broken rule: its code, where it was found (see module docstring) and a message."""
+
+    code: str
+    where: str
+    message: str
+
+
+class _LandscapeLoader(yaml.SafeLoader):
+    """SafeLoader that resolves ONLY booleans and null implicitly (ruling R15).
+
+    Every other plain scalar stays a string, so ``2026-11-20`` is not turned into a date and
+    an all-digit commit pin such as ``1234567`` is not turned into an integer. Explicit tags
+    (``!!int``) still work; python object tags do not, as in any SafeLoader.
+    """
+
+
+# Assign a fresh dict: `add_implicit_resolver` copies the parent's table, but we need a filtered one.
+_LandscapeLoader.yaml_implicit_resolvers = {
+    first_char: kept
+    for first_char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    if (kept := [(tag, pattern) for tag, pattern in resolvers if tag in _IMPLICIT_TAGS_KEPT])
+}
+
+
+class _Unreadable(Exception):
+    """A file could not be read as text: carries the violation code and message."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+_UNREADABLE: Any = object()  # sentinel: the document could not be loaded (a violation says why)
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """The project root, as given and resolved, and the path helpers that depend on it."""
+
+    root: Path
+    resolved_root: Path
+
+    @classmethod
+    def of(cls, project_root: Path | str) -> "_Layout":
+        root = Path(project_root)
+        return cls(root=root, resolved_root=root.resolve())
+
+    def rel(self, path: Path) -> str:
+        """``path`` relative to the project root with forward slashes, else as given."""
+        try:
+            return path.resolve().relative_to(self.resolved_root).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            return path.as_posix()
+
+    def resolve_inside(self, source_file: str) -> Path | None:
+        """Resolve a project-relative path, or ``None`` if it leaves the project or is unusable.
+
+        Absolute, drive-qualified and UNC paths are rejected lexically, before any filesystem
+        call (a UNC path would make ``resolve`` touch the network). The rest is resolved, so
+        ``..`` and symlinks that lead outside the root are caught as well.
+        """
+        if PureWindowsPath(source_file).anchor or PurePosixPath(source_file).is_absolute():
+            return None
+        try:
+            target = (self.root / source_file).resolve()
+        except (OSError, ValueError, RuntimeError):
+            return None
+        return target if target.is_relative_to(self.resolved_root) else None
+
+
+# ---------------------------------------------------------------------------
+# reading
+# ---------------------------------------------------------------------------
+
+
+def _decode_problem(exc: UnicodeDecodeError) -> str:
+    return f"not valid UTF-8 ({exc.reason} at byte {exc.start})"
+
+
+def _read_text(path: Path, decode_code: str) -> str:
+    """Normalized text of ``path``; raises ``_Unreadable`` (MISSING_FILE or ``decode_code``)."""
+    if not path.is_file():
+        raise _Unreadable(MISSING_FILE, "is not an existing file" if path.exists() else "is missing")
+    try:
+        return normalize_text(path.read_bytes())
+    except UnicodeDecodeError as exc:
+        raise _Unreadable(decode_code, _decode_problem(exc)) from exc
+    except OSError as exc:
+        raise _Unreadable(MISSING_FILE, f"cannot be read: {exc.strerror or exc}") from exc
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"non-standard constant {name}")
+
+
+def _parse_json(text: str) -> Any:
+    """``json.loads`` that rejects NaN/Infinity; raises ``ValueError`` with a readable message."""
+    try:
+        return json.loads(text, parse_constant=_reject_constant)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})") from exc
+    except RecursionError as exc:
+        raise ValueError("invalid JSON: nesting is too deep") from exc
+    except ValueError as exc:
+        raise ValueError(f"invalid JSON: {exc}") from exc
+
+
+def _load_json_file(path: Path, where: str) -> tuple[Any, list[Violation]]:
+    """A whole-file JSON document: ``(value, [])`` or ``(_UNREADABLE, [violation])``."""
+    try:
+        return _parse_json(_read_text(path, JSON)), []
+    except _Unreadable as exc:
+        return _UNREADABLE, [Violation(exc.code, where, exc.message)]
+    except ValueError as exc:
+        return _UNREADABLE, [Violation(JSON, where, str(exc))]
+
+
+def _load_landscape(layout: _Layout) -> tuple[Any, list[Violation]]:
+    """``landscape.yaml`` with the R15 loader: ``(value, [])`` or ``(_UNREADABLE, [violation])``."""
+    try:
+        text = _read_text(layout.root / LANDSCAPE_PATH, YAML)
+    except _Unreadable as exc:
+        return _UNREADABLE, [Violation(exc.code, LANDSCAPE_PATH, exc.message)]
+    try:
+        return yaml.load(text, Loader=_LandscapeLoader), []  # noqa: S506 - a SafeLoader subclass
+    except yaml.YAMLError as exc:
+        return _UNREADABLE, [Violation(YAML, LANDSCAPE_PATH, f"unreadable YAML: {exc}")]
+    except RecursionError:
+        return _UNREADABLE, [Violation(YAML, LANDSCAPE_PATH, "unreadable YAML: nesting is too deep")]
+
+
+def _load_ledger(layout: _Layout, rel: str) -> tuple[list[Row] | None, list[Violation]]:
+    """Rows of an optional JSON-lines file: absent means empty, ``None`` means unreadable."""
+    path = layout.root / rel
+    if not path.exists():
+        return [], []
+    if not path.is_file():
+        return None, [Violation(MISSING_FILE, rel, "is not an existing file")]
+    try:
+        rows, errors = read_jsonl(path)
+    except UnicodeDecodeError as exc:
+        return None, [Violation(JSON, rel, _decode_problem(exc))]
+    except OSError as exc:
+        return None, [Violation(MISSING_FILE, rel, f"cannot be read: {exc.strerror or exc}")]
+    return rows, [Violation(JSON, f"{rel}:{line}", message) for line, message in errors]
+
+
+# ---------------------------------------------------------------------------
+# tolerant access to documents that may not have passed their schema
+# ---------------------------------------------------------------------------
+
+
+def _is_integer(value: Any) -> bool:
+    """An ``int`` that is not a ``bool`` (``True`` is an ``int`` in Python, not in JSON)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _string_items(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _perimeter(landscape: Any) -> dict:
+    perimeter = landscape.get("perimeter") if isinstance(landscape, dict) else None
+    return perimeter if isinstance(perimeter, dict) else {}
+
+
+def _items(perimeter: dict, section: str) -> list[dict]:
+    items = perimeter.get(section)
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _landscape_repo_ids(landscape: Any) -> set[str] | None:
+    """Ids of ``perimeter.repos``, or ``None`` when the landscape has no usable repo list."""
+    if not isinstance(_perimeter(landscape).get("repos"), list):
+        return None
+    return {item["id"] for item in _items(_perimeter(landscape), "repos") if isinstance(item.get("id"), str)}
+
+
+class _Citation(NamedTuple):
+    label: str
+    fact_id: str
+    is_access_evidence: bool
+
+
+def _landscape_citations(landscape: Any) -> Iterator[_Citation]:
+    """Every fact id the landscape cites: ``access_evidence`` of assets and ``out_of_scope[].evidence``."""
+    perimeter = _perimeter(landscape)
+    for section in _ASSET_SECTIONS:
+        for item in _items(perimeter, section):
+            if isinstance(item.get("access_evidence"), str):
+                yield _Citation(f"{section}[{item.get('id')}].access_evidence", item["access_evidence"], True)
+    for item in _items(perimeter, "out_of_scope"):
+        if isinstance(item.get("evidence"), str):
+            yield _Citation(f"out_of_scope[{item.get('id')}].evidence", item["evidence"], False)
+
+
+# ---------------------------------------------------------------------------
+# rules
+# ---------------------------------------------------------------------------
+
+
+def _document_schema_violations(name: str, document: Any, where: str) -> list[Violation]:
+    return [Violation(SCHEMA, where, message) for message in validate_document(name, document)]
+
+
+def _row_schema_violations(name: str, rows: list[Row], rel: str) -> list[Violation]:
+    return [
+        Violation(SCHEMA, f"{rel}:{row.line}", message)
+        for row in rows
+        for message in validate_document(name, row.data)
+    ]
+
+
+def _span_problem(layout: _Layout, source_file: str, locator: Any, recorded: Any) -> tuple[str, str] | None:
+    """``(code, message)`` if the span the fact anchors is missing, out of range or altered."""
+    name = f"source_file {source_file!r}"
+    target = layout.resolve_inside(source_file)
+    if target is None:
+        return SPAN_FILE_MISSING, f"{name} escapes the project or is not a valid path; it was not read"
+    if not target.is_file():
+        return SPAN_FILE_MISSING, f"{name} is not an existing file"
+    if not isinstance(locator, str):
+        return None  # the schema reports a locator of the wrong type
+    try:
+        actual = span_sha256(target, locator)
+    except UnicodeDecodeError as exc:  # before ValueError, its base class
+        return SPAN_MISMATCH, f"{name} is {_decode_problem(exc)}: the span hash cannot be recomputed"
+    except ValueError as exc:
+        return SPAN_OUT_OF_RANGE, str(exc)
+    except OSError as exc:
+        return SPAN_FILE_MISSING, f"{name} cannot be read: {exc.strerror or exc}"
+    if actual != recorded:
+        return SPAN_MISMATCH, f"span {locator} of {name} hashes to {actual}, the fact records {recorded!r}"
+    return None
+
+
+def _fact_violations(layout: _Layout, row: Row) -> list[Violation]:
+    """FACT_ID_MISMATCH and the SPAN_* codes of one evidence line."""
+    where = f"{EVIDENCE_PATH}:{row.line}"
+    data = row.data
+    fact_id, source_file, locator, recorded = (
+        data.get(key) for key in ("fact_id", "source_file", "locator", "span_sha256")
+    )
+    found: list[Violation] = []
+    if all(isinstance(value, str) for value in (fact_id, source_file, locator, recorded)):
+        expected = fact_id_for(source_file, locator, recorded)
+        if fact_id != expected:
+            found.append(Violation(
+                FACT_ID_MISMATCH, where, f"fact_id {fact_id} is not derived from its anchor; expected {expected}"
+            ))
+    if isinstance(source_file, str):
+        problem = _span_problem(layout, source_file, locator, recorded)
+        if problem is not None:
+            found.append(Violation(problem[0], where, problem[1]))
+    return found
+
+
+def _unknown_fact(where: str, label: str, fact_id: str) -> Violation:
+    return Violation(FACT_UNKNOWN, where, f"{label} cites {fact_id}, which is not in {EVIDENCE_PATH}")
+
+
+def _claim_violations(rows: list[Row], facts: dict[str, dict] | None) -> list[Violation]:
+    """REV_ORDER for the ledger, FACT_UNKNOWN for every cited fact (``None``: facts unreadable)."""
+    found = [
+        Violation(REV_ORDER, f"{CLAIMS_PATH}:{line}", message) for line, message in revision_errors(rows)
+    ]
+    if facts is None:
+        return found
+    for row in rows:
+        for field in ("evidence", "refuted_by"):
+            found += [
+                _unknown_fact(f"{CLAIMS_PATH}:{row.line}", field, fact_id)
+                for fact_id in _string_items(row.data.get(field))
+                if fact_id not in facts
+            ]
+    return found
+
+
+def _is_authorization(layout: _Layout, fact: dict) -> bool:
+    source_file = fact.get("source_file")
+    target = layout.resolve_inside(source_file) if isinstance(source_file, str) else None
+    return target is not None and target.is_relative_to(layout.resolved_root / AUTHORIZATIONS_DIR)
+
+
+def _landscape_citation_violations(
+    layout: _Layout, landscape: Any, facts: dict[str, dict]
+) -> list[Violation]:
+    found: list[Violation] = []
+    for citation in _landscape_citations(landscape):
+        fact = facts.get(citation.fact_id)
+        if fact is None:
+            found.append(_unknown_fact(LANDSCAPE_PATH, citation.label, citation.fact_id))
+        elif citation.is_access_evidence and not _is_authorization(layout, fact):
+            found.append(Violation(
+                ACCESS_EVIDENCE_NOT_AUTHORIZATION,
+                LANDSCAPE_PATH,
+                f"{citation.label} cites {citation.fact_id}, whose source_file is not under {AUTHORIZATIONS_DIR}/",
+            ))
+    return found
+
+
+def _repo_set_violations(layout: _Layout, sdlc_local: Path | None, landscape: Any) -> list[Violation]:
+    """REPO_SET_DIVERGENCE (DP4): ``asis_repos`` of ``.sdlc-local.json`` against ``perimeter.repos``.
+
+    Without an explicit path the default file is used only if it exists; an explicit one must.
+    A missing ``asis_repos`` key skips the comparison.
+    """
+    explicit = sdlc_local is not None
+    path = Path(sdlc_local) if explicit else layout.root / SDLC_LOCAL_NAME
+    if not explicit and not path.exists():
+        return []
+    where = layout.rel(path)
+    document, problems = _load_json_file(path, where)
+    if document is _UNREADABLE:
+        return problems
+    if not isinstance(document, dict):
+        return [Violation(JSON, where, "expected a JSON object")]
+    if "asis_repos" not in document:
+        return []
+    declared = document["asis_repos"]
+    if not isinstance(declared, str):
+        found_type = type(declared).__name__
+        return [Violation(
+            REPO_SET_DIVERGENCE, where, f"asis_repos must be a comma-separated string, found {found_type}"
+        )]
+    landscape_ids = _landscape_repo_ids(landscape) if landscape is not _UNREADABLE else None
+    if landscape_ids is None:
+        return []
+    local_ids = {part.strip() for part in declared.split(",") if part.strip()}
+    if local_ids == landscape_ids:
+        return []
+    return [Violation(
+        REPO_SET_DIVERGENCE,
+        where,
+        f"asis_repos differs from perimeter.repos of {LANDSCAPE_PATH}: "
+        f"only in {SDLC_LOCAL_NAME}: {sorted(local_ids - landscape_ids)}; "
+        f"only in the landscape: {sorted(landscape_ids - local_ids)}",
+    )]
+
+
+def _pin_violations(manifest: dict, landscape: Any) -> list[Violation]:
+    """MANIFEST_PIN_MISMATCH for repos present in both documents (the landscape is authoritative)."""
+    manifest_repos = manifest.get("repos")
+    if not isinstance(manifest_repos, list) or landscape is _UNREADABLE:
+        return []
+    landscape_pins = {
+        item["id"]: item.get("commit_pin")
+        for item in _items(_perimeter(landscape), "repos")
+        if isinstance(item.get("id"), str)
+    }
+    shared = [
+        repo
+        for repo in manifest_repos
+        if isinstance(repo, dict) and isinstance(repo.get("id"), str) and repo["id"] in landscape_pins
+    ]
+    return [
+        Violation(
+            MANIFEST_PIN_MISMATCH,
+            MANIFEST_PATH,
+            f"repo {repo['id']!r}: manifest commit_pin {repo.get('commit_pin')!r} "
+            f"differs from landscape commit_pin {landscape_pins[repo['id']]!r}",
+        )
+        for repo in shared
+        if repo.get("commit_pin") != landscape_pins[repo["id"]]
+    ]
+
+
+def _landscape_sha_violations(layout: _Layout, discovery: dict) -> list[Violation]:
+    recorded = discovery.get("landscape_sha")
+    path = layout.root / LANDSCAPE_PATH
+    if not isinstance(recorded, str) or not path.is_file():
+        return []
+    try:
+        actual = file_sha256(path)
+    except (UnicodeDecodeError, OSError):
+        return []  # already reported while loading the landscape
+    if actual == recorded:
+        return []
+    return [Violation(
+        LANDSCAPE_SHA_MISMATCH,
+        MANIFEST_PATH,
+        f"discovery.landscape_sha {recorded} differs from the hash of {LANDSCAPE_PATH}: {actual}",
+    )]
+
+
+def _declared_count_violations(discovery: dict, rows: list[Row]) -> list[Violation]:
+    """``declared_claims`` / ``unverified_declared`` against the last revision of each claim."""
+    declared = [data for data in project_last_rev(rows).values() if data.get("kind") == "declared"]
+    expected = {
+        "declared_claims": len(declared),
+        "unverified_declared": sum(1 for data in declared if data.get("status") == "declared"),
+    }
+    return [
+        Violation(
+            DECLARED_COUNT_MISMATCH,
+            MANIFEST_PATH,
+            f"discovery.{key} is {discovery[key]} but the last revisions of {CLAIMS_PATH} give {count}",
+        )
+        for key, count in expected.items()
+        if _is_integer(discovery.get(key)) and discovery[key] != count
+    ]
+
+
+def _manifest_violations(
+    layout: _Layout, manifest: Any, landscape: Any, claims: list[Row] | None
+) -> list[Violation]:
+    if not isinstance(manifest, dict):
+        return []
+    found = _pin_violations(manifest, landscape)
+    discovery = manifest.get("discovery")
+    if isinstance(discovery, dict):
+        found += _landscape_sha_violations(layout, discovery)
+        if claims is not None:
+            found += _declared_count_violations(discovery, claims)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+
+def _index_facts(rows: list[Row] | None) -> dict[str, dict] | None:
+    """Fact id -> fact data of the lines that carry a string ``fact_id`` (``None``: unreadable file)."""
+    if rows is None:
+        return None
+    return {row.data["fact_id"]: row.data for row in rows if isinstance(row.data.get("fact_id"), str)}
+
+
+def check_project(project_root: Path | str, sdlc_local: Path | str | None = None) -> list[Violation]:
+    """Validate the as-is project under ``project_root`` and return its violations.
+
+    ``sdlc_local`` is the ``.sdlc-local.json`` to compare ``asis_repos`` with; ``None`` means
+    ``<project_root>/.sdlc-local.json`` when it exists. The result is sorted by
+    ``(where, code)`` (then by message, for a stable order) and has no exact duplicates.
+    """
+    layout = _Layout.of(project_root)
+    manifest, found = _load_json_file(layout.root / MANIFEST_PATH, MANIFEST_PATH)
+    landscape, landscape_problems = _load_landscape(layout)
+    claims, claims_problems = _load_ledger(layout, CLAIMS_PATH)
+    evidence, evidence_problems = _load_ledger(layout, EVIDENCE_PATH)
+    found = [*found, *landscape_problems, *claims_problems, *evidence_problems]
+
+    if manifest is not _UNREADABLE:
+        found += _document_schema_violations("manifest", manifest, MANIFEST_PATH)
+    if landscape is not _UNREADABLE:
+        found += _document_schema_violations("landscape", landscape, LANDSCAPE_PATH)
+    if evidence is not None:
+        found += _row_schema_violations("evidence", evidence, EVIDENCE_PATH)
+        found += [violation for row in evidence for violation in _fact_violations(layout, row)]
+    facts = _index_facts(evidence)
+    if claims is not None:
+        found += _row_schema_violations("claim", claims, CLAIMS_PATH)
+        found += _claim_violations(claims, facts)
+    if facts is not None and landscape is not _UNREADABLE:
+        found += _landscape_citation_violations(layout, landscape, facts)
+    found += _manifest_violations(layout, manifest, landscape, claims)
+    found += _repo_set_violations(layout, Path(sdlc_local) if sdlc_local is not None else None, landscape)
+    return sorted(set(found), key=lambda violation: (violation.where, violation.code, violation.message))
