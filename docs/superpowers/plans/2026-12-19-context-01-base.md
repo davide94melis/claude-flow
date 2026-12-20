@@ -697,7 +697,7 @@ git commit -m "feat(sdlc-asis): hashing degli span e proiezione last-rev del led
 - Produces:
   - `@dataclass(frozen=True) class Violation: code: str; where: str; message: str`. `where` è `"<file relativo>[:<riga>]"`;
   - `check_project(project_root: Path, sdlc_local: Path | None = None) -> list[Violation]`, ordinata per `(where, code)`. Se `sdlc_local` è `None`, usa `<project_root>/.sdlc-local.json` quando esiste;
-  - CLI `python -I plugins/sdlc-suite/scripts/sdlc-asis.py validate <project_root> [--sdlc-local PATH]`. Stampa `CODE where: message` per riga, poi `OK` oppure `N violation(s)`. Exit **0** senza violazioni, **1** con violazioni, **2** se `project_root` non esiste o gli argomenti sono sbagliati;
+  - CLI `python plugins/sdlc-suite/scripts/sdlc-asis.py validate <project_root> [--sdlc-local PATH]`. Stampa `CODE where: message` per riga, poi `OK` oppure `N violation(s)`. Exit **0** senza violazioni, **1** con violazioni, **2** se `project_root` non esiste o gli argomenti sono sbagliati;
   - fixture `make_project(tmp_path) -> Path` in `tests/sdlc_asis/conftest.py`. Scrive un progetto minimo valido: `as-is/manifest.json`, `as-is/discovery/landscape.yaml` con un repo `granted`, `as-is/discovery/interviews/<file>.md`, `as-is/discovery/authorizations/<file>.md`, un fatto per ciascuno dei due documenti, e un claim `declared`. Hash e `fact_id` si calcolano con `sdlc_asis.spans`. Il Task 14 la riusa come modello.
 
 **Codici di violazione** (insieme chiuso, uno per regola):
@@ -730,7 +730,7 @@ def test_cli_exit_2_on_missing_project_root(tmp_path):         # rc 2
 def test_cli_ok_output(make_project):                          # rc 0, ultima riga "OK"
 ```
 
-I test della CLI lanciano il launcher con `subprocess.run([sys.executable, "-I", str(LAUNCHER), "validate", str(root)])`, togliendo dall'ambiente `PYTHONIOENCODING` e `PYTHONUTF8`.
+I test della CLI lanciano il launcher con `subprocess.run([sys.executable, str(LAUNCHER), "validate", str(root)], cwd=<cartella temporanea>)`, **senza `-I`**, togliendo dall'ambiente `PYTHONPATH`, `PYTHONIOENCODING` e `PYTHONUTF8` (R19: l'interprete locale ignora già `PYTHONPATH` per via del suo `._pth`, mentre `-I` nasconderebbe i pacchetti utente, dove sta PyYAML).
 
 - [ ] **Step 2: Verifica che falliscano**
 
@@ -931,7 +931,7 @@ git commit -m "feat(dataset): frontend JSP, batch notturno e tracciato a lunghez
 **Interfaces:**
 - Produces:
   - `build_demo.build(out_dir: Path, source: Path | None = None) -> str`, dove `source` è la cartella da usare al posto di `code/` (serve al test sui fine riga): crea `<out_dir>/of-legacy`, un repo git con la storia, e `<out_dir>/of-specs`, copia di `specs/` dove `"project_repo"` di `.sdlc-local.json` viene riscritto al path assoluto di `of-specs`. Restituisce lo SHA dell'HEAD di `of-legacy`;
-  - CLI `python -I build_demo.py <out_dir>`: stampa lo SHA; exit 1 se `out_dir` esiste e non è vuota. Il Task 14 e i piani 02-04 la usano per allestire il banco di prova.
+  - CLI `python build_demo.py <out_dir>`: stampa lo SHA; exit 1 se `out_dir` esiste e non è vuota. Il Task 14 e i piani 02-04 la usano per allestire il banco di prova.
 
 **`churn.yaml`**: `head_date: 2026-12-01T18:00:00+01:00`; `import_date: 2025-01-15T09:00:00+01:00` (fuori dalla finestra dei 90 giorni); 3-4 autori fittizi con email `@of-legacy.example`; `groups`, cioè glob relative a `code/` con il numero di commit **dentro** i 90 giorni prima di `head_date`:
 
@@ -1070,7 +1070,7 @@ Expected: PASS.
 
 - [ ] **Step 6: Verifica la CLI sul banco costruito**
 
-Run: `python -I plugins/sdlc-suite/examples/ordini-fatturazione-brownfield/build_demo.py "$TMP/of-demo" && python -I plugins/sdlc-suite/scripts/sdlc-asis.py validate "$TMP/of-demo/of-specs"`
+Run: `python plugins/sdlc-suite/examples/ordini-fatturazione-brownfield/build_demo.py "$TMP/of-demo" && python plugins/sdlc-suite/scripts/sdlc-asis.py validate "$TMP/of-demo/of-specs"`
 Expected: lo SHA, poi `OK`, exit 0.
 
 - [ ] **Step 7: Commit**

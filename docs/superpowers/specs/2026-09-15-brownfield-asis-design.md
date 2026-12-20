@@ -198,7 +198,7 @@ Tre file append-only sono la sorgente. **Tutto il resto è un render**: se un ar
 { "fact_id": "f#7d21", "source_file": "as-is/discovery/interviews/2026-09-20-architetto-rossi.md",
   "locator": "L88-L104", "span_sha256": "c40a…",
   "extractor": "interview", "extractor_version": "1.0",
-  "method": "stakeholder-declared", "confidence": 0.6, "human_verified": true }
+  "method": "stakeholder-declared", "confidence": 0.7, "human_verified": true }
 ```
 
 `method ∈ static-read | dynamic-probe | stakeholder-declared | legacy-doc` ·
@@ -621,4 +621,4 @@ Materiale esterno usato come sorgente di idee, non come vincolo: una presentazio
 
 Da qui l'invariante 7 e le sue conseguenze: due eccezioni dichiarate (fase 2 combinatoria, fase 4 runtime), il grafo grezzo spostato in fase 1 per chiudere la circolarità dell'`accoppiamento`, l'11° termine del gate delta che finalmente legge `coverage_at_capture`, e il test di completezza del grafo in §8. Corretto anche un errore di redazione della Rev. 2 (*«la fase 1 resta l'unica che apre i file»*, §4.2b).
 
-**Rev. 4 — CONTEXT** (2026-12-19). Origine: il mazzo del 2026-12-17 (*Context phase — Skills build plan* e *Plan to 11 Jan*) chiama la fase **Context** e la fase 0 **As-is map**, e lascia invariati i nomi tecnici delle skill (`sdlc-asis-*`). La revisione allinea i nomi (§0 punto 6) senza toccare cartelle, chiavi o skill. Chiude anche i punti che l'handoff del 2026-09-17 lasciava aperti prima del piano: il buco dell'invariante 3, che ammetteva snippet SQL e quindi i dati personali scritti nel codice (D12); `card_hashes`, citato e mai definito; l'enum di `extractor`, mai scritto per esteso; il titolo di §4.4, che contava un agente fra le 12 skill. Fissa infine l'ordine effettivo di costruzione sulle nove attività del mazzo (§7).
+**Rev. 4 — CONTEXT** (2026-12-19). Origine: il mazzo del 2026-12-17 (*Context phase — Skills build plan* e *Plan to 11 Jan*) chiama la fase **Context** e la fase 0 **As-is map**, e lascia invariati i nomi tecnici delle skill (`sdlc-asis-*`). La revisione allinea i nomi (§0 punto 6) senza toccare cartelle, chiavi o skill. Chiude anche i punti che l'handoff del 2026-09-17 lasciava aperti prima del piano: il buco dell'invariante 3, che ammetteva snippet SQL e quindi i dati personali scritti nel codice (D12); `card_hashes`, citato e mai definito; l'enum di `extractor`, mai scritto per esteso; il titolo di §4.4, che contava un agente fra le 12 skill. Corregge infine l'esempio di evidenza dell'intervista in §4.1, che usava `confidence 0.6`, un valore fuori dalla mappa chiusa scritta subito sotto. Fissa infine l'ordine effettivo di costruzione sulle nove attività del mazzo (§7).
