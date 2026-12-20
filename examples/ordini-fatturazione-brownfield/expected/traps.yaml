@@ -642,7 +642,7 @@
 
 - id: T-DISC-05
   phase: 7
-  description: "La domanda su chi usa il CSV legacy (AS-ARCH-005) non ha avuto risposta: il claim resta gap, e nessuna fase intermedia lo promuove senza una nuova evidenza"
+  description: "La domanda del nucleo comune «Qual è la parte che nessuno capisce più?» (riga Q-05 di questionnaire-B01.md, esito asked-no-answer) non ha avuto risposta da nessuno dei due interlocutori: AS-ARCH-005 resta gap, e nessuna fase intermedia lo promuove senza una nuova evidenza"
   file: specs/as-is/claims.jsonl
   pattern: 'AS-ARCH-005'
   expect:

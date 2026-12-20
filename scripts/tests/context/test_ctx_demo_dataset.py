@@ -29,6 +29,7 @@ from jsonschema import Draft7Validator
 
 from ctx_helpers import DATASET, PLUGIN_ROOT
 from sdlc_asis.rules import check_project
+from sdlc_asis.spans import normalize_text, parse_locator
 
 TRAPS_FILE = DATASET / "expected" / "traps.yaml"
 CODE = DATASET / "code"
@@ -776,3 +777,61 @@ def test_traps_resolve_to_the_declared_claims():
             target = trap["expect"].get(key)
             if target and target.startswith("AS-"):
                 assert target in ids, (trap["id"], target)
+
+
+# Spec §4.2b: il nucleo comune per esteso, e il gap che ricalca l'esito della domanda alla lettera.
+SPECS_ROOT = DATASET / "specs"
+QUESTIONNAIRE = SPECS_ROOT / "as-is" / "discovery" / "questionnaire-B01.md"
+GAP_ASKED_NO_ANSWER = "questa domanda è stata posta e nessuno ha saputo rispondere"
+CORE_QUESTIONS = (
+    "Qual è il cuore del sistema, se dovessi indicarne uno?",
+    "Cosa non toccheresti mai, e perché?",
+    "Cosa è morto?",
+    "Dove si rompe più spesso?",
+    "Qual è la parte che nessuno capisce più?",
+    "Quale regola di business sorprenderebbe un nuovo arrivato?",
+    "Cosa è già stato tentato e abbandonato?",
+    "Se dovessi riscriverlo, da cosa partiresti?",
+)
+CORE_OUTCOMES = {"answered", "asked-no-answer", "not-asked-no-interlocutor"}
+
+
+def _questionnaire_rows() -> list[list[str]]:
+    rows = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in QUESTIONNAIRE.read_text("utf-8").split("\n")
+        if line.startswith("| Q-")
+    ]
+    return rows
+
+
+def test_questionnaire_carries_the_whole_core_with_an_outcome():
+    rows = _questionnaire_rows()
+    assert [row[1] for row in rows] == list(CORE_QUESTIONS)
+    assert all(row[3] in CORE_OUTCOMES for row in rows), rows
+    allowed = next(l for l in QUESTIONNAIRE.read_text("utf-8").split("\n") if l.startswith("Esiti ammessi"))
+    assert set(part.strip() for part in allowed.split(":", 1)[1].strip(" .").split(",")) == CORE_OUTCOMES
+
+
+def test_every_gap_claim_is_the_literal_outcome_anchored_on_an_unanswered_question():
+    facts = {
+        row["fact_id"]: row
+        for row in map(json.loads, (SPECS_ROOT / "as-is" / "evidence.ndjson").read_text("utf-8").splitlines())
+    }
+    gaps = [
+        row
+        for row in map(json.loads, (SPECS_ROOT / "as-is" / "claims.jsonl").read_text("utf-8").splitlines())
+        if row["status"] == "gap"
+    ]
+    assert gaps, "the demo must plant at least one gap"
+    for claim in gaps:
+        assert claim["statement"] == GAP_ASKED_NO_ANSWER, claim["id"]
+        assert claim["declared_by"]["kind"] == "person", claim["id"]
+        for fact_id in claim["evidence"]:
+            fact = facts[fact_id]
+            assert fact["source_file"] == "as-is/discovery/questionnaire-B01.md", claim["id"]
+            first, last = parse_locator(fact["locator"])
+            text = normalize_text((SPECS_ROOT / fact["source_file"]).read_bytes())
+            span = text.split("\n")[first - 1:last]
+            assert len(span) == 1 and span[0].startswith("| Q-"), claim["id"]
+            assert span[0].rstrip().endswith("| asked-no-answer |"), (claim["id"], span)

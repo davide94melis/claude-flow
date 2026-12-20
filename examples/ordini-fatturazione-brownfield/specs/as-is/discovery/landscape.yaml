@@ -44,4 +44,4 @@ perimeter:
   out_of_scope:
     - id: MAGAZZINO_AS400
       reason: "Gestito da un altro fornitore: il cliente ha chiesto di non leggerlo né toccarlo."
-      evidence: "f#ed5dc7d0"
+      evidence: "f#c8dc2739"

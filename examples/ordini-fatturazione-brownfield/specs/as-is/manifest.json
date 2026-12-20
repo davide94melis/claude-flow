@@ -8,7 +8,7 @@
   ],
   "discovery": {
     "landscape": "as-is/discovery/landscape.yaml",
-    "landscape_sha": "8c8e76d725863a7a121ad14db6a53d09220ab0ea310adb00b58419b592dc4a28",
+    "landscape_sha": "1f4c0e019314540f9caf559eddc7a621ad361e1df16533ed7fb9979add4f83fe",
     "discovery_mode": "interview",
     "declared_claims": 7,
     "unverified_declared": 6
