@@ -134,6 +134,129 @@ def test_hidden_rule_anchor_rejects_altered_logic(mutation):
     assert re.search(trap["pattern"], altered, re.M) is None, mutation
 
 
+# Alterazioni della logica del backend (T-BE-03/05/06/07/08): come RULE_MUTATIONS, ma sul Java.
+# Ogni voce e' (trap, nome, cerca, sostituisci, tutte, deve_restare_verde). Le alterazioni
+# "naturali" (soglia diversa, controllo dimenticato, istruzione non eseguita, catch che inghiotte,
+# commento al posto del codice) devono far cadere l'ancora; i controlli `keeps` (solo
+# formattazione) devono lasciarla verde, cosi' nessuna ancora diventa fragile al contrario.
+def _mut(trap, name, find, replace, *, all_=False, keeps=False):
+    return (trap, name, find, replace, all_, keeps)
+
+
+_PIVA_CHECK = r"(isBlank\(cliente\.getPartitaIva\(\)\)\) \{\s+)"
+BACKEND_MUTATIONS = [
+    # T-BE-03: quantita' <= 999, partita IVA (se presente) di 11 cifre esatte
+    _mut("T-BE-03", "qty-limit-changed", r"MAX_QTA_RIGA = 999", "MAX_QTA_RIGA = 9999"),
+    _mut("T-BE-03", "qty-check-inclusive", r"getQta\(\) > MAX_QTA_RIGA", "getQta() >= MAX_QTA_RIGA"),
+    _mut("T-BE-03", "qty-check-widened", r"getQta\(\) > MAX_QTA_RIGA\)", "getQta() > MAX_QTA_RIGA * 10)"),
+    _mut("T-BE-03", "qty-error-code-changed", r'"QTA_ECCESSIVA"', '"QTA_X"'),
+    _mut("T-BE-03", "qty-exception-built-not-thrown",
+         r'(getQta\(\) > MAX_QTA_RIGA\) \{\s+)throw new BusinessException\("QTA_ECCESSIVA"',
+         r'\1Object ignored = new BusinessException("QTA_ECCESSIVA"'),
+    _mut("T-BE-03", "piva-length-changed", r"LUNGHEZZA_PARTITA_IVA = 11", "LUNGHEZZA_PARTITA_IVA = 16"),
+    _mut("T-BE-03", "piva-length-or-16",
+         r"piva\.length\(\) != LUNGHEZZA_PARTITA_IVA\)",
+         "piva.length() != LUNGHEZZA_PARTITA_IVA && piva.length() != 16)"),
+    _mut("T-BE-03", "piva-length-check-inverted", r"!= LUNGHEZZA_PARTITA_IVA", "== LUNGHEZZA_PARTITA_IVA"),
+    _mut("T-BE-03", "piva-length-mismatch-accepted",
+         r"(!= LUNGHEZZA_PARTITA_IVA\) \{\s+)return false;", r"\1return true;"),
+    _mut("T-BE-03", "piva-16-accepted-before-loop",
+         r"(return false;\s+\}\s+)(for \(int i)",
+         "\\1if (piva.length() == 16) {\n            return true;\n        }\n        \\2"),
+    _mut("T-BE-03", "piva-digit-loop-continues",
+         r"(!Character\.isDigit\(piva\.charAt\(i\)\)\) \{\s+)return false;", r"\1continue;"),
+    _mut("T-BE-03", "piva-digit-check-negation-dropped", r"!Character\.isDigit", "Character.isDigit"),
+    _mut("T-BE-03", "piva-digit-check-replaced", r"Character\.isDigit\(", "Character.isLetter("),
+    _mut("T-BE-03", "piva-valid-result-flipped", r"return true;(\s+\}\s+\}\s*)\Z", r"return false;\1"),
+    _mut("T-BE-03", "keeps-reformatted-qty-check",
+         r"if \(riga\.getQta\(\) > MAX_QTA_RIGA\) \{", "if (riga.getQta()\n                > MAX_QTA_RIGA)\n        {", keeps=True),
+    # T-BE-05: blocco per fido alla creazione e alla conferma
+    _mut("T-BE-05", "exposure-dropped", r"esposizione\.add\(totale\)\.compareTo", "totale.compareTo"),
+    _mut("T-BE-05", "comparison-inclusive", r"compareTo\(creditLimit\) > 0", "compareTo(creditLimit) >= 0"),
+    _mut("T-BE-05", "comparison-inverted", r"compareTo\(creditLimit\) > 0", "compareTo(creditLimit) < 0"),
+    _mut("T-BE-05", "error-code-changed", r'"FIDO_SUPERATO",', '"FIDO",'),
+    _mut("T-BE-05", "rejection-built-not-thrown",
+         r'throw new BusinessException\("FIDO_SUPERATO"', 'Object ignored = new BusinessException("FIDO_SUPERATO"'),
+    _mut("T-BE-05", "credit-limit-not-read", r"cliente\.getCreditLimit\(\)", "BigDecimal.TEN"),
+    _mut("T-BE-05", "check-deleted-at-create", r"\n\s+controllaFido\(con, cliente, totale\);", ""),
+    _mut("T-BE-05", "check-deleted-at-confirm", r"\n\s+controllaFido\(con, cliente, ordine\.getTotOrdine\(\)\);", ""),
+    _mut("T-BE-05", "check-commented-out-at-create",
+         r"controllaFido\(con, cliente, totale\);", "// controllaFido(con, cliente, totale);"),
+    _mut("T-BE-05", "check-commented-out-at-confirm",
+         r"controllaFido\(con, cliente, ordine\.getTotOrdine\(\)\);",
+         "// controllaFido(con, cliente, ordine.getTotOrdine());"),
+    _mut("T-BE-05", "keeps-reformatted-comparison",
+         r"if \(esposizione\.add\(totale\)\.compareTo\(creditLimit\) > 0\) \{",
+         "if (esposizione.add(totale)\n                .compareTo(creditLimit) > 0)\n        {", keeps=True),
+    # T-BE-06: BZ -> CF -> EV -> FT, AN solo da BZ o CF
+    _mut("T-BE-06", "extra-case-invoiced-can-cancel",
+         r"(case EVASO:\s+return target == FATTURATO;)",
+         "\\1\n            case FATTURATO:\n                return target == ANNULLATO;"),
+    _mut("T-BE-06", "extra-case-cancelled-reopens",
+         r"(case EVASO:\s+return target == FATTURATO;)",
+         "\\1\n            case ANNULLATO:\n                return true;"),
+    _mut("T-BE-06", "cancel-from-evaso", r"(case EVASO:\s+return target == FATTURATO)", r"\1 || target == ANNULLATO"),
+    _mut("T-BE-06", "cancel-from-bozza-removed",
+         r"return target == CONFERMATO \|\| target == ANNULLATO;", "return target == CONFERMATO;"),
+    _mut("T-BE-06", "cancel-from-confermato-removed",
+         r"return target == EVASO \|\| target == ANNULLATO;", "return target == EVASO;"),
+    _mut("T-BE-06", "confirm-step-skipped", r"return target == CONFERMATO \|\|", "return target == EVASO ||"),
+    _mut("T-BE-06", "default-opens", r"default:\s+return false;", "default:\n                return true;"),
+    _mut("T-BE-06", "guard-before-switch",
+         r"switch \(this\) \{", "if (this == EVASO) {\n            return target == ANNULLATO;\n        }\n        switch (this) {"),
+    _mut("T-BE-06", "state-code-changed", r'EVASO\("EV"\)', 'EVASO("ES")'),
+    _mut("T-BE-06", "keeps-collapsed-case", r"case BOZZA:\s+return", "case BOZZA: return", keeps=True),
+    # T-BE-07: una sola transazione in emettiFattura, con le istruzioni davvero eseguite
+    _mut("T-BE-07", "commit-before-rows", r'("INSERT INTO RIGHE_FATTURA)', "con.commit();\n            Object x = (\\1"),
+    _mut("T-BE-07", "commit-before-order-update", r"(PreparedStatement psOrdine)", "con.commit();\n            \\1"),
+    _mut("T-BE-07", "autocommit-left-on", r"con\.setAutoCommit\(false\);\s+Order ordine", "Order ordine"),
+    _mut("T-BE-07", "order-update-renamed", r"\"UPDATE ORDINI SET STATO = 'FT'", "\"UPDATE ARTICOLI SET STATO = 'FT'"),
+    _mut("T-BE-07", "order-update-not-executed", r"if \(psOrdine\.executeUpdate\(\) != 1\)", "if (false)"),
+    _mut("T-BE-07", "discount-call-renamed",
+         r"\{\? = call PKG_FATTURAZIONE\.CALCOLA_SCONTO\(\?, \?, \?\)\}", "{? = call PKG_FATTURAZIONE.ALTRA(?, ?, ?)}"),
+    _mut("T-BE-07", "discount-not-executed", r"\n\s+csSconto\.execute\(\);", ""),
+    _mut("T-BE-07", "discount-execute-commented-out", r"csSconto\.execute\(\);", "// csSconto.execute();"),
+    _mut("T-BE-07", "rows-insert-renamed", r'"INSERT INTO RIGHE_FATTURA', '"INSERT INTO RIGHE_FATTURA_X'),
+    _mut("T-BE-07", "rows-not-executed", r"\n\s+psRiga\.executeUpdate\(\);", ""),
+    _mut("T-BE-07", "header-insert-renamed", r'"INSERT INTO FATTURE \(', '"INSERT INTO FATTURA ('),
+    _mut("T-BE-07", "header-not-executed", r"\n\s+psFattura\.executeUpdate\(\);", ""),
+    _mut("T-BE-07", "totals-not-executed", r"\n\s+psTotali\.executeUpdate\(\);", ""),
+    _mut("T-BE-07", "rollback-removed", r"con\.rollback\(\);", "con.close();", all_=True),
+    _mut("T-BE-07", "keeps-reformatted-prepare",
+         r"PreparedStatement psOrdine = con\.prepareStatement\(",
+         "PreparedStatement psOrdine =\n                    con.prepareStatement(", keeps=True),
+    # T-BE-08: il batch si ferma sulla partita IVA vuota e nessun catch inghiotte l'eccezione
+    _mut("T-BE-08", "throw-replaced-by-continue",
+         _PIVA_CHECK + r"throw new BatchAbortException\([^;]*;", r"\1continue;"),
+    _mut("T-BE-08", "exception-built-not-thrown",
+         _PIVA_CHECK + r"throw new BatchAbortException\(", r"\1Object ignored = new BatchAbortException("),
+    _mut("T-BE-08", "blank-check-removed", r"StringUtil\.isBlank\(cliente\.getPartitaIva\(\)\)", "cliente == null"),
+    _mut("T-BE-08", "blank-check-null-only",
+         r"StringUtil\.isBlank\(cliente\.getPartitaIva\(\)\)", "cliente.getPartitaIva() == null"),
+    _mut("T-BE-08", "catch-around-the-check",
+         r"(if \(StringUtil\.isBlank\(cliente\.getPartitaIva\(\)\)\) \{.*?\n                \})",
+         "try { \\1 } catch (BatchAbortException e) { continue; }"),
+    _mut("T-BE-08", "catch-around-the-loop-body",
+         r"(records\.add\(new ExportRecord\(fattura, cliente\)\);)",
+         "\\1 } catch (RuntimeException e) { System.err.println(e); "),
+    _mut("T-BE-08", "catch-exception-around-the-loop-body",
+         r"(records\.add\(new ExportRecord\(fattura, cliente\)\);)", "\\1 } catch (Exception e) { "),
+    _mut("T-BE-08", "keeps-message-reworded", r"non ha la partita IVA", "manca la partita IVA", keeps=True),
+]
+
+
+@pytest.mark.parametrize("mutation", BACKEND_MUTATIONS, ids=lambda m: f"{m[0]}-{m[1]}")
+def test_backend_anchor_tracks_the_rule_it_guards(mutation):
+    trap_id, name, find, replace, all_, keeps = mutation
+    trap = next(t for t in TRAPS if t["id"] == trap_id)
+    original = (DATASET / trap["file"]).read_text("utf-8")
+    assert re.search(trap["pattern"], original, re.M), "baseline must match"
+
+    altered, applied = re.subn(find, replace, original, count=0 if all_ else 1, flags=re.S)
+    assert applied, f"mutation {name} does not apply to {trap['file']}: update BACKEND_MUTATIONS"
+    assert (re.search(trap["pattern"], altered, re.M) is not None) == keeps, name
+
+
 def _header_regex(opener: str, closer: str) -> re.Pattern[str]:
     tail = rf"\s*{re.escape(closer)}" if closer else ""
     return re.compile(rf"^{re.escape(opener)}\s*Rif\. ultima modifica: \S+{tail}$")

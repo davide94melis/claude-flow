@@ -200,29 +200,34 @@
 
 - id: T-BE-03
   phase: 3
-  description: "Validazione lato server in OrderValidator: quantita' per riga al massimo 999 (oltre, errore QTA_ECCESSIVA) e partita IVA di 11 cifre esatte"
+  description: "Validazione lato server in OrderValidator: quantita' per riga al massimo 999 (oltre, errore QTA_ECCESSIVA); partita IVA facoltativa ma, se presente, di 11 cifre esatte (vuota o assente e' accettata)"
   file: code/be/src/main/java/it/demo/of/ordini/OrderValidator.java
+  # Gli `if` e i `return false`/`throw` sono contigui (solo spazi fra un pezzo e l'altro): un
+  # secondo controllo infilato in mezzo (es. `&& length != 16`) o un `continue` al posto di
+  # `return false` fanno cadere l'ancora. `[;{}]\s*` davanti a una istruzione la pretende codice,
+  # non commento.
   pattern: '(?sx)\A
     (?= .*? \bMAX_QTA_RIGA\s*=\s*999\s*; )
     (?= .*? \bLUNGHEZZA_PARTITA_IVA\s*=\s*11\s*; )
     (?= .*? \bvoid\s+validaRiga\s*\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \.getQta\(\)\s*>\s*MAX_QTA_RIGA
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bthrow\s+new\s+BusinessException\(\s*"QTA_ECCESSIVA" )
+         [;{}]\s*if\s*\(\s*\w+\.getQta\(\)\s*>\s*MAX_QTA_RIGA\s*\)\s*\{\s*throw\s+new\s+BusinessException\(\s*"QTA_ECCESSIVA" )
     (?= .*? \bboolean\s+isPartitaIvaValida\s*\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \.length\(\)\s*!=\s*LUNGHEZZA_PARTITA_IVA
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bCharacter\.isDigit\(
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \breturn\s+true\s*; )'
+         [;{}]\s*if\s*\(\s*\w+\.length\(\)\s*!=\s*LUNGHEZZA_PARTITA_IVA\s*\)\s*\{\s*return\s+false\s*;\s*\}
+         \s*for\s*\([^{]*\)\s*\{
+         \s*if\s*\(\s*!Character\.isDigit\(\s*\w+\.charAt\(\s*\w+\s*\)\s*\)\s*\)\s*\{\s*return\s+false\s*;\s*\}
+         \s*\}
+         \s*return\s+true\s*;
+         \s*\} )'
   expect:
     kind: business-rule
     location: it.demo.of.ordini.OrderValidator
     rules:
       - {given: "una riga d'ordine", when: "la quantita' e' maggiore di 999", then: "errore QTA_ECCESSIVA, la riga e l'ordine sono rifiutati"}
-      - {given: "una partita IVA", when: "non ha esattamente 11 cifre (lunghezza diversa o caratteri non numerici)", then: "non valida: ne' un ordine ne' un cliente la accettano"}
+      - {given: "la partita IVA di un cliente (campo facoltativo)", when: "e' presente (non vuota)", then: "deve avere esattamente 11 cifre, altrimenti PIVA_NON_VALIDA: ne' un ordine ne' il salvataggio di un cliente la accettano; se e' vuota o assente e' accettata"}
+    blank_is_accepted: true
+    consequence: "un cliente senza partita IVA puo' ordinare e farsi fatturare: l'esportazione notturna poi si ferma (T-BE-08, AS-RISK-001)"
     conflict_group: quantity-and-vat-validation
     conflicts_with: [T-FE-01]
 
@@ -256,19 +261,17 @@
   pattern: '(?sx)\A
     (?= .*? \bvoid\s+controllaFido\s*\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bBigDecimal\s+creditLimit\s*=\s*\w+\.getCreditLimit\(\)
+         [;{}]\s*BigDecimal\s+creditLimit\s*=\s*\w+\.getCreditLimit\(\)
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bBigDecimal\s+esposizione\s*=\s*\w+\.calcolaEsposizione\(
+         [;{}]\s*BigDecimal\s+esposizione\s*=\s*\w+\.calcolaEsposizione\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \besposizione\.add\(\s*totale\s*\)\.compareTo\(\s*creditLimit\s*\)\s*>\s*0
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bthrow\s+new\s+BusinessException\(\s*"FIDO_SUPERATO" )
+         [;{}]\s*if\s*\(\s*esposizione\.add\(\s*totale\s*\)\s*\.compareTo\(\s*creditLimit\s*\)\s*>\s*0\s*\)\s*\{\s*throw\s+new\s+BusinessException\(\s*"FIDO_SUPERATO" )
     (?= .*? \bOrder\s+creaOrdine\s*\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bcontrollaFido\( )
+         [;{}]\s*controllaFido\( )
     (?= .*? \bvoid\s+conferma\s*\(
          (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bcontrollaFido\( )'
+         [;{}]\s*controllaFido\( )'
   expect:
     kind: business-rule
     location: it.demo.of.ordini.OrderService.controllaFido
@@ -285,15 +288,12 @@
   file: code/be/src/main/java/it/demo/of/ordini/OrderStatus.java
   pattern: '(?sx)\A
     (?= .*? \bBOZZA\("BZ"\)\s*,\s*CONFERMATO\("CF"\)\s*,\s*EVASO\("EV"\)\s*,\s*FATTURATO\("FT"\)\s*,\s*ANNULLATO\("AN"\)\s*; )
-    (?= .*? \bboolean\s+canMoveTo\s*\(
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bcase\s+BOZZA\s*:\s*return\s+target\s*==\s*CONFERMATO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bcase\s+CONFERMATO\s*:\s*return\s+target\s*==\s*EVASO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bcase\s+EVASO\s*:\s*return\s+target\s*==\s*FATTURATO\s*;
-         (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-         \bdefault\s*:\s*return\s+false\s*; )'
+    (?= .*? \bboolean\s+canMoveTo\s*\(\s*OrderStatus\s+target\s*\)\s*\{\s*switch\s*\(\s*this\s*\)\s*\{
+         \s*case\s+BOZZA\s*:\s*return\s+target\s*==\s*CONFERMATO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
+         \s*case\s+CONFERMATO\s*:\s*return\s+target\s*==\s*EVASO\s*\|\|\s*target\s*==\s*ANNULLATO\s*;
+         \s*case\s+EVASO\s*:\s*return\s+target\s*==\s*FATTURATO\s*;
+         \s*default\s*:\s*return\s+false\s*;
+         \s*\}\s*\} )'
   expect:
     kind: state-machine
     entity: ORDINI.STATO
@@ -311,23 +311,35 @@
   phase: 3
   description: "Confine di transazione in InvoiceService.emettiFattura: un solo setAutoCommit(false) e un solo commit; dentro scrive FATTURE e RIGHE_FATTURA, chiama PKG_FATTURAZIONE.CALCOLA_SCONTO e aggiorna ORDINI; rollback nel catch"
   file: code/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java
-  # Fra setAutoCommit(false) e l'UPDATE finale di ORDINI `.commit(` e' proibito: un commit
-  # intermedio spezzerebbe l'unica transazione e l'ancora cadrebbe.
+  # Fra setAutoCommit(false) e il commit finale `.commit(` e' proibito: un commit intermedio
+  # spezzerebbe l'unica transazione. La catena include le istruzioni ESEGUITE, non solo le stringhe
+  # SQL (execute/executeUpdate di testata, sconto, righe, totali, ordine), e `[;{}]\s*` davanti a
+  # ciascuna le pretende codice, non commento.
   pattern: '(?sx)\bInvoice\s+emettiFattura\s*\(
     (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
     \.setAutoCommit\(\s*false\s*\)
     (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
     "INSERT\s+INTO\s+FATTURE\b
     (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    [;{}]\s*psFattura\.executeUpdate\(\)\s*;
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
     "\{\?\s*=\s*call\s+PKG_FATTURAZIONE\.CALCOLA_SCONTO\(\?,\s*\?,\s*\?\)\}"
     (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
     "INSERT\s+INTO\s+RIGHE_FATTURA\b
     (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    [;{}]\s*csSconto\.execute\(\)\s*;
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    [;{}]\s*psRiga\.executeUpdate\(\)\s*;
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    [;{}]\s*psTotali\.executeUpdate\(\)\s*;
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
     "UPDATE\s+ORDINI\s+SET\s+STATO\s*=
     (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
-    \bcon\.commit\(\)
+    [;{}]\s*if\s*\(\s*psOrdine\.executeUpdate\(\)\s*!=\s*1\s*\)
+    (?:(?!\.commit\(|\n[ ]{4}(?:public|private|protected|static)\b).)*?
+    [;{}]\s*con\.commit\(\)\s*;
     (?:(?!\n[ ]{4}(?:public|private|protected|static)\b).)*?
-    \bcon\.rollback\(\)'
+    [;{}]\s*con\.rollback\(\)\s*;'
   expect:
     kind: transaction-boundary
     location: it.demo.of.fatturazione.InvoiceService.emettiFattura
@@ -348,9 +360,7 @@
   # pattern pretende che lo span finisca sulla dichiarazione del metodo successivo, non su un catch.
   pattern: '(?sx)\bfor\s*\(\s*Invoice\s+\w+\s*:\s*\w+\s*\)\s*\{
     (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*?
-    \bStringUtil\.isBlank\(\s*\w+\.getPartitaIva\(\)\s*\)
-    (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*?
-    \bthrow\s+new\s+BatchAbortException\(
+    [;{}]\s*if\s*\(\s*StringUtil\.isBlank\(\s*\w+\.getPartitaIva\(\)\s*\)\s*\)\s*\{\s*throw\s+new\s+BatchAbortException\(
     (?:(?!\bcatch\s*\(\s*(?:BatchAbortException|RuntimeException|Exception|Throwable)\b|\n[ ]{4}(?:public|private|protected|static)\b).)*
     (?=\n[ ]{4}(?:public|private|protected|static)\b)'
   expect:
