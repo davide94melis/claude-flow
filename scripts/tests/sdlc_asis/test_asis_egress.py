@@ -969,3 +969,88 @@ def test_when_the_escaped_reading_cannot_close_the_tuple_the_statement_is_shaped
     text = "INSERT INTO t VALUES ('C:\\dir\\', 'x'), ('Mario', 'Rossi'); SELECT 'Anna';\n"
     r = redact(text, language="sql")
     assert r.text == "INSERT INTO t VALUES ‹VALUES›; SELECT 'Anna';\n"
+
+
+# ---------------------------------------------------------------------------
+# round 4 (R47): a tuple read two ways never leaves a character of either reading unshaped
+# ---------------------------------------------------------------------------
+
+_PERSONAL = ("Mario", "Rossi", "Anna", "Bianchi", "Via Roma", "Via Dante")
+_THREE_ROWS = "INSERT INTO t VALUES ('C:\\dir\\', 'x'), ('Mario; Rossi', 'Via Roma 1'), ('Anna Bianchi', 'Via Dante 2')"
+_TWO_ROWS = "INSERT INTO t VALUES ('C:\\dir\\', 'x'), ('Mario; Rossi', 'Via Roma 1')"
+_ESCAPED_PAREN = "INSERT INTO t VALUES ('O\\'B)', 'Mario; Rossi')"
+_JAVA_CALL = 'stmt.execute("%s");\n'
+_AMBIGUOUS_QUOTE_LEAKS = {
+    "sql: the ';' of a string of the second row": ("sql", _THREE_ROWS + ";\n"),
+    "java: the same SQL text in a string": ("java", _JAVA_CALL % _TWO_ROWS),
+    "java: backslashes written as java escapes": ("java", _JAVA_CALL % _TWO_ROWS.replace("\\", "\\\\")),
+    "sql: an escaped quote, a ')' and a ';' in a string": ("sql", _ESCAPED_PAREN + ";\n"),
+    "none: the same, no language": (None, _ESCAPED_PAREN + ";\n"),
+    "java: the same, in a string": ("java", _JAVA_CALL % _ESCAPED_PAREN),
+    "sql: a bare VALUES list": ("sql", "x " + _THREE_ROWS[len("INSERT INTO t "):] + ";\n"),
+    "sql: neither reading ends the statement": ("sql", _THREE_ROWS + "\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(_AMBIGUOUS_QUOTE_LEAKS))
+def test_a_tuple_read_two_ways_is_shaped_through_both_readings(name):
+    language, text = _AMBIGUOUS_QUOTE_LEAKS[name]
+    r = redact(text, language=language)
+    assert not any(leak in r.text for leak in _PERSONAL), r.text
+    assert r.text.count("\n") == text.count("\n")
+    assert findings(r.text, language=language) == {}
+    assert r.counts.get("VALUES", 0) >= 1
+
+
+def test_the_exact_shape_of_the_leak_repros():
+    assert redact(_THREE_ROWS + ";\n", language="sql").text == "INSERT INTO t VALUES ‹VALUES›;\n"
+    assert redact(_ESCAPED_PAREN + ";\n", language="sql").text == "INSERT INTO t VALUES ‹VALUES›;\n"
+
+
+def test_a_tuple_that_no_reading_ends_is_shaped_to_the_end_of_its_string_literal_in_code():
+    text = 'a = "INSERT INTO t VALUES (\'C:\\dir\\\', \'x\'), (\'Mario; Rossi\'"; b = "Anna Bianchi";\nc = 1\n'
+    r = redact(text, language="java")
+    assert r.text == 'a = "INSERT INTO t VALUES ‹VALUES›"; b = "Anna Bianchi";\nc = 1\n'
+
+
+def test_the_rows_after_a_tuple_one_reading_closes_too_far_are_all_shaped():
+    # standard quoting closes the third tuple inside the fourth; the backslash-escaped reading is the right one
+    text = "INSERT INTO t VALUES ('O\\'B'), (12, 'O\\'B', 'a\\'b)'), ('Mario Rossi', 'Anna Bianchi');\n"
+    r = redact(text, language="sql")
+    assert r.text.count("\n") == 1 and r.text.startswith("INSERT INTO t VALUES ‹VALUES›")
+    assert not any(leak in r.text for leak in ("Mario", "Rossi", "Anna", "Bianchi"))
+    assert findings(r.text, language="sql") == {}
+
+
+def test_plain_inserts_and_markers_are_untouched_by_the_two_readings():
+    assert redact("\"VALUES (?, 'BZ')\"", language="java").text == "\"VALUES (?, 'BZ')\""
+    text = "INSERT INTO t VALUES ('Mario', 'Rossi'), ('Anna', 'Bianchi'); SELECT 'Luca';\n"
+    assert redact(text, language="sql").text == "INSERT INTO t VALUES ‹VALUES›, ‹VALUES›; SELECT 'Luca';\n"
+
+
+def test_rows_with_escaped_quotes_in_one_statement_are_read_in_linear_time():
+    text = "INSERT INTO t VALUES " + "('a\\'b\\'c', 'x'), " * 160_000 + "('Mario Rossi', 1);\n"
+    for language in ("sql", "java"):
+        started = time.perf_counter()
+        r = redact(text, language=language)
+        assert time.perf_counter() - started < 8, language
+        assert "Mario" not in r.text and r.text.count("\n") == text.count("\n")
+
+
+_UNRESOLVED_STORMS = {
+    "statements that open a string the escaped reading never closes": "INSERT INTO t VALUES ('a\\'');\n" * 3000,
+    "statements with no end, one row each": "INSERT INTO t VALUES ('C:\\dir\\', 'x'), ('Mario', 1)\n" * 3000,
+    "one statement, rows that need the statement end": (
+        "INSERT INTO t VALUES " + "('C:\\dir\\', 'x'), " * 20_000 + "('z', 1);"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_UNRESOLVED_STORMS))
+def test_a_statement_end_that_neither_reading_finds_is_not_searched_again_for_every_tuple(name):
+    text = _UNRESOLVED_STORMS[name]
+    for language in (None, "sql", "java"):
+        started = time.perf_counter()
+        r = redact(text, language=language)
+        assert time.perf_counter() - started < 2, (name, language)
+        assert r.text.count("\n") == text.count("\n")

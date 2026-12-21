@@ -47,10 +47,14 @@ characters or a number of at least 5 digits; bind markers, ``NULL``, ``SYSDATE``
 short codes (``'BZ'``) and short numbers are kept. In ``sql`` every tuple of an INSERT is shaped. A
 ``VALUES (`` with no INSERT in its statement (``sb.append("VALUES ('Mario', 'Rossi')")``) follows the
 data rule. The tuple is read under both quoting conventions (``''`` only, and also backslash-escaped
-quotes); when they disagree the longer reading is shaped. The escaped reading is followed only to the end
-of the statement (the next ``;``): if it has not closed the tuple by then, the statement is shaped to its
-end (a ``;`` inside a string of such a tuple leaves the rest of that string unshaped). A tuple that no
-reading closes is shaped to the end of the text.
+quotes) and no character that lies inside a tuple of the list under EITHER reading is left (R47): when
+they close it in different places the list is followed from both ends and the longer closing is shaped;
+when the escaped reading cannot close it, the list of the standard reading is shaped to its end, or up to
+the first ``;`` outside a string under the escaped reading if that is later; when no reading gives an end,
+the shaping runs to the end of the text (``sql``) or to the end of the enclosing string literal (the next
+``"`` not preceded by a backslash, any other language). A reading that cannot close the tuple while the
+other can is discarded (so the statements after a string that ends with a backslash are kept). Over-shaping
+is the accepted cost; the scans that find no end are never repeated from the next tuple.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
 in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
@@ -161,12 +165,13 @@ _SQL_STRING = r"'(?:''|[^'])*(?:'|\Z)"
 _SQL_STRING_ESCAPED = r"'(?:''|\\.|[^'\\])*(?:'|\Z)"
 _SQL_TOKENS = tuple(
     re.compile(
-        rf"--[^\n]*|/\*.*?(?:\*/|\Z)|(?<![\w$#])[nN]?[qQ]'(?P<delimiter>[^\s'])|{string}|(?P<paren>[()])",
+        rf"--[^\n]*|/\*.*?(?:\*/|\Z)|(?<![\w$#])[nN]?[qQ]'(?P<delimiter>[^\s'])|{string}|(?P<paren>[()])|(?P<semi>;)",
         re.DOTALL,
     )
     for string in (_SQL_STRING, _SQL_STRING_ESCAPED)
 )
 _Q_CLOSERS = {"[": "]", "(": ")", "{": "}", "<": ">"}
+_UNESCAPED_DQUOTE = re.compile(r'(?<!\\)"')
 _STRING_LITERAL = re.compile(r"'((?:''|\\.|[^'\\])*)'", re.DOTALL)
 _NUMBER = re.compile(r"(?<![\w.])[0-9][0-9.]*")
 
@@ -308,7 +313,12 @@ def _secret_value_span(
 
     No attempt is made to tell a quote that opens a value from one that closes the literal the key sits in
     (``"jdbc:x;password=" + pwd + "suffix"``): any rule for it hides a real secret somewhere (a ``'"'``
-    earlier on the line, an apostrophe in a label), and the cost of not having it is an over-redaction.
+    earlier on the line, an apostrophe in a label). Two things follow. The quote after the key is read as
+    the opening of a value, so the text up to the next quote is redacted: an over-redaction (that example
+    loses `` + pwd + ``). And a literal that is joined to such a key by one ``+`` is the value
+    (``"password=" + "x"``, :data:`_CONCATENATED_VALUE`), but one that reaches it any other way is NOT read and
+    LEAKS: ``"password=" + sep + "x"`` loses ``sep`` and leaves ``x`` (pinned by a strict xfail test), and so
+    do a value split over several literals, ``String.format("password=%s", "x")`` and adjacent literals.
     """
     closing = after_key.group("closing")
     comma = after_key.group("separator") == ","
@@ -387,48 +397,115 @@ def _regex_hits(text: str, unquoted_allowed: bool, skip: frozenset[str]) -> Iter
         yield from _card_hits(text)
 
 
-def _paren_end(text: str, start: int, tokens: re.Pattern[str], limit: int) -> int | None:
-    """End offset of the parenthesis group that opens at ``start`` and closes before ``limit``.
+@dataclass
+class _Unresolved:
+    """The scans that ran to the end of the text without finding what they looked for, as the points they went through.
 
-    Strings, comments and ``q'[..]'`` are read with the ``tokens`` pattern; ``None`` if the group is still open at ``limit``.
+    Two scans that reach the same point in the same state read the same from there, so a scan that
+    arrives at a point of an earlier unresolved one is unresolved too, without reading on: this is what
+    keeps a text full of tuples that nobody can end linear. One set per quoting convention.
+    A point is ``position << 10 | depth`` (a depth beyond 1023 shares the last number: a wrong match
+    can only turn a reading into an unresolved one, which is shaped to the end, the safe direction).
+    """
+
+    standard: set[int]
+    escaped: set[int]
+
+    @classmethod
+    def empty(cls) -> _Unresolved:
+        return cls(set(), set())
+
+
+_MAX_DEPTH = 1023
+
+
+def _scan_tuple(
+    text: str, start: int, tokens: re.Pattern[str], seen: set[int], stop_at_semicolon: bool
+) -> tuple[str, int]:
+    """Read the tuple that opens at ``start`` with one quoting convention: ``(kind, offset)``.
+
+    ``("closed", end)``: the tuple closes at ``end``. ``("semicolon", at)``: a ``;`` outside any string or
+    comment comes first (only looked for when ``stop_at_semicolon``). ``("open", len(text))``: neither.
+    A scan that ends open records the points it went through in ``seen``.
     """
     depth = 0
     position = start
-    while (token := tokens.search(text, position, limit)) is not None:
+    trail: list[int] = []
+    while (token := tokens.search(text, position)) is not None:
         position = token.end()
-        delimiter = token.group("delimiter")
-        if delimiter is not None:
-            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position, limit)
-            position = limit if found < 0 else found + 2
-        elif token.group("paren") is not None:
-            depth += 1 if token.group("paren") == "(" else -1
+        group = token.lastgroup
+        if group == "paren":
+            depth += 1 if token.group() == "(" else -1
             if depth == 0:
-                return position
-    return None
+                return "closed", position
+        elif group == "delimiter":
+            delimiter = token.group("delimiter")
+            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position)
+            position = len(text) if found < 0 else found + 2
+        elif group == "semi" and stop_at_semicolon:
+            return "semicolon", token.start()
+        point = position << 10 | min(depth, _MAX_DEPTH)
+        if seen and point in seen:
+            break
+        trail.append(point)
+    seen.update(trail)
+    return "open", len(text)
 
 
-def _tuple_end(text: str, start: int) -> tuple[int, bool]:
-    """``(end, closed)`` of the tuple that opens at ``start``.
+def _literal_end(text: str, start: int) -> int:
+    """The end of the string literal of the code that holds ``start``: the next ``"`` not preceded by a backslash."""
+    found = _UNESCAPED_DQUOTE.search(text, start)
+    return len(text) if found is None else found.start()
+
+
+def _standard_chain_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tuple[int, bool]:
+    """``(end, closed)`` of the list of tuples that begins at ``start``, read with standard ``''`` quoting.
+
+    A tuple that never closes runs to the end of the text in ``sql`` and to the end of its string literal
+    in any other language.
+    """
+    position = start
+    while True:
+        kind, end = _scan_tuple(text, position, _SQL_TOKENS[0], unresolved.standard, False)
+        if kind != "closed":
+            return (len(text) if sql else _literal_end(text, position)), False
+        following = _NEXT_TUPLE.match(text, end)
+        if following is None:
+            return end, True
+        position = following.end()
+
+
+def _tuple_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tuple[int, bool, int | None]:
+    """``(end, closed, other_end)`` of the tuple that opens at ``start``.
+
+    ``other_end`` is the shorter closing when both readings close the tuple and disagree, else ``None``:
+    the list of tuples goes on after BOTH ends (see :func:`_tuples`).
 
     A backslash may or may not escape a quote (MySQL, PostgreSQL ``E''`` against standard SQL), and the
     text does not say which. The readings differ only where a backslash is followed by a quote, so when
-    the standard one closes the tuple with no such pair inside, it is the answer. Otherwise the escaped
-    reading is tried too and the longer of the two closings wins, so a wrong guess shapes more, not less.
-    The escaped reading is only followed to the end of the statement (the next ``;``): a reading that
-    has not closed the tuple by then is the wrong one, the statement is shaped to its end, and the scan
-    that failed is not repeated for the next tuple, which would be quadratic. A tuple that no reading
-    closes is shaped to the end of the text.
+    the standard one closes the tuple with no such pair inside, it is the answer. Otherwise the tuple is
+    read both ways, and what is shaped must cover every character that lies inside a tuple of the chain
+    under EITHER reading, so a wrong guess can only shape more:
+
+    * both readings close it: the longer closing (the chain goes on after it); only one: that closing;
+    * the escaped one does not: the standard chain of tuples, to its end, or to the first ``;`` outside a
+      string under the escaped reading if that is later (the later of the two statement ends); when the
+      standard chain never closes, to the end of the text in ``sql`` and to the end of the enclosing
+      string literal (the next ``"`` not preceded by a backslash) in any other language, and the chain stops.
+
+    A scan that finds no end is not repeated from the next tuple (see :class:`_Unresolved`), and one that
+    finds it is consumed, because the whole statement is shaped: the work stays linear.
     """
-    standard = _paren_end(text, start, _SQL_TOKENS[0], len(text))
-    if standard is not None and "\\'" not in text[start:standard]:
-        return standard, True
-    if standard is None:
-        escaped = _paren_end(text, start, _SQL_TOKENS[1], len(text))
-        return (escaped, True) if escaped is not None else (len(text), False)
-    statement_end = text.find(";", standard)
-    statement_end = len(text) if statement_end < 0 else statement_end
-    escaped = _paren_end(text, start, _SQL_TOKENS[1], statement_end)
-    return (statement_end if escaped is None else max(standard, escaped)), True
+    kind, standard = _scan_tuple(text, start, _SQL_TOKENS[0], unresolved.standard, False)
+    if kind == "closed" and "\\'" not in text[start:standard]:
+        return standard, True, None
+    escaped_kind, escaped = _scan_tuple(text, start, _SQL_TOKENS[1], unresolved.escaped, True)
+    if escaped_kind == "closed":
+        if kind != "closed":
+            return escaped, True, None
+        return max(standard, escaped), True, (min(standard, escaped) if standard != escaped else None)
+    chain_end, closed = _standard_chain_end(text, start, sql, unresolved)
+    return (max(chain_end, escaped) if escaped_kind == "semicolon" else chain_end), closed, None
 
 
 def _has_data(tuple_text: str) -> bool:
@@ -439,20 +516,36 @@ def _has_data(tuple_text: str) -> bool:
     return any(len(re.sub(r"[^0-9]", "", number.group())) >= _MIN_DATA_DIGITS for number in _NUMBER.finditer(bare))
 
 
-def _tuples(text: str, start: int, shape_all: bool) -> Iterator[_Hit]:
-    """The tuples to shape of the list that opens at ``start``; returns the offset where the list ends."""
-    while True:
-        end, closed = _tuple_end(text, start)
+def _tuples(text: str, start: int, shape_all: bool, sql: bool, unresolved: _Unresolved) -> Iterator[_Hit]:
+    """The tuples to shape of the list that opens at ``start``; returns the offset where the list ends.
+
+    When the two quoting readings close a tuple in different places the list is followed from both ends
+    (each start is read once), so the rows of the reading that is right are all found, and the stretch
+    the other one reads is shaped too.
+    """
+    pending = [start]
+    read: set[int] = set()
+    furthest = start
+    while pending:
+        start = pending.pop()
+        if start in read:
+            continue
+        read.add(start)
+        end, closed, other_end = _tuple_end(text, start, sql, unresolved)
+        furthest = max(furthest, end)
         if shape_all or not closed or _has_data(text[start:end]):
             yield _Hit(start, end, "VALUES", "")
-        following = _NEXT_TUPLE.match(text, end)
-        if following is None or not closed:
-            return end
-        start = following.end()
+        if not closed:
+            continue
+        for list_end in (end, other_end):
+            following = None if list_end is None else _NEXT_TUPLE.match(text, list_end)
+            if following is not None:
+                pending.append(following.end())
+    return furthest
 
 
-def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
-    """Every tuple of every ``INSERT ... VALUES (...), (...)`` that holds data (all of them if ``shape_all``).
+def _values_hits(text: str, sql: bool) -> Iterator[_Hit]:
+    """Every tuple of every ``INSERT ... VALUES (...), (...)`` that holds data (all of them in ``sql``).
 
     Works on the raw text, so it finds the statement in an SQL file and in a string literal of any other
     language alike; a statement runs to the next ``;``. A ``VALUES (`` with no ``INSERT`` in its statement
@@ -462,6 +555,7 @@ def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
     opens = list(_VALUES_OPEN.finditer(text))  # found once: a search from every INSERT would be quadratic
     open_starts = [found.start() for found in opens]
     semicolon = -1  # the next `;` at or after the position being read, len(text) when there is none
+    unresolved = _Unresolved.empty()
     read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
     resume = 0
     for insert in _INSERT.finditer(text):
@@ -475,7 +569,7 @@ def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
             index = bisect_left(open_starts, position)
             if index == len(opens) or opens[index].end() > semicolon:
                 break
-            position = yield from _tuples(text, opens[index].end() - 1, shape_all)
+            position = yield from _tuples(text, opens[index].end() - 1, sql, sql, unresolved)
         resume = position
         read.append((insert.start(), position))
     starts = [start for start, _ in read]
@@ -484,7 +578,7 @@ def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
         index = bisect_right(starts, values.start()) - 1
         inside_insert = index >= 0 and read[index][1] > values.start()
         if values.start() >= resume and not inside_insert:
-            resume = yield from _tuples(text, values.end() - 1, False)
+            resume = yield from _tuples(text, values.end() - 1, False, sql, unresolved)
 
 
 def _resolve(hits: list[_Hit], placeholders: list[tuple[int, int]]) -> list[_Hit]:
@@ -524,7 +618,7 @@ def _detect(text: str, language: str | None, *, values: bool, skip: frozenset[st
     unquoted_allowed = name is None or name in _UNQUOTED_SECRET_LANGUAGES
     hits = list(_regex_hits(text, unquoted_allowed, skip))
     if values:
-        hits.extend(_values_hits(text, shape_all=name == "sql"))
+        hits.extend(_values_hits(text, sql=name == "sql"))
     placeholders = [(found.start(), found.end()) for found in _PLACEHOLDER.finditer(text)]
     return _resolve(hits, placeholders)
 
