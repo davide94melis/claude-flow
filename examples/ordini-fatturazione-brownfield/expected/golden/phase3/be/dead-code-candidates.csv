@@ -1,0 +1,2 @@
+symbol,kind,path,static_referrers,statically_reachable_from,runtime_hits_90d,reflection_risk,reflection_evidence
+T:it.demo.of.export.formatters.LegacyCsvFormatter,type,@of-legacy/be/src/main/java/it/demo/of/export/formatters/LegacyCsvFormatter.java,,M:it.demo.of.batch.EsportaFattureJob#main/1,n/a,high,@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java#L59;@of-legacy/be/src/main/resources/application.properties#L18

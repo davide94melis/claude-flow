@@ -1,0 +1,25 @@
+{
+  "jobs": [
+    {
+      "id": "JOB:cron:run-export.sh",
+      "scheduler": "cron",
+      "schedule": "0 23 * * 1-5",
+      "command": "/opt/of/batch/run-export.sh",
+      "line": 9,
+      "source": "@of-legacy/batch/crontab",
+      "script": "@of-legacy/batch/run-export.sh",
+      "launches": [
+        "it.demo.of.batch.EsportaFattureJob"
+      ]
+    }
+  ],
+  "entry_points": [
+    {
+      "type": "it.demo.of.batch.EsportaFattureJob",
+      "method": "M:it.demo.of.batch.EsportaFattureJob#main/1",
+      "launched_by": [
+        "JOB:cron:run-export.sh"
+      ]
+    }
+  ]
+}

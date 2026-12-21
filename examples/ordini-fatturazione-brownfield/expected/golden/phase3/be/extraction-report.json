@@ -1,0 +1,42 @@
+{
+  "engine": "regex",
+  "engine_version": "1.0",
+  "languages": {
+    "crontab": {
+      "files": 1,
+      "fidelity": "scheduling only"
+    },
+    "java": {
+      "files": 33,
+      "fidelity": "symbols+calls"
+    },
+    "javascript": {
+      "files": 2,
+      "fidelity": "phase 4"
+    },
+    "jsp": {
+      "files": 5,
+      "fidelity": "phase 4"
+    },
+    "shell": {
+      "files": 1,
+      "fidelity": "scheduling only"
+    },
+    "sql": {
+      "files": 2,
+      "fidelity": "phase 2"
+    }
+  },
+  "skipped": [],
+  "calls": {
+    "total": 615,
+    "by_confidence": {
+      "1.0": 204,
+      "0.9": 402,
+      "0.6": 4,
+      "0.5": 1,
+      "0.2": 3
+    },
+    "unresolved": 1
+  }
+}

@@ -31,6 +31,44 @@ input al filtro egress.
 - **Il churn a 90 giorni si conta dalla data del commit HEAD**, non dall'orologio:
   `head_date` in `churn.yaml` ferma il tempo, e il risultato non cambia con i giorni che passano.
 
+## Golden
+
+`expected/golden/` e' il **golden deterministico** delle fasi 1 e 3 sul demo (DP21): le uscite
+di `sdlc-asis.py scan` e `backend-extract` che non dipendono dal modello, congelate byte per byte.
+Anche questa cartella **non va mai data alle skill**.
+
+| Cartella | Contenuto |
+|---|---|
+| `phase1/` | `inventory.jsonl`, `graph/layers/scan.{nodes,edges}.csv`, `scan/of-legacy/<pin>-1.0.tsv`, `slice-plan.md` (del secondo scan), `proposals.json` (del primo scan: i due verdetti AS-ARCH-001/002) |
+| `phase3/` | `be/{symbols.jsonl,tx-boundaries.json,jobs.json,dead-code-candidates.csv,extraction-report.json}`, `graph/layers/backend.{nodes,edges}.csv`, `graph/{nodes,edges}.csv` |
+| `REVIEW.md` | una riga per file golden: lo stato della revisione umana (`pending-human-review` finche' nessuno lo ha letto) |
+
+Fuori dal golden, per natura (path di macchina o date): `.work/`, `egress-log.jsonl`, `cost-log.jsonl`,
+`decisions.md`, `slice-selection.json`. Le regole prodotte dal modello (fase 3, ponte LLM) non stanno
+qui: sono un insieme candidato, confrontato con le trappole da `golden.compare_rules`.
+
+**Rigenerare** (dalla radice del repo; sequenza e comandi nell'intestazione dello script):
+
+```
+python plugins/sdlc-suite/examples/ordini-fatturazione-brownfield/regen_golden.py
+```
+
+Lo script costruisce il demo in una cartella temporanea e lancia `scan`, `apply --accept all --by golden
+--date 2026-12-01`, di nuovo `scan`, `select` (le slice `ordini`, `fatturazione`, `batch`, `export`, ranking B)
+e `backend-extract`, ognuno come sottoprocesso del launcher (nessun `-I`, cwd temporanea, senza `PYTHON*`).
+Una rigenerazione conserva le righe gia' registrate di `REVIEW.md`: rileggi a mano ogni file il cui
+contenuto e' cambiato prima di marcarlo `reviewed`.
+
+**Cosa verifica il test** (`scripts/tests/context/test_ctx_pilot_golden.py`): ogni file golden e' uguale a quello di una
+corsa fresca (se differisce, il messaggio stampa la prima riga diversa e il comando qui sopra), e le trappole
+semantiche reggono sulle uscite fresche: il churn a 90 giorni (Fatturazione 40, Ordini 3) e i verdetti T-DISC-01/02,
+Ordini che sale di 2 posti nel ranking B, `LegacyCsvFormatter` unico candidato dead code con rischio di riflessione
+alto (T-BE-02), `emettiFattura` in un'unica transazione (T-BE-07), il job `run-export.sh` a `0 23 * * 1-5`
+(T-BAT-01), il grafo senza archi pendenti, `validate` a OK e la copia nascosta di T-BE-09 redatta nel payload.
+
+Nota di lettura: `extraction-report.json` riporta `calls.unresolved: 1`; e' il `Class.forName(DRIVER)` di
+`DbConnectionFactory` (il driver JDBC, una classe di libreria, non del progetto), non una chiamata persa del codice.
+
 ## Verifica
 
 Dalla radice del repo:

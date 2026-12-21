@@ -1,0 +1,16 @@
+module	files	loc	complexity	churn_90d	fan_in	fan_out	purchasable
+batch	2	89	6	5	0	2	yes
+be	1	25	0	0	0	0	no
+be/src	1	19	0	0	0	1	no
+db/ddl	1	210	0	0	0	0	yes
+db/plsql	1	140	12	8	0	0	yes
+db/seed	2	164	0	0	0	0	no
+exchange	1	41	0	0	1	0	no
+fe/webapp	7	925	127	6	0	4	yes
+it.demo.of.batch	2	102	9	0	1	4	yes
+it.demo.of.clienti	3	349	18	2	6	2	yes
+it.demo.of.common	9	333	30	0	7	0	yes
+it.demo.of.export	3	123	12	0	2	4	yes
+it.demo.of.export.formatters	2	119	5	0	2	4	yes
+it.demo.of.fatturazione	8	837	78	40	4	3	yes
+it.demo.of.ordini	6	638	49	3	3	2	yes

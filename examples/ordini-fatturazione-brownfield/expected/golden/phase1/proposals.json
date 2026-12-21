@@ -1,0 +1,108 @@
+{
+  "phase": "scan",
+  "claims_sha256": "e58ca07f98725c54d4cc66caf51b19b666331975b3d6f34dd14b4b9e062d2b1b",
+  "extra": {},
+  "proposals": [
+    {
+      "id": "AS-ARCH-001",
+      "action": "revise",
+      "claim": {
+        "id": "AS-ARCH-001",
+        "rev": 2,
+        "statement": "Il cuore del sistema è il modulo Ordini.",
+        "kind": "declared",
+        "status": "refuted",
+        "evidence": [
+          "f#85db56d4"
+        ],
+        "scope": {
+          "modules": [
+            "ordini"
+          ]
+        },
+        "topic": "criticality",
+        "declared_by": {
+          "kind": "person",
+          "role": "solution-architect",
+          "name": "Paolo Neri",
+          "date": "2026-11-20",
+          "session": "2026-11-20-architetto-neri"
+        },
+        "criticality": 3,
+        "refuted_by": [
+          "f#25c417a2",
+          "f#08d0be0b"
+        ],
+        "refutation": "churn 90d of of-legacy:it.demo.of.ordini = 3 commits; measured hot spot is of-legacy:it.demo.of.fatturazione (40 commits)"
+      },
+      "facts": [
+        {
+          "fact_id": "f#25c417a2",
+          "source_file": "as-is/scan/of-legacy/11c42e5c51b73770ab26d39bc08ffcb94642c618-1.0.tsv",
+          "locator": "L16",
+          "span_sha256": "f34f0847850625eabc332cf73fb0009f565aa9912d6d6a4b01e9a8d9874187d3",
+          "extractor": "inventory",
+          "extractor_version": "1.0",
+          "method": "static-read",
+          "confidence": 1.0,
+          "human_verified": false
+        },
+        {
+          "fact_id": "f#08d0be0b",
+          "source_file": "as-is/scan/of-legacy/11c42e5c51b73770ab26d39bc08ffcb94642c618-1.0.tsv",
+          "locator": "L15",
+          "span_sha256": "928e64eceaf4128d68be710d95fa24e771ccbd4ae0489a241c6e242546012dab",
+          "extractor": "inventory",
+          "extractor_version": "1.0",
+          "method": "static-read",
+          "confidence": 1.0,
+          "human_verified": false
+        }
+      ],
+      "summary": "AS-ARCH-001: refuted by churn"
+    },
+    {
+      "id": "AS-ARCH-002",
+      "action": "revise",
+      "claim": {
+        "id": "AS-ARCH-002",
+        "rev": 2,
+        "statement": "Il cuore del sistema è la Fatturazione.",
+        "kind": "declared",
+        "status": "confirmed",
+        "evidence": [
+          "f#d71ad3cf",
+          "f#08d0be0b"
+        ],
+        "scope": {
+          "modules": [
+            "fatturazione"
+          ]
+        },
+        "topic": "criticality",
+        "declared_by": {
+          "kind": "person",
+          "role": "tech-lead",
+          "name": "Sara Galli",
+          "date": "2026-11-21",
+          "session": "2026-11-21-tech-lead-galli"
+        },
+        "criticality": 3
+      },
+      "facts": [
+        {
+          "fact_id": "f#08d0be0b",
+          "source_file": "as-is/scan/of-legacy/11c42e5c51b73770ab26d39bc08ffcb94642c618-1.0.tsv",
+          "locator": "L15",
+          "span_sha256": "928e64eceaf4128d68be710d95fa24e771ccbd4ae0489a241c6e242546012dab",
+          "extractor": "inventory",
+          "extractor_version": "1.0",
+          "method": "static-read",
+          "confidence": 1.0,
+          "human_verified": false
+        }
+      ],
+      "summary": "AS-ARCH-002: confirmed by churn"
+    }
+  ]
+}

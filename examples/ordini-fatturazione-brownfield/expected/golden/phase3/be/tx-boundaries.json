@@ -1,0 +1,138 @@
+[
+  {
+    "method": "M:it.demo.of.batch.EsportaFattureJob#segnaEsportate/2",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+    "begin_line": 90,
+    "commit_lines": [
+      96
+    ],
+    "rollback_lines": [],
+    "writes": [
+      "FATTURE"
+    ],
+    "reads": [],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": true
+  },
+  {
+    "method": "M:it.demo.of.clienti.CustomerService#salva/1",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/clienti/CustomerService.java",
+    "begin_line": 59,
+    "commit_lines": [
+      69
+    ],
+    "rollback_lines": [],
+    "writes": [
+      "CLIENTI"
+    ],
+    "reads": [],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": true
+  },
+  {
+    "method": "M:it.demo.of.common.JdbcUtil#rollbackQuietly/1",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/common/JdbcUtil.java",
+    "begin_line": null,
+    "commit_lines": [],
+    "rollback_lines": [
+      29
+    ],
+    "writes": [],
+    "reads": [],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": false
+  },
+  {
+    "method": "M:it.demo.of.fatturazione.InvoiceService#emettiFattura/3",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+    "begin_line": 44,
+    "commit_lines": [
+      170
+    ],
+    "rollback_lines": [
+      177,
+      186
+    ],
+    "writes": [
+      "FATTURE",
+      "ORDINI",
+      "RIGHE_FATTURA"
+    ],
+    "reads": [
+      "ARTICOLI",
+      "CLIENTI",
+      "FATTURE",
+      "ORDINI",
+      "RIGHE_ORDINE"
+    ],
+    "calls": [
+      "PKG_FATTURAZIONE.CALCOLA_SCONTO"
+    ],
+    "nested_boundaries": [],
+    "single_transaction": true
+  },
+  {
+    "method": "M:it.demo.of.ordini.OrderService#cambiaStato/2",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+    "begin_line": 150,
+    "commit_lines": [
+      154
+    ],
+    "rollback_lines": [],
+    "writes": [
+      "ORDINI"
+    ],
+    "reads": [
+      "CLIENTI",
+      "ORDINI"
+    ],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": true
+  },
+  {
+    "method": "M:it.demo.of.ordini.OrderService#conferma/1",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+    "begin_line": 91,
+    "commit_lines": [
+      97
+    ],
+    "rollback_lines": [],
+    "writes": [
+      "ORDINI"
+    ],
+    "reads": [
+      "CLIENTI",
+      "FATTURE",
+      "ORDINI"
+    ],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": true
+  },
+  {
+    "method": "M:it.demo.of.ordini.OrderService#creaOrdine/3",
+    "path": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+    "begin_line": 33,
+    "commit_lines": [
+      68
+    ],
+    "rollback_lines": [],
+    "writes": [
+      "ORDINI",
+      "RIGHE_ORDINE"
+    ],
+    "reads": [
+      "ARTICOLI",
+      "CLIENTI",
+      "FATTURE",
+      "ORDINI"
+    ],
+    "calls": [],
+    "nested_boundaries": [],
+    "single_transaction": true
+  }
+]
