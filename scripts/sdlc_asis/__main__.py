@@ -11,6 +11,10 @@
                                                    [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py select <project_root> --slices ID[,ID] --by NAME
                                                    [--ranking A|B] [--date YYYY-MM-DD]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py backend-prepare <project_root> [--slices ID[,ID]]
+                                                   [--sdlc-local PATH] [--checkouts-dir DIR]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py backend-ingest <project_root> --result PATH
+                                                   [--sdlc-local PATH] [--checkouts-dir DIR]
 
 ``validate`` prints one ``CODE where: message`` line per violation, then ``OK`` or
 ``N violation(s)``, on stdout. Notes (things that are not violations, such as a skipped
@@ -43,6 +47,17 @@ writes ``as-is/be/symbols.jsonl``, the ``backend`` layer of the graph (and the m
 each warning as ``warning: <text>`` on stderr. Exit status as for ``scan``: 0 done; 1 refused (the project fails
 the gate); 2 wrong arguments, a ``project_root`` that is not a directory, or a checkout or git that is missing.
 
+``backend-prepare`` builds the egress-guarded payloads of the slices with Java files (``--slices`` or the selection) and the
+arguments of the workflow ``sdlc-asis-backend-rules`` (see ``bridge``): it prints ``wrote <args.json>``, the cost estimate and
+one ``skipped <slice>: <reason>`` line per slice left out. Exit status: 0 done; 1 refused (the gate, a setting, or a payload
+that the egress guard blocks or refuses; the message holds counts only); 2 wrong arguments, a missing selection, a missing
+scan or checkout.
+
+``backend-ingest`` checks every citation of the workflow result (``--result``) against the sources at the pins and writes
+``as-is/.work/backend/proposals.json``, printing ``wrote <path>``, ``created N, revised M, rejected K`` and one
+``rejected: <what> -- <why>`` line each. Exit status: 0 done; 1 when the result held rules and every one was discarded;
+2 an unreadable result or a missing ``args.json``. ``apply`` renders ``as-is/be/rules.jsonl`` after a ``backend`` proposals file.
+
 ``select`` records the slices a person chose in ``as-is/slice-selection.json`` and prints its path. Exit status:
 0 written; 1 refused (an unknown or not purchasable slice, a bad date or ranking), with ``error: <reason>`` on
 stderr; 2 wrong arguments or a ``project_root`` that is not a directory.
@@ -50,15 +65,18 @@ stderr; 2 wrong arguments or a ``project_root`` that is not a directory.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date
 from pathlib import Path
 from typing import Sequence, TextIO
 
+from . import bridge
 from .backend import backend_extract
+from .egress import EgressBlocked, EgressRefused
 from .rules import Violation, check_project_report
 from .scan import ScanEnvironmentError, ScanRefused, repo_status, scan, select
-from .writer import ApplyError, apply_proposals, validate_date
+from .writer import ApplyError, apply_proposals, load_proposals, validate_date
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -114,7 +132,7 @@ def _slices_arg(value: str) -> list[str]:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdlc-asis", description="Tooling of the as-is map.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply,repos,scan,backend-extract,select}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply,repos,scan,backend-extract,select,backend-prepare,backend-ingest}")
     validate = commands.add_parser("validate", help="check the as-is project under <project_root>")
     validate.add_argument("project_root", help="folder that contains as-is/")
     validate.add_argument(
@@ -177,6 +195,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ranking", default="A", choices=("A", "B"), help="the ranking the choice was made on (default: A)"
     )
     choose.add_argument("--date", type=_date_arg, metavar="YYYY-MM-DD", help="date of the decision (default: today)")
+    for name, summary in (
+        ("backend-prepare", "phase 3: egress-guarded payloads and the arguments of the backend-rules workflow"),
+        ("backend-ingest", "phase 3: check the workflow result against the code and write the proposals"),
+    ):
+        bridge_phase = commands.add_parser(name, help=summary)
+        bridge_phase.add_argument("project_root", help="folder that contains as-is/")
+        bridge_phase.add_argument(
+            "--sdlc-local", metavar="PATH", help="the .sdlc-local.json to read (default: <project_root>/.sdlc-local.json)"
+        )
+        bridge_phase.add_argument(
+            "--checkouts-dir", metavar="DIR", help="the folder that holds the clones of the code repos, as for validate"
+        )
+        if name == "backend-prepare":
+            bridge_phase.add_argument(
+                "--slices", type=_slices_arg, metavar="ID[,ID]", help="slice ids, <repo>:<module> (default: the selection)"
+            )
+        else:
+            bridge_phase.add_argument("--result", required=True, metavar="PATH", help="the JSON the workflow returned")
     return parser
 
 
@@ -238,6 +274,23 @@ def _apply(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     print(f"applied {len(result.applied)} proposal(s){_ids(result.applied)}")
     print(f"rejected {len(result.rejected)} proposal(s){_ids(result.rejected)}")
+    return _render_after_apply(root, _locate_proposals(root, args.proposals))
+
+
+def _render_after_apply(root: Path, proposals: Path) -> int:
+    """A ``backend`` apply is followed by the render of ``as-is/be/rules.jsonl``; any other phase has no render here."""
+    try:
+        phase = load_proposals(proposals).phase
+    except (OSError, ValueError):
+        return EXIT_OK  # the apply has just read this file: nothing more to say
+    if phase != bridge.PHASE:
+        return EXIT_OK
+    try:
+        bridge.render_rules(root)
+    except ScanRefused as exc:
+        print(f"error: the rules were not rendered: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    print(f"wrote {bridge.RULES_PATH}")
     return EXIT_OK
 
 
@@ -297,6 +350,45 @@ def _backend_extract(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _backend_prepare(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    try:
+        path = bridge.prepare(root, slices=args.slices, sdlc_local=sdlc_local, checkouts_dir=checkouts_dir)
+    except (ScanRefused, EgressBlocked, EgressRefused) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    except ScanEnvironmentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"wrote {path.relative_to(root).as_posix()}")
+    for line in bridge.summary_lines(json.loads(path.read_text("utf-8"))):
+        print(line)
+    return EXIT_OK
+
+
+def _backend_ingest(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    try:
+        result = bridge.ingest(root, Path(args.result), sdlc_local=sdlc_local, checkouts_dir=checkouts_dir)
+    except ScanRefused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    except ScanEnvironmentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"wrote {result.proposals_path.relative_to(root).as_posix()}")
+    print(f"created {result.created}, revised {result.revised}, rejected {len(result.rejected)}")
+    for description, reason in result.rejected:
+        print(f"rejected: {_one_line(description)} -- {_one_line(reason)}")
+    return EXIT_REFUSED if result.rules_seen and not result.created else EXIT_OK
+
+
 def _select(args: argparse.Namespace) -> int:
     root = Path(args.project_root)
     if not root.is_dir():
@@ -312,7 +404,8 @@ def _select(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_COMMANDS = {"validate": _validate, "apply": _apply, "repos": _repos, "scan": _scan, "backend-extract": _backend_extract, "select": _select}
+_COMMANDS = {"validate": _validate, "apply": _apply, "repos": _repos, "scan": _scan, "backend-extract": _backend_extract, "select": _select,
+             "backend-prepare": _backend_prepare, "backend-ingest": _backend_ingest}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
