@@ -28,12 +28,12 @@ false negative costs a leak. The regexes of the plan are verbatim, except for th
 
 ``SECRET`` (R40) is: an AWS access key, a private key block, a JWT, and the VALUE (only the value) of
 
-* ``<key> <:|=> <value>``, where the key is an identifier (letters, digits, ``_``, ``.``, ``-``) that
+* ``<key> <:|=|:=|+=> <value>``, where the key is an identifier (letters, digits, ``_``, ``.``, ``-``) that
   CONTAINS ``password``, ``passwd``, ``pwd``, ``secret``, ``token`` or ``api_key`` in any case
   (``dbPassword``, ``DB_PASSWORD``, ``auth_token``), optionally closed by a quote (JSON keys). The value
   is a quoted literal taken to its closing quote, spaces included, of at least 4 characters; or, only
-  for the languages ``properties``, ``yaml``, ``shell``, ``crontab``, ``env`` and an unknown one, an
-  unquoted token of at least 4 characters. In Java, ``String password = System.getenv(n);`` is code,
+  for the languages ``properties``, ``yaml``, ``shell``, ``crontab``, ``env``, ``docker``, ``make`` and
+  an unknown one, an unquoted token of at least 4 characters. In Java, ``String password = System.getenv(n);`` is code,
   not a secret;
 * ``"<key>", "<value>"`` and ``"<key>": "<value>"``: ``setProperty("db.password", "x")``, JSON;
 * ``<tag-with-keyword>value</tag-with-keyword>`` and ``<... name="<key>" value="<value>"/>`` (XML).
@@ -41,8 +41,9 @@ false negative costs a leak. The regexes of the plan are verbatim, except for th
 ``VALUES`` (R41, invariant 3 point c): a data block written in code enters only as shape. An ``INSERT ...
 VALUES (...)`` tuple, in ANY language, becomes ``‹VALUES›`` when it holds a quoted string of at least 4
 characters or a number of at least 5 digits; bind markers, ``NULL``, ``SYSDATE``, ``<seq>.NEXTVAL``,
-short codes (``'BZ'``) and short numbers are kept. In ``sql`` every tuple is shaped. The tuple is read
-under both quoting conventions (``''`` only, and also backslash-escaped quotes); when they disagree the
+short codes (``'BZ'``) and short numbers are kept. In ``sql`` every tuple of an INSERT is shaped. A
+``VALUES (`` with no INSERT in its statement (``sb.append("VALUES ('Mario', 'Rossi')")``) follows the
+data rule. The tuple is read under both quoting conventions (``''`` only, and also backslash-escaped quotes); when they disagree the
 longer reading is shaped, and a tuple that is never closed is shaped to the end of the text.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
@@ -59,13 +60,15 @@ Known limits, on purpose: the names in a payload header (``=== <source_file> ===
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
 with no closing line is not a match. An unquoted secret of a language outside the list above
 (markdown, text) is not a match.
+A quote after ``=`` that closes the literal the key sits in (``"jdbc:x;password=" + pwd + "x"``) is read
+as the opening of a value: an over-redaction, never a leak (no rule for telling them apart is safe).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -77,7 +80,7 @@ EGRESS_LOG = "as-is/egress-log.jsonl"
 
 _PRIORITY = ("VALUES", "SECRET", "EMAIL", "IBAN", "CF", "CARD", "PHONE")
 _ALLOWED_ROLES = frozenset({"code", "config", "build", "doc"})
-_UNQUOTED_SECRET_LANGUAGES = frozenset({"properties", "yaml", "shell", "crontab", "env"})
+_UNQUOTED_SECRET_LANGUAGES = frozenset({"properties", "yaml", "shell", "crontab", "env", "docker", "make"})
 _NAME_SKIPPED_KINDS = frozenset({"EMAIL"})  # a path may hold an `@` (`img@2x.png`)
 _VALUES_PLACEHOLDER = "‹VALUES›"
 _MIN_CARD_DIGITS = 13
@@ -96,15 +99,20 @@ _CF = re.compile(
     r"\b[A-Z]{6}[0-9LMNPQRSTUV]{2}[A-EHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]\b", re.IGNORECASE
 )
 _PHONE = re.compile(r"(?:\+|00)[1-9][0-9 ]{7,14}[0-9]|\b(?:3[0-9]{2}|0[0-9]{1,3})[ ./-]?[0-9]{6,8}\b")
-_SECRET_TOKEN = re.compile(
-    r"AKIA[0-9A-Z]{16}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
-    r"|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+"
-)
+# The three secret shapes of DP16 that are not an assignment. A private key block and a JWT are read in
+# code (`_token_hits`), with the same matches as the DP16 regexes, because as one regex each would be
+# tried again from every `-----BEGIN` or `eyJ` and take quadratic time on a text that has many and no end.
+_AWS_KEY = re.compile(r"AKIA[0-9A-Z]{16}")
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+_JWT_START = re.compile(r"eyJ")
+_JWT = re.compile(r"eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+")
+_WORD_RUN = re.compile(r"[\w-]*")
 _KEYWORDS = r"password|passwd|pwd|secret|token|api[_-]?key"
 _SECRET_KEYWORD = re.compile(_KEYWORDS, re.IGNORECASE)
 _KEY_TAIL = re.compile(r"[\w.-]*")
-_KEY_SEPARATOR = re.compile(r"""(?P<closing>(?:\\?["'])?)\s*(?P<separator>[:=,])\s*""")
+# `:=` and `::=` are Makefile assignments; `?=` and `+=` too, and `+=` is also Java and JavaScript.
+_KEY_SEPARATOR = re.compile(r"""(?P<closing>(?:\\?["'])?)\s*(?P<separator>::?=|[?+]=|[:=,])\s*""")
 _QUOTED_VALUE = re.compile(r"""(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
 _ESCAPED_VALUE = re.compile(r"""\\(?P<q>["'])(?P<v>(?:(?!\\(?P=q))[^\n])*)\\(?P=q)""")
 _UNQUOTED_VALUE = re.compile(r"""[^"'\s;]{%d,}""" % _MIN_SECRET_LENGTH)
@@ -126,9 +134,13 @@ _PLACEHOLDER = re.compile(
 )
 
 _INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
-_VALUES_OPEN = re.compile(r"\bVALUES\b\s*\(", re.IGNORECASE)
+# Not `.values(`: that is a method call (`Object.values(row)`), SQL never has a dot before VALUES.
+_VALUES_OPEN = re.compile(r"(?<!\.)\bVALUES\b\s*\(", re.IGNORECASE)
 # Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it.
-_GAP = r'(?:\s|--[^\n]*|/\*.*?\*/|"\s*\+\s*")*'
+# Every alternative can be matched in ONE way only (a line comment runs to the end of its line, a block
+# comment cannot contain `*/`): in a repeated group an ambiguous one backtracks exponentially, so a run of
+# dashes or of `/**/` after a tuple would hang the scan.
+_GAP = r'(?:\s|--[^\n]*(?=\n|\Z)|/\*[^*]*(?:\*(?!/)[^*]*)*\*/|"\s*\+\s*")*'
 _NEXT_TUPLE = re.compile(_GAP + "," + _GAP + r"(?=\()", re.DOTALL)
 _SQL_STRING = r"'(?:''|[^'])*(?:'|\Z)"
 _SQL_STRING_ESCAPED = r"'(?:''|\\.|[^'\\])*(?:'|\Z)"
@@ -274,14 +286,13 @@ def _card_hits(text: str) -> Iterable[_Hit]:
             index = best + 1
 
 
-def _inside_literal(text: str, position: int, quote: str) -> bool:
-    """Whether ``position`` sits inside a ``quote`` literal of its line (an odd number of them before it)."""
-    line_start = text.rfind("\n", 0, position) + 1
-    return text.count(quote, line_start, position) % 2 == 1
+def _secret_value_span(text: str, after_key: re.Match[str], unquoted_allowed: bool) -> tuple[int, int] | None:
+    """The span of the value that follows a key containing a secret keyword, or ``None`` if there is none.
 
-
-def _secret_value_span(text: str, key_start: int, after_key: re.Match[str], unquoted_allowed: bool) -> tuple[int, int] | None:
-    """The span of the value that follows a key containing a secret keyword, or ``None`` if there is none."""
+    No attempt is made to tell a quote that opens a value from one that closes the literal the key sits in
+    (``"jdbc:x;password=" + pwd + "suffix"``): any rule for it hides a real secret somewhere (a ``'"'``
+    earlier on the line, an apostrophe in a label), and the cost of not having it is an over-redaction.
+    """
     closing = after_key.group("closing")
     comma = after_key.group("separator") == ","
     if comma and not closing:
@@ -291,11 +302,7 @@ def _secret_value_span(text: str, key_start: int, after_key: re.Match[str], unqu
         value = pattern.match(text, at)
         if value is None:
             continue
-        # `"jdbc:x;password=" + pwd`: the quote after `=` closes the literal the key is in, it opens nothing.
-        key_in_literal = pattern is _QUOTED_VALUE and not closing and _inside_literal(text, key_start, value.group("q"))
-        if len(value.group("v")) < _MIN_SECRET_LENGTH or key_in_literal:
-            return None
-        return value.span("v")
+        return value.span("v") if len(value.group("v")) >= _MIN_SECRET_LENGTH else None
     if unquoted_allowed and not comma:
         unquoted = _UNQUOTED_VALUE.match(text, at)
         if unquoted is not None:
@@ -303,18 +310,42 @@ def _secret_value_span(text: str, key_start: int, after_key: re.Match[str], unqu
     return None
 
 
-def _secret_hits(text: str, unquoted_allowed: bool) -> Iterator[_Hit]:
-    for found in _SECRET_TOKEN.finditer(text):
+def _token_hits(text: str) -> Iterator[_Hit]:
+    """AWS access keys, private key blocks and JWTs: the matches of the DP16 regexes, in linear time."""
+    for found in _AWS_KEY.finditer(text):
         yield _Hit(found.start(), found.end(), "SECRET", found.group())
+    position = 0
+    for begin in _PEM_BEGIN.finditer(text):
+        if begin.start() < position:
+            continue
+        end = _PEM_END.search(text, begin.end())
+        if end is None:
+            break  # no closing line after this one, so none after a later one either
+        position = end.end()
+        yield _Hit(begin.start(), position, "SECRET", text[begin.start():position])
+    position = 0
+    for header in _JWT_START.finditer(text):
+        if header.start() < position:
+            continue
+        jwt = _JWT.match(text, header.start())
+        # If this `eyJ` is not a JWT, no other `eyJ` of the same run of word characters is.
+        position = jwt.end() if jwt else _WORD_RUN.match(text, header.start()).end()
+        if jwt:
+            yield _Hit(jwt.start(), jwt.end(), "SECRET", jwt.group())
+
+
+def _secret_hits(text: str, unquoted_allowed: bool) -> Iterator[_Hit]:
+    yield from _token_hits(text)
     resume = 0
     for keyword in _SECRET_KEYWORD.finditer(text):
         if keyword.start() < resume:
-            continue  # a second keyword of the identifier already examined
+            continue  # a second keyword of the identifier already examined, or inside a value already taken
         key_end = _KEY_TAIL.match(text, keyword.end()).end()
         resume = key_end
         after_key = _KEY_SEPARATOR.match(text, key_end)
-        span = _secret_value_span(text, keyword.start(), after_key, unquoted_allowed) if after_key else None
+        span = _secret_value_span(text, after_key, unquoted_allowed) if after_key else None
         if span is not None:
+            resume = span[1]
             yield _Hit(span[0], span[1], "SECRET", text[span[0]:span[1]])
     for pattern in (_XML_ELEMENT, _XML_ATTRIBUTE):
         for found in pattern.finditer(text):
@@ -384,21 +415,36 @@ def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
     """Every tuple of every ``INSERT ... VALUES (...), (...)`` that holds data (all of them if ``shape_all``).
 
     Works on the raw text, so it finds the statement in an SQL file and in a string literal of any other
-    language alike; a statement runs to the next ``;``.
+    language alike; a statement runs to the next ``;``. A ``VALUES (`` with no ``INSERT`` in its statement
+    (``sb.append("INSERT INTO c (n, s) "); sb.append("VALUES ('Mario', 'Rossi')");``) is a tuple too, and
+    only the data rule applies to it.
     """
+    opens = list(_VALUES_OPEN.finditer(text))  # found once: a search from every INSERT would be quadratic
+    open_starts = [found.start() for found in opens]
+    semicolon = -1  # the next `;` at or after the position being read, len(text) when there is none
+    read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
     resume = 0
     for insert in _INSERT.finditer(text):
         if insert.start() < resume:
             continue
         position = insert.end()
-        resume = position
         while True:
-            limit = text.find(";", position)
-            values = _VALUES_OPEN.search(text, position, len(text) if limit < 0 else limit)
-            if values is None:
+            if semicolon < position and semicolon != len(text):
+                semicolon = text.find(";", position)
+                semicolon = len(text) if semicolon < 0 else semicolon
+            index = bisect_left(open_starts, position)
+            if index == len(opens) or opens[index].end() > semicolon:
                 break
-            position = yield from _tuples(text, values.end() - 1, shape_all)
-            resume = position
+            position = yield from _tuples(text, opens[index].end() - 1, shape_all)
+        resume = position
+        read.append((insert.start(), position))
+    starts = [start for start, _ in read]
+    resume = 0
+    for values in opens:
+        index = bisect_right(starts, values.start()) - 1
+        inside_insert = index >= 0 and read[index][1] > values.start()
+        if values.start() >= resume and not inside_insert:
+            resume = yield from _tuples(text, values.end() - 1, False)
 
 
 def _resolve(hits: list[_Hit], placeholders: list[tuple[int, int]]) -> list[_Hit]:

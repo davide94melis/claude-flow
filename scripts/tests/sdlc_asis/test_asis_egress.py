@@ -537,6 +537,11 @@ _SPELLINGS = [
     ("yaml", "spring:\n  datasource:\n    password: Segreto123\n", "spring:\n  datasource:\n    password: ‹SECRET#1›\n"),
     ("javascript", "map.put('api_key', 'Segreto123');", "map.put('api_key', '‹SECRET#1›');"),
     (None, "DB_PASSWORD=Segreto123", "DB_PASSWORD=‹SECRET#1›"),
+    ("docker", "ENV DB_PASSWORD=Segreto123", "ENV DB_PASSWORD=‹SECRET#1›"),
+    ("make", "DB_PASSWORD := Segreto123", "DB_PASSWORD := ‹SECRET#1›"),
+    ("make", "DB_PASSWORD ?= Segreto123", "DB_PASSWORD ?= ‹SECRET#1›"),
+    ("make", "API_TOKEN ::= abcd1234", "API_TOKEN ::= ‹SECRET#1›"),
+    ("java", 'password += "Segreto123";', 'password += "‹SECRET#1›";'),
 ]
 
 
@@ -565,7 +570,9 @@ def test_a_java_assignment_that_is_not_a_literal_is_code_not_a_secret(tmp_path):
     assert payload.text.endswith("3| password = Segreto123;\n4| if (token == null) { return; }\n")
 
 
-@pytest.mark.parametrize("language", ["properties", "yaml", "shell", "crontab", "env", None, "PROPERTIES"])
+@pytest.mark.parametrize(
+    "language", ["properties", "yaml", "shell", "crontab", "env", "docker", "make", None, "PROPERTIES"]
+)
 def test_an_unquoted_value_is_a_secret_in_the_languages_that_write_one(language):
     assert redact("db.password=Segreto123", language=language).text == "db.password=‹SECRET#1›"
 
@@ -576,9 +583,30 @@ def test_an_unquoted_value_is_code_in_the_other_languages(language):
     assert redact(text, language=language) == Redaction(text, {}) and findings(text, language=language) == {}
 
 
-def test_a_key_inside_a_string_literal_does_not_take_the_next_quote_as_its_value():
+_QUOTE_PROBES = [
+    # an unbalanced quote earlier on the line must not hide the secret that follows it
+    ("java", "char q = '\"'; String password = \"Segreto123\";", "char q = '\"'; String password = \"‹SECRET#1›\";"),
+    (
+        "javascript",
+        "{ label: \"User's name\", password: 'Segreto123' }",
+        "{ label: \"User's name\", password: '‹SECRET#1›' }",
+    ),
+    ("shell", "echo \"don't\"; PASSWORD='Segreto123'", "echo \"don't\"; PASSWORD='‹SECRET#1›'"),
+]
+
+
+@pytest.mark.parametrize(("language", "source", "expected"), _QUOTE_PROBES)
+def test_a_stray_quote_earlier_on_the_line_does_not_hide_a_secret(language, source, expected):
+    r = redact(source, language=language)
+    assert r.text == expected and r.counts == {"SECRET": 1}
+    assert findings(source, language=language) == {"SECRET": 1}
+    assert findings(r.text, language=language) == {}
+
+
+def test_a_key_inside_a_string_literal_costs_an_over_redaction_and_never_a_leak():
     text = 'String url = "jdbc:x;password=" + pwd + "suffix";\n'
-    assert redact(text, language="java") == Redaction(text, {})
+    r = redact(text, language="java")
+    assert r.counts == {"SECRET": 1} and r.text.count("\n") == 1 and findings(r.text, language="java") == {}
 
 
 def test_a_comma_after_a_bare_keyword_is_prose():
@@ -753,3 +781,102 @@ def test_redaction_of_mixed_fragments_keeps_lines_and_leaves_nothing_to_find():
         assert r.text.count("\n") == text.count("\n"), text
         assert findings(r.text, language=language) == {}, text
         assert redact(r.text, language=language).text == r.text, text
+
+
+# ---------------------------------------------------------------------------
+# round 2: linear time on hostile input, and a VALUES tuple that stands alone
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("comment", ["-" * 5000, "- " * 2500, "-- " * 2000, "-" * 40])
+def test_a_long_comment_after_a_tuple_is_read_in_linear_time(comment):
+    text = "INSERT INTO t VALUES (1)\n-- " + comment + "\n;\n"
+    started = time.perf_counter()
+    r = redact(text, language="sql")
+    assert time.perf_counter() - started < 1
+    assert r.text == "INSERT INTO t VALUES ‹VALUES›\n-- " + comment + "\n;\n"
+
+
+def test_a_run_of_block_comments_after_a_tuple_is_read_in_linear_time():
+    text = "INSERT INTO t VALUES (1)" + " /**/" * 2000 + " x;\n"  # no comma after the tuple: the gap must fail fast
+    started = time.perf_counter()
+    r = redact(text, language="sql")
+    assert time.perf_counter() - started < 1 and r.text == text.replace("(1)", "‹VALUES›", 1)
+
+
+def test_comments_between_the_rows_of_an_insert_do_not_end_the_list():
+    text = (
+        "INSERT INTO t VALUES ('Mario', 1), -- first row\n"
+        "  ('Anna', 2) /* second */, /* a */ -- b\n"
+        "  ('Bianca', 3);\n"
+    )
+    r = redact(text, language="sql")
+    assert r.text == (
+        "INSERT INTO t VALUES ‹VALUES›, -- first row\n"
+        "  ‹VALUES› /* second */, /* a */ -- b\n"
+        "  ‹VALUES›;\n"
+    )
+    assert r.counts == {"VALUES": 3}
+
+
+_HOSTILE = {
+    "dashes after a tuple": "INSERT INTO t VALUES (1)\n-- " + "-" * 5000 + "\n;",
+    "spaced dashes after a tuple": "INSERT INTO t VALUES (1)\n" + "-- " * 2000 + "\n;",
+    "block comments after a tuple": "INSERT INTO t VALUES (1)" + " /**/" * 2000 + " x;",
+    "unclosed block comments": "INSERT INTO t VALUES (1) " + "/* " * 3000,
+    "concatenation glue after a tuple": "INSERT INTO t VALUES (1)" + '" + ' * 3000,
+    "commas after a tuple": "INSERT INTO t VALUES (1)" + ",\n" * 5000,
+    "INSERT with no VALUES": "INSERT " * 5000,
+    "VALUES chain": "INSERT INTO t VALUES (1), " * 3000,
+    "VALUES open parens": "VALUES (" * 3000,
+    "password assignments": "password=" * 20000,
+    "quoted password assignments": 'password="' * 5000,
+    "JWT headers": "eyJ" * 20000,
+    "private key headers": "-----BEGIN PRIVATE KEY-----" * 8000,
+    "xml elements": "<password>" * 3000,
+    "xml attributes": '<a name="password" value="' * 3000,
+    "q-quotes": "q'[" * 5000,
+    "quotes": "'" * 20000,
+    "open parentheses": "(" * 20000,
+    "email characters": "a." * 50000,
+    "at signs": "a@" * 30000,
+}
+
+
+@pytest.mark.parametrize("name", list(_HOSTILE))
+def test_hostile_input_is_scanned_in_well_under_a_second(name):
+    text = _HOSTILE[name]
+    for language in (None, "sql", "java"):
+        started = time.perf_counter()
+        redact(text, language=language)
+        findings(text, language=language)
+        assert time.perf_counter() - started < 2, (name, language)
+
+
+def test_a_values_tuple_split_from_its_insert_follows_the_data_rule():
+    text = 'sb.append("INSERT INTO c (n, s) "); sb.append("VALUES (\'Mario\',\'Rossi\')");\n'
+    r = redact(text, language="java")
+    assert r.text == 'sb.append("INSERT INTO c (n, s) "); sb.append("VALUES ‹VALUES›");\n' and r.counts == {"VALUES": 1}
+    assert findings(r.text, language="java") == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'sb.append("VALUES (?, \'BZ\')");',
+        "VALUES (:id, NULL, SYSDATE, 12)",
+        "cache.values('Mario Rossi');",  # a method call, not SQL
+        "Object.values(rows).forEach(show);",
+        "the values (see below) are rotated",
+    ],
+)
+def test_a_values_tuple_without_data_or_without_sql_is_kept(text):
+    assert redact(text, language="java") == Redaction(text, {})
+    assert redact(text) == Redaction(text, {})
+
+
+def test_a_values_list_on_its_own_is_shaped_row_by_row_in_sql_too():
+    text = "SELECT * FROM (VALUES ('Mario', 1), ('Anna Bianchi', 22222), ('A', 1)) AS t;\n"
+    r = redact(text, language="sql")
+    assert r.text == "SELECT * FROM (VALUES ‹VALUES›, ‹VALUES›, ('A', 1)) AS t;\n" and r.counts == {"VALUES": 2}
+    assert redact("INSERT INTO t VALUES ('A', 1);\n", language="sql").counts == {"VALUES": 1}  # an INSERT: all rows
