@@ -7,6 +7,8 @@
                                                    [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py repos <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py scan <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py backend-extract <project_root> [--sdlc-local PATH]
+                                                   [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py select <project_root> --slices ID[,ID] --by NAME
                                                    [--ranking A|B] [--date YYYY-MM-DD]
 
@@ -35,6 +37,12 @@ whatever the statuses are (2 only for a ``project_root`` that is not a directory
 2 wrong arguments, a ``project_root`` that is not a directory, or an environment that cannot serve the scan
 (a checkout or git is missing). In both failures the project is untouched.
 
+``backend-extract`` runs the deterministic core of phase 3 (see ``backend``) on every granted and pinned repo: it
+writes ``as-is/be/symbols.jsonl``, the ``backend`` layer of the graph (and the merged graph) and
+``as-is/be/extraction-report.json``, printing one ``wrote <path>`` line per file on stdout and
+each warning as ``warning: <text>`` on stderr. Exit status as for ``scan``: 0 done; 1 refused (the project fails
+the gate); 2 wrong arguments, a ``project_root`` that is not a directory, or a checkout or git that is missing.
+
 ``select`` records the slices a person chose in ``as-is/slice-selection.json`` and prints its path. Exit status:
 0 written; 1 refused (an unknown or not purchasable slice, a bad date or ranking), with ``error: <reason>`` on
 stderr; 2 wrong arguments or a ``project_root`` that is not a directory.
@@ -47,6 +55,7 @@ from datetime import date
 from pathlib import Path
 from typing import Sequence, TextIO
 
+from .backend import backend_extract
 from .rules import Violation, check_project_report
 from .scan import ScanEnvironmentError, ScanRefused, repo_status, scan, select
 from .writer import ApplyError, apply_proposals, validate_date
@@ -105,7 +114,7 @@ def _slices_arg(value: str) -> list[str]:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdlc-asis", description="Tooling of the as-is map.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply,repos,scan,select}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply,repos,scan,backend-extract,select}")
     validate = commands.add_parser("validate", help="check the as-is project under <project_root>")
     validate.add_argument("project_root", help="folder that contains as-is/")
     validate.add_argument(
@@ -148,6 +157,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, summary in (
         ("repos", "list the repos to clone and the state of their checkouts"),
         ("scan", "phase 1: inventory, raw graph, slice metrics, the two rankings and slice-plan.md"),
+        ("backend-extract", "phase 3: symbols, backend layer of the graph and extraction report"),
     ):
         phase = commands.add_parser(name, help=summary)
         phase.add_argument("project_root", help="folder that contains as-is/")
@@ -267,6 +277,26 @@ def _scan(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _backend_extract(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    try:
+        run = backend_extract(root, sdlc_local=sdlc_local, checkouts_dir=checkouts_dir)
+    except ScanRefused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    except ScanEnvironmentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    for path in run.written:
+        print(f"wrote {path}")
+    for warning in run.warnings:
+        print(f"warning: {_one_line(warning)}", file=sys.stderr)
+    return EXIT_OK
+
+
 def _select(args: argparse.Namespace) -> int:
     root = Path(args.project_root)
     if not root.is_dir():
@@ -282,7 +312,7 @@ def _select(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_COMMANDS = {"validate": _validate, "apply": _apply, "repos": _repos, "scan": _scan, "select": _select}
+_COMMANDS = {"validate": _validate, "apply": _apply, "repos": _repos, "scan": _scan, "backend-extract": _backend_extract, "select": _select}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

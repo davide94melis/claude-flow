@@ -1,0 +1,443 @@
+"""Phase 3, deterministic core: ``symbols.jsonl``, the ``backend`` layer of the graph, the extraction report.
+
+``extract_backend`` reads EVERY Java file of a repo at its pin (invariant 7: the skeleton counts recall, so no
+file is dropped for being big, old or odd) and returns the symbols, the graph nodes and edges and the report;
+``write_backend`` writes them under ``as-is/be/`` and ``as-is/graph/``; ``backend_extract`` is the command.
+
+Graph edges (DP15, DP17): ``CONTAINS`` file -> type -> method (1.0); ``CALLS`` by the tiers of ``backend_calls``;
+``READS`` / ``WRITES`` method -> table from the SQL literals of the body and from the string constants of the
+type that the body names (0.9); ``CALLS`` method -> stored routine ``M:<PKG>.<ROUTINE>`` for ``{call ..}`` and
+``BEGIN ? := ..`` (0.9, a stub node with no path); ``EXPOSES`` method -> endpoint from ``@WebServlet`` (the ``do*``
+methods), ``@RequestMapping`` / ``@GetMapping`` .. and JAX-RS ``@Path`` (1.0). A class with no constructor gets an
+implicit ``<init>/0`` symbol, so that ``new T()`` has a node to point to.
+
+Report: a file that is not text is listed in ``skipped`` with its ``content`` (``non-utf8``, ``binary``, ``link``,
+``submodule``) and is not read; a file that parsed only in part (``complete`` is false) stays in the extraction
+-- its symbols are kept -- and is listed in ``skipped`` with reason ``partial``. Paths in the report are
+``@<repo>/<path>``.
+"""
+from __future__ import annotations
+
+import json
+import re
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id, resolve_calls
+from .backend_sql import sql_uses, string_groups
+from .graph import CONFIDENCES, Edge, Node, evidence_ref, file_node_id, merge_layers, write_layer
+from .java import JavaFile, JavaMethod, JavaType, parse_java
+from .repos import RepoError, RepoSnapshot
+from .scan import (
+    ScanEnvironmentError, ScanRefused, _checkout_of, _environment_message, _gate, _open, _settings, _targets,
+)
+from .inventory import inventory_rows
+from .spans import repo_source
+from .writer import refresh_manifest
+
+EXTRACTOR = "regex"
+EXTRACTOR_VERSION = "1.0"
+SYMBOLS_PATH = "as-is/be/symbols.jsonl"
+REPORT_PATH = "as-is/be/extraction-report.json"
+MANIFEST_PATH = "as-is/manifest.json"
+
+_FIDELITY = {
+    "java": "symbols+calls", "sql": "phase 2", "jsp": "phase 4", "javascript": "phase 4", "typescript": "phase 4",
+    "shell": "scheduling only", "crontab": "scheduling only",
+}
+_DEFAULT_FIDELITY = "inventory only"
+_DIRECT, _TABLE_READ_WRITE = "1.0", "0.9"
+_NAME = r"[A-Za-z_$][\w$]*"
+_IDENTIFIER = re.compile(_NAME)
+_CHAIN_BACK = re.compile(rf"((?:{_NAME}\s*\.\s*)*{_NAME})\Z")
+_REQUEST_METHOD = re.compile(r"RequestMethod\s*\.\s*(\w+)")
+_MAPPING_VERBS = {
+    "GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT", "DeleteMapping": "DELETE", "PatchMapping": "PATCH",
+}
+_JAXRS_VERBS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+_SERVLET_METHODS = {
+    "doGet": "GET", "doPost": "POST", "doPut": "PUT", "doDelete": "DELETE", "doHead": "HEAD",
+    "doOptions": "OPTIONS", "doTrace": "TRACE", "service": "ANY",
+}
+
+
+@dataclass
+class BackendResult:
+    """What ``extract_backend`` found in one repo; ``tx``, ``jobs`` and ``dead`` are filled by the next task."""
+
+    symbols: list[dict]
+    nodes: list[Node]
+    edges: list[Edge]
+    report: dict
+    tx: list[dict] = field(default_factory=list)
+    jobs: dict = field(default_factory=dict)
+    dead: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class ExtractRun:
+    """What ``backend_extract`` did: the paths written (relative to the project root) and the warnings."""
+
+    written: list[str]
+    warnings: list[str]
+
+
+# -- symbols ----------------------------------------------------------------------------------------
+
+
+def _type_signature(jtype: JavaType) -> str:
+    text = f"{jtype.kind} {jtype.name}"
+    if jtype.extends:
+        text += f" extends {jtype.extends}"
+    if jtype.implements:
+        text += f" implements {', '.join(jtype.implements)}"
+    return text
+
+
+def _method_signature(method: JavaMethod) -> str:
+    params = ", ".join(f"{type_} {name}".strip() for type_, name in method.params)
+    head = f"{method.return_type} " if method.return_type else ""
+    return f"{head}{method.name}({params})"
+
+
+def _span(file: JavaFile, name: str, kind: str, id_: str, start: int, end: int, signature: str, modifiers, repo: str):
+    return {
+        "id": id_, "kind": kind, "name": name, "repo": repo, "path": file.path, "line_start": start,
+        "line_end": end, "signature": signature, "modifiers": list(modifiers),
+    }
+
+
+def _symbols_and_nodes(
+    repo: str, files: list[JavaFile], index: CodeIndex
+) -> tuple[list[dict], list[Node], list[Edge]]:
+    symbols: dict[str, dict] = {}
+    nodes: dict[str, Node] = {}
+    edges: list[Edge] = []
+
+    def declare(id_: str, node_kind: str, name: str, file: JavaFile, start: int, end: int, row: dict) -> bool:
+        if id_ in symbols:
+            return False  # a duplicate fully qualified name, or an overload of the same arity: the first one stays
+        symbols[id_] = row
+        nodes[id_] = Node(id_, node_kind, name, repo, file.path, start, end - start + 1)
+        return True
+
+    for file in files:
+        if file.types:
+            nodes[file_node_id(repo, file.path)] = Node(
+                file_node_id(repo, file.path), "file", file.path.rsplit("/", 1)[-1], repo, file.path
+            )
+        for jtype in file.types:
+            type_id = f"T:{jtype.fqn}"
+            row = _span(file, jtype.name, "type", type_id, jtype.line_start, jtype.line_end,
+                        _type_signature(jtype), jtype.modifiers, repo)
+            if declare(type_id, "type", jtype.name, file, jtype.line_start, jtype.line_end, row):
+                edges.append(Edge(file_node_id(repo, file.path), type_id, "CONTAINS", _DIRECT,
+                                  evidence_ref(repo, file.path, jtype.line_start)))
+            if jtype.fqn in index.types and index.file_of[jtype.fqn] is file and index.has_implicit_constructor(jtype.fqn):
+                ctor_id = implicit_constructor_id(jtype.fqn)
+                row = _span(file, "<init>", "method", ctor_id, jtype.line_start, jtype.line_start,
+                            f"{jtype.name}()", ("implicit",), repo)
+                if declare(ctor_id, "method", "<init>", file, jtype.line_start, jtype.line_start, row):
+                    edges.append(Edge(type_id, ctor_id, "CONTAINS", _DIRECT,
+                                      evidence_ref(repo, file.path, jtype.line_start)))
+        for method in file.methods:
+            id_ = method_id(method)
+            row = _span(file, method.name, "method", id_, method.line_start, method.line_end,
+                        _method_signature(method), method.modifiers, repo)
+            if declare(id_, "method", method.name, file, method.line_start, method.line_end, row):
+                edges.append(Edge(f"T:{method.type_fqn}", id_, "CONTAINS", _DIRECT,
+                                  evidence_ref(repo, file.path, method.line_start)))
+    return sorted(symbols.values(), key=lambda row: row["id"]), list(nodes.values()), edges
+
+
+# -- endpoints -----------------------------------------------------------------------------------
+
+
+def _short(name: str) -> str:
+    return name.rsplit(".", 1)[-1]
+
+
+def _join_path(base: str | None, sub: str | None) -> str:
+    """The class-level path and the method-level one, as written, with exactly one slash between them."""
+    if base is None or sub is None:
+        return sub if base is None and sub is not None else (base if base is not None else "/")
+    return base.rstrip("/") + "/" + sub.lstrip("/")
+
+
+def _endpoints(jtype: JavaType, method: JavaMethod, header: str) -> list[tuple[str, str]]:
+    """``(verb, path)`` of the endpoints ``method`` exposes; ``header`` is the text of its annotations and signature."""
+    base = next((lit for name, lit in jtype.annotations if _short(name) in ("RequestMapping", "Path")), None)
+    names = {_short(name) for name, _lit in method.annotations}
+    found: list[tuple[str, str]] = []
+    for name, literal in method.annotations:
+        name = _short(name)
+        if name in _MAPPING_VERBS:
+            found.append((_MAPPING_VERBS[name], _join_path(base, literal)))
+        elif name == "RequestMapping":
+            verb = _REQUEST_METHOD.search(header)
+            found.append((verb.group(1).upper() if verb else "ANY", _join_path(base, literal)))
+    sub = next((lit for name, lit in method.annotations if _short(name) == "Path"), None)
+    found += [(verb, _join_path(base, sub)) for verb in _JAXRS_VERBS if verb in names]
+    servlet = next((lit for name, lit in jtype.annotations if _short(name) == "WebServlet"), None)
+    if servlet is not None and method.name in _SERVLET_METHODS:
+        found.append((_SERVLET_METHODS[method.name], servlet))
+    return found
+
+
+def _exposures(repo: str, file: JavaFile, lines: LineMap, index: CodeIndex) -> tuple[list[Node], list[Edge]]:
+    nodes: list[Node] = []
+    edges: list[Edge] = []
+    for method in file.methods:
+        jtype = index.types.get(method.type_fqn)
+        if jtype is None or (not method.annotations and not jtype.annotations):
+            continue
+        end = method.body[0] if method.body else lines.offset(method.line_end + 1)
+        header = file.text[lines.offset(method.line_start) : end]
+        for verb, path in _endpoints(jtype, method, header):
+            ep = f"EP:{verb} {path}"
+            nodes.append(Node(ep, "endpoint", f"{verb} {path}", repo, file.path, method.line_start))
+            edges.append(Edge(method_id(method), ep, "EXPOSES", _DIRECT, evidence_ref(repo, file.path, method.line_start)))
+    return nodes, edges
+
+
+# -- SQL ------------------------------------------------------------------------------------------
+
+
+def _constants(files: list[JavaFile]) -> dict[str, dict[str, str]]:
+    found: dict[str, dict[str, str]] = {}
+    for file in files:
+        for item in file.fields:
+            if item.string_value is not None:
+                found.setdefault(item.type_fqn, {})[item.name] = item.string_value
+    return found
+
+
+def _named_constants(index: CodeIndex, constants, file: JavaFile, method: JavaMethod, start: int, end: int, lines: LineMap):
+    """``(line, value)`` of each string constant the body names: ``NAME`` of its type or ``Type.NAME``."""
+    names = {name for values in constants.values() for name in values}
+    masked = file.masked
+    for found in _IDENTIFIER.finditer(masked, start, end):
+        if found.group() not in names:
+            continue
+        before = masked[max(start, found.start() - 200) : found.start()].rstrip()
+        holders: list[str | None]
+        if before.endswith("."):
+            chain = _CHAIN_BACK.search(before[:-1].rstrip())
+            holders = [index.resolve_type(re.sub(r"\s+", "", chain.group(1)), file, method.type_fqn)] if chain else []
+        else:
+            holders, cursor = [], method.type_fqn
+            while cursor is not None:
+                holders += [cursor, *index.supertypes(cursor)]
+                cursor = index.parent_of(cursor)
+        for holder in holders:
+            value = constants.get(holder, {}).get(found.group()) if holder else None
+            if value is not None:
+                yield lines.line(found.start()), value
+                break
+
+
+def _sql_edges(repo: str, file: JavaFile, method: JavaMethod, index: CodeIndex, constants, lines: LineMap):
+    start, end = method.body[0] + 1, method.body[1]
+    sources = [(lines.line(offset), value) for offset, value in string_groups(file.text, file.masked, start, end)]
+    sources += list(_named_constants(index, constants, file, method, start, end, lines))
+    src = method_id(method)
+    nodes: list[Node] = []
+    edges: list[Edge] = []
+    for line, statement in sources:
+        reads, writes, routines = sql_uses(statement)
+        evidence = evidence_ref(repo, file.path, line)
+        for rel, tables in (("READS", reads), ("WRITES", writes)):
+            for table in tables:
+                nodes.append(Node(f"TBL:{table}", "table", table))
+                edges.append(Edge(src, f"TBL:{table}", rel, _TABLE_READ_WRITE, evidence))
+        for routine in routines:
+            nodes.append(Node(f"M:{routine}", "method", routine))
+            edges.append(Edge(src, f"M:{routine}", "CALLS", _TABLE_READ_WRITE, evidence))
+    return nodes, edges
+
+
+# -- extraction -----------------------------------------------------------------------------------
+
+
+def _parse_files(snapshot: RepoSnapshot, repo: str, rows: list[dict]) -> tuple[list[JavaFile], list[dict]]:
+    files: list[JavaFile] = []
+    skipped: list[dict] = []
+    for row in sorted(rows, key=lambda item: item["path"]):
+        if row["language"] != "java":
+            continue
+        if row["content"] != "text":
+            skipped.append({"path": repo_source(repo, row["path"]), "reason": row["content"]})
+            continue
+        parsed = parse_java(row["path"], snapshot.read_text(row["path"]) or "")
+        files.append(parsed)
+        if not parsed.complete:
+            skipped.append({"path": repo_source(repo, row["path"]), "reason": "partial"})
+    return files, skipped
+
+
+def _languages(rows: list[dict]) -> dict[str, dict]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        language = row["language"]
+        if language is not None and (row["role"] == "code" or language == "crontab"):
+            counts[language] = counts.get(language, 0) + 1
+    return {
+        language: {"files": counts[language], "fidelity": _FIDELITY.get(language, _DEFAULT_FIDELITY)}
+        for language in sorted(counts)
+    }
+
+
+def _strength(edge: Edge) -> tuple[int, int]:
+    """Order of preference between two edges of the same key: stronger confidence, then the earlier line."""
+    return CONFIDENCES.index(edge.confidence), int(edge.evidence.rsplit("#L", 1)[1])
+
+
+def _dedupe(edges: list[Edge]) -> list[Edge]:
+    """One edge per ``(src, dst, rel)``: the strongest confidence, then the smallest evidence."""
+    best: dict[tuple[str, str, str], Edge] = {}
+    for edge in edges:
+        key = (edge.src, edge.dst, edge.rel)
+        current = best.get(key)
+        if current is None or _strength(edge) < _strength(current):
+            best[key] = edge
+    return [best[key] for key in sorted(best)]
+
+
+def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> BackendResult:
+    """Symbols, backend graph layer and report of every Java file of ``rows`` (the inventory rows of ``repo_id``)."""
+    files, skipped = _parse_files(snapshot, repo_id, rows)
+    index = CodeIndex(files)
+    symbols, nodes, edges = _symbols_and_nodes(repo_id, files, index)
+    constants = _constants(files)
+    by_confidence = {confidence: 0 for confidence in CONFIDENCES}
+    unresolved = 0
+    for file in files:
+        lines = LineMap(file.text)
+        new_nodes, new_edges = _exposures(repo_id, file, lines, index)
+        nodes += new_nodes
+        edges += new_edges
+        for method in file.methods:
+            if method.body is None:
+                continue
+            for site in resolve_calls(index, file, method, lines):
+                if site.confidence is None:
+                    unresolved += 1
+                    continue
+                by_confidence[site.confidence] += 1
+                edges += [
+                    Edge(site.src, dst, "CALLS", site.confidence, evidence_ref(repo_id, file.path, site.line))
+                    for dst in site.dsts
+                ]
+            sql_nodes, sql_edges = _sql_edges(repo_id, file, method, index, constants, lines)
+            routine_calls = [edge for edge in sql_edges if edge.rel == "CALLS"]
+            by_confidence[_TABLE_READ_WRITE] += len(routine_calls)
+            nodes += sql_nodes
+            edges += sql_edges
+    report = {
+        "engine": EXTRACTOR,
+        "engine_version": EXTRACTOR_VERSION,
+        "languages": _languages(rows),
+        "skipped": sorted(skipped, key=lambda item: item["path"]),
+        "calls": {
+            "total": sum(by_confidence.values()) + unresolved,
+            "by_confidence": by_confidence,
+            "unresolved": unresolved,
+        },
+    }
+    return BackendResult(symbols, _unique_nodes(nodes), _dedupe(edges), report)
+
+
+def _unique_nodes(nodes: list[Node]) -> list[Node]:
+    """One node per id, the first one seen: the nodes with a path (the declared ones) come before the stubs."""
+    by_id: dict[str, Node] = {}
+    for node in sorted(nodes, key=lambda item: (item.id, item.path == "")):
+        by_id.setdefault(node.id, node)
+    return [by_id[key] for key in sorted(by_id)]
+
+
+# -- writing --------------------------------------------------------------------------------------
+
+
+def _merged_report(results: list[BackendResult]) -> dict:
+    languages: dict[str, dict] = {}
+    for result in results:
+        for language, entry in result.report["languages"].items():
+            current = languages.setdefault(language, {"files": 0, "fidelity": entry["fidelity"]})
+            current["files"] += entry["files"]
+    by_confidence = {confidence: 0 for confidence in CONFIDENCES}
+    for result in results:
+        for confidence, count in result.report["calls"]["by_confidence"].items():
+            by_confidence[confidence] += count
+    unresolved = sum(result.report["calls"]["unresolved"] for result in results)
+    return {
+        "engine": EXTRACTOR,
+        "engine_version": EXTRACTOR_VERSION,
+        "languages": {language: languages[language] for language in sorted(languages)},
+        "skipped": sorted((item for result in results for item in result.report["skipped"]), key=lambda x: x["path"]),
+        "calls": {"total": sum(by_confidence.values()) + unresolved, "by_confidence": by_confidence, "unresolved": unresolved},
+    }
+
+
+def write_backend(project_root: Path, results: list[BackendResult]) -> list[str]:
+    """Write ``be/symbols.jsonl``, the ``backend`` layer, the merged graph and ``be/extraction-report.json``.
+
+    Returns the paths written (relative to ``project_root``, POSIX). The manifest gets ``regex`` 1.0 as an
+    extractor version.
+
+    Raises:
+        ValueError: the manifest cannot be refreshed.
+    """
+    root = Path(project_root)
+    asis = root / "as-is"
+    symbols = sorted((row for result in results for row in result.symbols), key=lambda row: (row["id"], row["repo"]))
+    (asis / "be").mkdir(parents=True, exist_ok=True)
+    (root / SYMBOLS_PATH).write_bytes("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in symbols).encode("utf-8"))
+    write_layer(
+        asis, "backend", [node for result in results for node in result.nodes],
+        [edge for result in results for edge in result.edges],
+    )
+    merge_layers(asis)
+    report = json.dumps(_merged_report(results), ensure_ascii=False, indent=2) + "\n"
+    (root / REPORT_PATH).write_bytes(report.encode("utf-8"))
+    manifest = root / MANIFEST_PATH
+    before = manifest.read_bytes() if manifest.is_file() else None
+    refresh_manifest(root, extractor_versions={EXTRACTOR: EXTRACTOR_VERSION})
+    written = [
+        SYMBOLS_PATH, "as-is/graph/layers/backend.nodes.csv", "as-is/graph/layers/backend.edges.csv",
+        "as-is/graph/nodes.csv", "as-is/graph/edges.csv", REPORT_PATH,
+    ]
+    return written + ([MANIFEST_PATH] if manifest.read_bytes() != before else [])
+
+
+def backend_extract(
+    project_root: Path | str, *, sdlc_local: Path | None = None, checkouts_dir: Path | None = None
+) -> ExtractRun:
+    """Run the deterministic core of phase 3 on every granted and pinned repo of the project and write its outputs.
+
+    Same gate, settings and checkouts as ``scan`` (only ``access: granted`` repos with a ``commit_pin``, read from
+    git objects at the pin).
+
+    Raises:
+        ScanRefused: the project fails the gate, a setting is invalid, no repo can be read, or the manifest cannot
+            be refreshed.
+        ScanEnvironmentError: git is missing, or a checkout is missing or does not hold its pin. Nothing is written.
+    """
+    root = Path(project_root)
+    warnings = _gate(root, sdlc_local, checkouts_dir)
+    cfg = _settings(root, sdlc_local, checkouts_dir)
+    targets, _unscanned = _targets(root)
+    if not targets:
+        raise ScanRefused("no repo of perimeter.repos in the landscape is granted and pinned: nothing to extract")
+    results: list[BackendResult] = []
+    with ExitStack() as stack:
+        snapshots = [(target, _open(stack, root, cfg, target)) for target in targets]
+        for target, snapshot in snapshots:
+            try:
+                results.append(extract_backend(snapshot, target.id, inventory_rows(snapshot, target.id, {})))
+            except RepoError as exc:
+                raise ScanEnvironmentError(_environment_message(target, _checkout_of(root, cfg, target), exc)) from exc
+    try:
+        return ExtractRun(write_backend(root, results), warnings)
+    except ValueError as exc:
+        raise ScanRefused(f"{MANIFEST_PATH} cannot be refreshed: {exc}") from exc
