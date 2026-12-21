@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -202,3 +203,93 @@ def test_inject_check_reports_14_unchanged():
     assert len(re.findall(r"-> INVARIATO$", out.stdout, re.M)) == 14, out.stdout
     for name in ASIS_SKILLS:
         assert re.search(rf"^\s*{name}\s+-> INVARIATO$", out.stdout, re.M), name
+
+
+# --- fix round 1: path ancorati al progetto, classic completa, gate dello scan ------------------
+
+
+def _section(text: str, heading: str) -> str:
+    lines = text.split("\n")
+    start = next(i for i, ln in enumerate(lines) if ln.startswith(heading))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def test_work_paths_are_anchored_to_the_project_root(skill_text):
+    backend = skill_text("sdlc-asis-backend")
+    assert not re.search(r"(?<!\$CTX_ROOT/)as-is/\.work/backend/", backend), "bare relative backend work path"
+    blocks = "\n".join(_bash_blocks(backend))
+    assert '--result "$CTX_ROOT/as-is/.work/backend/result.json"' in blocks
+    assert '--proposals "$CTX_ROOT/as-is/.work/backend/proposals.json"' in blocks
+    assert '"$CTX_ROOT/as-is/.work/backend/args.json"' in backend
+    scan = skill_text("sdlc-asis-scan")
+    assert not re.search(r"(?<!\$CTX_ROOT/)as-is/\.work/scan/", scan), "bare relative scan work path"
+    assert '--proposals "$CTX_ROOT/as-is/.work/scan/proposals.json"' in "\n".join(_bash_blocks(scan))
+
+
+def test_classic_mode_is_complete(skill_text):
+    steps = _passi(skill_text("sdlc-asis-backend"))
+    start = steps.index("- **`classic`**")
+    classic = steps[start:steps.index("Il formato di una regola")]
+    for needle in (
+        "args.json",
+        "`declared`",
+        "`language`",
+        "${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-backend-rules.js",
+        "sola lettura",
+        "un payload alla volta",
+        "result.json",
+        '"partial": true',
+        "prompt_version",
+        '"rules"',
+        '"dropped"',
+        '"verdicts"',
+        '"meta_run"',
+        '"output_tokens": 0',
+        "n/d",
+    ):
+        assert needle in classic, needle
+
+
+@pytest.mark.parametrize("name", ASIS_SKILLS)
+def test_commit_snippet_excludes_configured_checkouts_and_work(skill_text, name):
+    commits = [b for b in _bash_blocks(skill_text(name)) if 'git -C "$CTX_ROOT" add' in b]
+    assert len(commits) == 1
+    block = commits[0]
+    for needle in ("asis_checkouts_dir", ":(exclude)as-is/.work", ':(exclude)$CHK', "as-is/.checkouts"):
+        assert needle in block, needle
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+def test_commit_snippet_exclusions_resolve_in_bash(skill_text, tmp_path):
+    block = next(b for b in _bash_blocks(skill_text("sdlc-asis-scan")) if 'git -C "$CTX_ROOT" add' in b)
+    setup = "\n".join(block.split("\n")[:3])  # CHK=..., EXCL=(...), case ...
+    cases = {
+        '{"asis_checkouts_dir": "as-is/clones/"}': ":(exclude)as-is/.work :(exclude)as-is/clones",
+        "{}": ":(exclude)as-is/.work :(exclude)as-is/.checkouts",
+        '{"asis_checkouts_dir": "/elsewhere/checkouts"}': ":(exclude)as-is/.work",
+    }
+    for content, expected in cases.items():
+        cfg = tmp_path / "cfg.json"
+        cfg.write_text(content, encoding="utf-8")
+        script = f'CTX_CFG="{cfg.as_posix()}"\n{setup}\necho "${{EXCL[*]}}"'
+        env = {**os.environ, "LC_ALL": "C.UTF-8"}  # `grep -P` vuole un locale UTF-8
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8", env=env)
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == expected, (content, out.stdout)
+
+
+def test_scan_gates_on_landscape_and_records_the_ranking(skill_text):
+    text = skill_text("sdlc-asis-scan")
+    prereq = _section(text, "## Prerequisiti")
+    assert "$LANDSCAPE_PATH" in prereq and "ASIS_PRESENT" in prereq
+    assert "Non** condizionare a `ASIS_PRESENT`" in prereq
+    steps = _passi(text)
+    assert "--ranking <A|B>" in steps and "--ranking B" not in steps
+    assert "nessuna riga" in steps
+    assert "in modo permanente" in steps
+
+
+def test_backend_apply_warns_that_unaccepted_proposals_are_rejected(skill_text):
+    steps = _passi(skill_text("sdlc-asis-backend"))
+    assert "lasciate fuori da `--accept`" in steps and "in modo permanente" in steps

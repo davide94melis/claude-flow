@@ -55,7 +55,7 @@ nessuna: fase deterministica, zero LLM. Non si risolve `classic|deep` e non si l
 
 ## Prerequisiti
 
-- `ASIS_PRESENT=yes` (blocco «Contesto as-is» sopra) e `$LANDSCAPE_PATH` presente: la fase 0 (discovery) ha dichiarato perimetro, repo e commit pin. Se manca, **fermati** e di' che la fase 0 va fatta prima (normalmente la sequenza la guida `sdlc-conductor`).
+- `$LANDSCAPE_PATH` presente (blocco «Contesto as-is» sopra): la fase 0 (discovery) ha dichiarato perimetro, repo e commit pin. **Non** condizionare a `ASIS_PRESENT`: al primo scan il manifest non esiste ancora, lo crea `scan`. Se manca, **fermati** e di' che la fase 0 va fatta prima (normalmente la sequenza la guida `sdlc-conductor`).
 - `git` installato. I checkout dei repo stanno in `asis_checkouts_dir` di `.sdlc-local.json` (default `as-is/.checkouts`, una cartella per `repo_id`).
 - Solo i repo con `access: granted` **e** un commit pin vengono letti (R36). Gli altri il piano di slice li dichiara come non letti: dillo all'umano, senza provare a leggerli.
 
@@ -79,6 +79,8 @@ Exit 1 = violazioni: mostrale all'umano e fermati.
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" repos "$CTX_ROOT"
 ```
 
+Se `repos` non stampa **nessuna riga**, **fermati**: manca `landscape.yaml` (il motivo è su stderr) oppure nessun repo ha `access: granted`, e non c'è nulla da leggere.
+
 Per ogni repo con `status` diverso da `ok`, proponi l'azione e **eseguila solo dopo conferma esplicita** (ogni azione di rete o di git è una conferma separata):
 
 | status | cosa fare |
@@ -90,7 +92,7 @@ Per ogni repo con `status` diverso da `ok`, proponi l'azione e **eseguila solo d
 
 Mai clonare sopra una cartella esistente. Dopo le azioni, rilancia `repos` finché tutti i repo letti sono `ok`.
 
-**3. `scan`** — inventario, grafo, metriche, ranking, `slice-plan.md` e `as-is/.work/scan/proposals.json`.
+**3. `scan`** — inventario, grafo, metriche, ranking, `slice-plan.md` e `$CTX_ROOT/as-is/.work/scan/proposals.json`.
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" scan "$CTX_ROOT"
@@ -109,10 +111,10 @@ Segnala i repo non letti (senza accesso o senza pin) e le avvertenze di `scan`.
 **5. ⏸ Gate verdetti.** Chiedi con `AskUserQuestion` quali verdetti proposti accettare (uno per claim di criticità: `confirmed` o `refuted`, con la metrica che lo motiva). Poi applica **solo** quelli accettati:
 
 ```bash
-python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals as-is/.work/scan/proposals.json --by "<nome>" --accept "<id1>,<id2>"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/scan/proposals.json" --by "<nome>" --accept "<id1>,<id2>"
 ```
 
-`--accept all` solo se l'umano li accetta tutti; quelli non accettati vengono respinti e registrati in `as-is/decisions.md`. Exit 1 = `apply` rifiutato o annullato (ledger cambiato nel frattempo, violazioni nuove): riporta l'errore.
+`--accept all` solo se l'umano li accetta tutti; quelli non accettati vengono respinti e registrati in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. Exit 1 = `apply` rifiutato o annullato (ledger cambiato nel frattempo, violazioni nuove): riporta l'errore.
 
 **6. `scan` di nuovo.** Il ledger è cambiato: il ranking B, la divergenza e le proposte vanno ricalcolati sul ledger nuovo.
 
@@ -120,10 +122,10 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposal
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" scan "$CTX_ROOT"
 ```
 
-**7. ⏸ Gate slice.** Rimostra Ranking A, Ranking B e **Divergence** dello slice plan aggiornato e chiedi con `AskUserQuestion` **quali slice** approfondire nelle fasi successive, con la divergenza sotto gli occhi (una slice con criticità dichiarata alta e churn basso, o il contrario, è proprio ciò che il gate deve far vedere). Indica anche su quale ranking (A o B) l'umano sta scegliendo. Poi:
+**7. ⏸ Gate slice.** Rimostra Ranking A, Ranking B e **Divergence** dello slice plan aggiornato e chiedi con `AskUserQuestion` **quali slice** approfondire nelle fasi successive, con la divergenza sotto gli occhi (una slice con criticità dichiarata alta e churn basso, o il contrario, è proprio ciò che il gate deve far vedere). Registra con `--ranking <A|B>` il ranking su cui l'umano ha scelto (quello che aveva sotto gli occhi), non un valore di default. Poi:
 
 ```bash
-python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" select "$CTX_ROOT" --slices "<repo>:<modulo>,<repo>:<modulo>" --by "<nome>" --ranking B
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" select "$CTX_ROOT" --slices "<repo>:<modulo>,<repo>:<modulo>" --by "<nome>" --ranking <A|B>
 ```
 
 Exit 1 = slice sconosciuta o non acquistabile (senza file di ruolo `code`): mostra il motivo e richiedi la scelta.
@@ -134,10 +136,13 @@ Exit 1 = slice sconosciuta o non acquistabile (senza file di ruolo `code`): most
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-**9. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`as-is/.checkouts`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
+**9. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
 
 ```bash
-git -C "$CTX_ROOT" add -- as-is ':(exclude)as-is/.checkouts' ':(exclude)as-is/.work'
+CHK=$(grep -oP '"asis_checkouts_dir"\s*:\s*"\K[^"]+' "$CTX_CFG" 2>/dev/null); CHK="${CHK:-as-is/.checkouts}"; CHK="${CHK#./}"; CHK="${CHK%/}"
+EXCL=(':(exclude)as-is/.work')
+case "$CHK" in as-is/*) EXCL+=(":(exclude)$CHK") ;; esac   # i checkout, se stanno sotto as-is/
+git -C "$CTX_ROOT" add -- as-is "${EXCL[@]}"
 git -C "$CTX_ROOT" commit -m "docs(as-is): fase 1 - inventario, ranking e slice selezionate"
 ```
 
