@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
+from backend_data import CRONTAB_SRC, EMAIL, JAVA_PATH, JAVA_SRC, REPO, SCRIPT_SRC, SLICE
 
+from sdlc_asis.backend import backend_extract
+from sdlc_asis.scan import scan, select
+from sdlc_asis.writer import CLAIM_KEY_ORDER, append_lines, apply_proposals, dumps_line, refresh_manifest
 from sdlc_asis.spans import (
     fact_id_for,
     file_sha256,
@@ -506,3 +510,77 @@ def build_scan_project(
 def make_scan_project(make_code_project: Path, scan_repo_template: tuple[Path, str]) -> Path:
     """Root of a valid, unscanned project: ``make_code_project`` plus the churn repo and two criticality claims."""
     return write_scan_project(make_code_project, *scan_repo_template)
+
+
+# ---------------------------------------------------------------------------
+# A project ready for the LLM bridge of phase 3: scanned, one Java job slice selected, backend extracted
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def backend_repo_template(scan_repo_template, tmp_path_factory, git_run) -> tuple[Path, str]:
+    """``(repo folder, head sha)``: the churn repo plus one commit with a Java job, its crontab and its script.
+
+    A NEW fixture (it does not override ``scan_repo_template``): the scan tests keep the churn history they count on.
+    The job holds an e-mail constant, the crontab an e-mail too (see ``backend_data``). Built once per module.
+    """
+    base, _head = scan_repo_template
+    repo = tmp_path_factory.mktemp("backend-template")
+    shutil.copytree(base, repo, dirs_exist_ok=True)
+    git_run(repo, "reset", "-q", "--hard", "HEAD")  # the template was built by fast-import: its working tree is empty
+    for rel, text in ((JAVA_PATH, JAVA_SRC), ("ops/crontab", CRONTAB_SRC), ("ops/run-nightly.sh", SCRIPT_SRC)):
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+    git_run(repo, "add", "-A", date="2026-11-12T10:00:00")
+    git_run(repo, "commit", "-q", "-m", "jobs", date="2026-11-12T10:00:00")
+    return repo, git_run(repo, "rev-parse", "HEAD")
+
+
+def _declared_claim(claim_id: str, topic: str, scope: dict, *, status: str = "declared") -> dict:
+    return {
+        "id": claim_id, "rev": 1, "statement": f"Declared {claim_id}.", "kind": "declared", "status": status,
+        "evidence": [], "scope": scope, "topic": topic,
+        "declared_by": {"kind": "person", "role": "solution-architect", "name": "Neri", "date": "2026-11-20",
+                        "session": SCAN_SESSION},
+    }
+
+
+@pytest.fixture(scope="module")
+def built_backend_project(
+    tmp_path_factory: pytest.TempPathFactory, app_repo_template: tuple[Path, str], backend_repo_template: tuple[Path, str]
+) -> Path:
+    """The project of ``make_backend_project``, built ONCE per module: tests copy it, never write to it."""
+    folder = tmp_path_factory.mktemp("backend-project") / "project"
+    root = write_scan_project(write_code_project(write_project(folder), *app_repo_template), *backend_repo_template)
+    scan(root)
+    apply_proposals(root, root / "as-is/.work/scan/proposals.json", accept=None, decided_by="tester", date="2026-12-01")
+    select(root, [SLICE], decided_by="tester", ranking="A", date="2026-12-01")
+    backend_extract(root)
+    interview_fact = json.loads((root / "as-is/evidence.ndjson").read_text("utf-8").splitlines()[0])["fact_id"]
+    claims = [
+        _declared_claim("AS-RISK-001", "risk", {"modules": ["it.demo.job"]}),
+        _declared_claim("AS-ARCH-003", "architecture", {"repos": [REPO]}),
+        _declared_claim("AS-HIST-001", "history", {"tables": ["FATTURE"]}),  # tables decide nothing
+        _declared_claim("AS-PERI-001", "perimeter", {"repos": [REPO]}),  # not a topic of phase 3
+        _declared_claim("AS-RISK-002", "risk", {"modules": ["it.demo.job"]}, status="confirmed"),  # already judged
+        _declared_claim("AS-GAP-001", "risk", {"modules": ["it.demo.job"]}, status="gap"),  # phase 7
+        _declared_claim("AS-RISK-003", "risk", {"modules": ["ordini"]}),  # another module
+        {**_declared_claim("AS-RISK-004", "risk", {"modules": ["it.demo.job"]}), "statement": f"Contact {EMAIL} before a change."},
+    ]
+    for claim in claims:
+        claim["evidence"] = [interview_fact]
+    append_lines(root / "as-is/claims.jsonl", [dumps_line(claim, CLAIM_KEY_ORDER) for claim in claims])
+    refresh_manifest(root)
+    return root
+
+
+@pytest.fixture
+def make_backend_project(built_backend_project: Path, tmp_path: Path) -> Path:
+    """Root of a copy of the backend project: ``make_scan_project`` after ``scan``, ``apply`` of everything, ``select`` of
+    the job slice ``ba-back-end:it.demo.job`` and ``backend-extract``, plus seven declared claims on it (see
+    ``built_backend_project``). The repo holds a Java file with an e-mail constant and a ``crontab`` with its script.
+    """
+    destination = tmp_path / "project"
+    shutil.copytree(built_backend_project, destination)
+    return destination

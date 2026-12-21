@@ -7,11 +7,14 @@ of the slice, redacted and logged by ``egress.build_payload``, and writes ``as-i
 keys of ``workflows/sdlc-asis-backend-rules.js`` (``prompt_version``, ``language``, ``model``, ``slices``, ``declared``)
 plus ``skipped`` and ``estimates`` (ruling R22). ``declared`` holds the ledger claims the model may confirm or refute:
 last revision, ``kind: declared``, ``status: declared``, ``topic`` architecture, risk or history, with a scope that
-reaches a sent slice by repo or module.
+reaches a sent slice by repo or module. ``payload_path`` is absolute (ruling R53: the subagents do not run in the project
+root). The statements of the declared claims enter the prompt, so they go through the egress builder as well: one payload
+of role ``doc`` sources ``as-is/claims.jsonl#<id>``, one egress-log line (``prompt`` ``backend-rules:declared``, counts only).
 
 ``ingest`` trusts nothing of the result. A citation counts only if (1) its ``source_file`` is a source of the payload of
-the slice, (2) its locator is well formed and inside the file at the pin, and (3) its ``quote``, with whitespace
-collapsed and placeholders ``‹TYPE#n›`` normalized to ``‹TYPE›`` on both sides, occurs in the REDACTED text of the cited
+the slice, (2) its locator is well formed, spans at most 60 lines and is inside the file at the pin, and (3) its ``quote``
+has at least 8 non-space characters and, with whitespace collapsed and placeholders ``‹TYPE#n›`` normalized to ``‹TYPE›``
+on both sides, occurs in the REDACTED text of the cited
 lines (the model never saw anything else, so a quote with a personal datum cannot match). A rule or verdict without a
 valid citation is dropped; the rest become proposals in ``as-is/.work/backend/proposals.json`` (the ledger is written
 only by ``apply``). On one claim ``refuted`` wins over ``confirmed`` and ``refuted_by`` holds the facts of both.
@@ -33,11 +36,12 @@ from typing import Any, Callable
 
 from .backend import JOBS_PATH, SYMBOLS_PATH
 from .config import interaction_language, usd_per_mtok
-from .egress import EGRESS_LOG, PayloadSource, build_payload, redact
+from .egress import EGRESS_LOG, PayloadSource, ValueNumbering, build_payload, redact
 from .inventory import INVENTORY_PATH
 from .ledger import read_jsonl
 from .render_slices import _fixed
 from .repos import RepoError, RepoSnapshot
+from .rules import CLAIMS_PATH
 from .scan import (
     SELECTION_PATH, ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _open, _settings, _Target, _targets,
 )
@@ -59,6 +63,9 @@ PHASE = "backend"
 EXTRACTOR = "regex+llm"
 EXTRACTOR_VERSION = "1.0"
 METHOD = "static-read"
+DECLARED_PROMPT = f"{PROMPT_NAME}:declared"  # the egress-log name of the declared statements
+MIN_QUOTE_CHARS = 8  # non-space characters: a `}` or a `;` quoted over a whole-file locator anchors nothing
+MAX_SPAN_LINES = 60
 VERDICT_CONFIDENCE = 0.8  # a verdict carries no confidence from the model: a fixed, middling one
 DECLARED_TOPICS = frozenset({"architecture", "risk", "history"})
 FALLBACK_AREA = "BE"
@@ -177,9 +184,24 @@ def _declared_for(root: Path, sent: list[str]) -> list[dict]:
             continue
         reached = [name for name in sent if scope_intersects(claim.get("scope"), *_split_slice(name))]
         if reached:
-            # the statement goes into the prompt too: it passes the redaction like the code does
-            declared.append({"id": claim_id, "statement": redact(claim["statement"]).text, "slices": reached})
+            declared.append({"id": claim_id, "statement": claim["statement"], "slices": reached})
     return declared
+
+
+def _guarded_declared(root: Path, declared: list[dict], clock: Callable[[], datetime]) -> list[dict]:
+    """The declared claims with their statements through the egress builder, as the code of the payloads goes.
+
+    A statement enters the prompt, so it is a payload source (role ``doc``, source name ``as-is/claims.jsonl#<id>``):
+    ``build_payload`` redacts it, refuses a residual personal datum (``EgressBlocked``) and appends ONE line to the egress
+    log for all the statements of the run (``prompt`` ``backend-rules:declared``, counts only). The text that goes into
+    ``args.json`` is the same redaction, numbered in the same order as in that payload.
+    """
+    if not declared:
+        return []
+    sources = [PayloadSource(f"{CLAIMS_PATH}#{item['id']}", item["statement"], "doc", None) for item in declared]
+    build_payload(sources, prompt=DECLARED_PROMPT, prompt_version=PROMPT_VERSION, log_path=root / EGRESS_LOG, now=clock)
+    numbering = ValueNumbering()
+    return [{**item, "statement": redact(item["statement"], numbering=numbering).text} for item in declared]
 
 
 def _sources_of(snapshot: RepoSnapshot, repo: str, rows: list[dict]) -> list[PayloadSource]:
@@ -259,10 +281,11 @@ def prepare(
         else:
             plans[name] = rows
     built, chars = _build_payloads(root, cfg, targets, plans, clock)
+    declared = _guarded_declared(root, _declared_for(root, list(built)), clock)  # before any file is written
     entries = _write_payloads(root, built)
     document = {
         "prompt_version": PROMPT_VERSION, "language": language, "model": None, "slices": entries,
-        "declared": _declared_for(root, list(built)), "skipped": skipped,
+        "declared": declared, "skipped": skipped,
         "estimates": _estimate_lines(estimate_cost(chars, usd_in, usd_out)),
     }
     path = root / ARGS_PATH
@@ -271,13 +294,20 @@ def prepare(
 
 
 def _write_payloads(root: Path, built: dict[str, Any]) -> list[dict]:
-    """Write ``<WORK_DIR>/<slice with ':' and '/' replaced by '_'>.payload.md`` for each payload; the ``slices`` of args."""
+    """Write ``<WORK_DIR>/<slice with ':' and '/' replaced by '_'>.payload.md`` for each payload; the ``slices`` of args.
+
+    ``payload_path`` is ABSOLUTE (ruling R53): the subagents of the workflow read it as it is and do not run in the
+    project root.
+    """
     (root / WORK_DIR).mkdir(parents=True, exist_ok=True)
     entries = []
     for name, payload in built.items():
-        rel = f"{WORK_DIR}/{name.replace(':', '_').replace('/', '_')}.payload.md"
-        (root / rel).write_bytes(payload.text.encode("utf-8"))
-        entries.append({"slice": name, "payload_path": rel, "payload_sha256": payload.sha256, "sources": list(payload.sources)})
+        target = root / WORK_DIR / f"{name.replace(':', '_').replace('/', '_')}.payload.md"
+        target.write_bytes(payload.text.encode("utf-8"))
+        entries.append({
+            "slice": name, "payload_path": target.resolve().as_posix(), "payload_sha256": payload.sha256,
+            "sources": list(payload.sources),
+        })
     return entries
 
 
@@ -372,12 +402,17 @@ def _check_citation(citation: Any, sent: set[str], sources: _Sources, confidence
         start, end = parse_locator(locator)
     except ValueError:
         return None, f"malformed locator: {locator!r}"
+    if end - start + 1 > MAX_SPAN_LINES:
+        return None, f"cited span too long: {end - start + 1} lines (at most {MAX_SPAN_LINES} anchor a rule)"
     loaded = sources.read(source)
     if loaded is None:
         return None, f"{source} cannot be read as text at the pin"
     text, lines = loaded
     if end > len(lines):
         return None, f"locator out of range: {locator} (the file has {len(lines)} line(s))"
+    significant = len("".join(quote.split()))
+    if significant < MIN_QUOTE_CHARS:
+        return None, f"quote too short: {significant} non-space character(s) (at least {MIN_QUOTE_CHARS} anchor a rule)"
     wanted = _normalized(quote)
     if not wanted or wanted not in _normalized("\n".join(lines[start - 1:end])):
         return None, f"quote not found in the redacted lines {locator} of {source}"

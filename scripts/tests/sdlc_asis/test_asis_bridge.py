@@ -1,15 +1,15 @@
 """Task 14 (plan 02) - the LLM bridge of phase 3: ``backend-prepare``, ``backend-ingest`` and the render of the rules.
 
-ONE project is built once per module (ruling R29: a git call costs ~0.4 s): the churn repo plus one commit that adds
-a Java job with an e-mail constant, its crontab (with an e-mail too) and the shell script the crontab runs; then
-``scan``, ``apply`` of everything, ``select`` of the job slice and ``backend-extract``. Every test copies that project.
+The project is the ``make_backend_project`` fixture of conftest.py (built once per module, ruling R29: a git call costs
+~0.4 s): the churn repo plus one commit that adds a Java job with an e-mail constant, its crontab (with an e-mail too) and
+the shell script the crontab runs; then ``scan``, ``apply`` of everything, ``select`` of the job slice and
+``backend-extract``. Every test copies that project. Its fixed content is in ``backend_data.py``.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,122 +17,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from backend_data import (
+    CRON_EMAIL, CRONTAB, CRONTAB_SRC, EMAIL, JAVA, JAVA_SRC, OTHER_JAVA, REPO, SCRIPT, SCRIPT_SRC, SLICE,
+)
 
 from sdlc_asis import bridge
 from sdlc_asis.__main__ import main
-from sdlc_asis.backend import backend_extract
 from sdlc_asis.config import read_sdlc_local, usd_per_mtok
 from sdlc_asis.egress import EgressBlocked
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.render_slices import _fixed
 from sdlc_asis.rules import check_project_report
-from sdlc_asis.scan import scan, select
 from sdlc_asis.slices import estimate_cost
 from sdlc_asis.spans import span_sha256_of_text
-from sdlc_asis.writer import CLAIM_KEY_ORDER, append_lines, apply_proposals, card_hash, dumps_line, refresh_manifest
+from sdlc_asis.writer import CLAIM_KEY_ORDER, append_lines, card_hash, dumps_line, refresh_manifest
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "sdlc-asis.py"
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 _REMOVED_ENV = ("PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8")
-REPO = "ba-back-end"
-SLICE = "ba-back-end:it.demo.job"
-JAVA_PATH = "src/main/java/it/demo/job/NightlyBilling.java"
-JAVA = f"@{REPO}/{JAVA_PATH}"
-CRONTAB = f"@{REPO}/ops/crontab"
-SCRIPT = f"@{REPO}/ops/run-nightly.sh"
-OTHER_JAVA = f"@{REPO}/src/main/java/it/demo/a/A.java"
-EMAIL = "ops-alerts@example.com"
-CRON_EMAIL = "cron-owner@example.com"
 WORK = "as-is/.work/backend"
 ARGS = f"{WORK}/args.json"
 RULES = "as-is/be/rules.jsonl"
 AT = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
-
-JAVA_SRC = (
-    "// Rif. ultima modifica: TKT-100\n"
-    "package it.demo.job;\n"
-    "\n"
-    "public class NightlyBilling {\n"
-    f'    private static final String ALERT_TO = "{EMAIL}";\n'
-    "    private static final long DAILY_LIMIT = 5000;\n"
-    "\n"
-    "    public static void main(String[] args) {\n"
-    "        long amount = Long.parseLong(args[0]);\n"
-    "        if (amount > DAILY_LIMIT) {\n"
-    '            throw new IllegalStateException("amount above the daily limit");\n'
-    "        }\n"
-    '        System.out.println("billed " + amount + " to " + ALERT_TO);\n'
-    "    }\n"
-    "}\n"
-)
-CRONTAB_SRC = (
-    "# Rif. ultima modifica: TKT-100\n"
-    f"MAILTO={CRON_EMAIL}\n"
-    "0 23 * * * /opt/app/ops/run-nightly.sh\n"
-)
-SCRIPT_SRC = (
-    "# Rif. ultima modifica: TKT-100\n"
-    "#!/bin/sh\n"
-    'exec java it.demo.job.NightlyBilling "$1"\n'
-)
 LIMIT_QUOTE = 'if (amount > DAILY_LIMIT) { throw new IllegalStateException("amount above the daily limit"); }'
-
-
-@pytest.fixture(scope="module")
-def scan_repo_template(scan_repo_template, tmp_path_factory, git_run):
-    """The churn repo of conftest plus one commit with the job files (overrides the fixture of the same name)."""
-    base, _head = scan_repo_template
-    repo = tmp_path_factory.mktemp("bridge-template")
-    shutil.copytree(base, repo, dirs_exist_ok=True)
-    git_run(repo, "reset", "-q", "--hard", "HEAD")  # the template was built by fast-import: its working tree is empty
-    for rel, text in ((JAVA_PATH, JAVA_SRC), ("ops/crontab", CRONTAB_SRC), ("ops/run-nightly.sh", SCRIPT_SRC)):
-        target = repo / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(text.encode("utf-8"))
-    git_run(repo, "add", "-A", date="2026-11-12T10:00:00")
-    git_run(repo, "commit", "-q", "-m", "jobs", date="2026-11-12T10:00:00")
-    return repo, git_run(repo, "rev-parse", "HEAD")
-
-
-def _declared(claim_id: str, topic: str, scope: dict, *, status: str = "declared") -> dict:
-    return {
-        "id": claim_id, "rev": 1, "statement": f"Declared {claim_id}.", "kind": "declared", "status": status,
-        "evidence": [], "scope": scope, "topic": topic,
-        "declared_by": {"kind": "person", "role": "solution-architect", "name": "Neri", "date": "2026-11-20",
-                        "session": "2026-11-20-architetto-neri"},
-    }
-
-
-@pytest.fixture(scope="module")
-def built_backend_project(tmp_path_factory, build_scan_project) -> Path:
-    root = build_scan_project(tmp_path_factory.mktemp("bridge-project") / "project")
-    scan(root)
-    apply_proposals(root, root / "as-is/.work/scan/proposals.json", accept=None, decided_by="tester", date="2026-12-01")
-    select(root, [SLICE], decided_by="tester", ranking="A", date="2026-12-01")
-    backend_extract(root)
-    interview_fact = json.loads((root / "as-is/evidence.ndjson").read_text("utf-8").splitlines()[0])["fact_id"]
-    claims = [
-        _declared("AS-RISK-001", "risk", {"modules": ["it.demo.job"]}),
-        _declared("AS-ARCH-003", "architecture", {"repos": [REPO]}),
-        _declared("AS-HIST-001", "history", {"tables": ["FATTURE"]}),  # tables decide nothing
-        _declared("AS-PERI-001", "perimeter", {"repos": [REPO]}),  # not a topic of phase 3
-        _declared("AS-RISK-002", "risk", {"modules": ["it.demo.job"]}, status="confirmed"),  # already judged
-        _declared("AS-GAP-001", "risk", {"modules": ["it.demo.job"]}, status="gap"),  # phase 7
-        _declared("AS-RISK-003", "risk", {"modules": ["ordini"]}),  # another module
-        {**_declared("AS-RISK-004", "risk", {"modules": ["it.demo.job"]}), "statement": f"Contact {EMAIL} before a change."},
-    ]
-    for claim in claims:
-        claim["evidence"] = [interview_fact]
-    append_lines(root / "as-is/claims.jsonl", [dumps_line(claim, CLAIM_KEY_ORDER) for claim in claims])
-    refresh_manifest(root)
-    return root
-
-
-@pytest.fixture
-def make_backend_project(built_backend_project, tmp_path) -> Path:
-    destination = tmp_path / "project"
-    shutil.copytree(built_backend_project, destination)
-    return destination
 
 
 def _args(root: Path) -> dict:
@@ -188,8 +95,10 @@ def test_prepare_builds_payloads_for_java_slices_only(make_backend_project):
     args = _args(root)
     assert [item["slice"] for item in args["slices"]] == [SLICE]
     item = args["slices"][0]
-    payload = root / item["payload_path"]
-    assert item["payload_path"] == f"{WORK}/ba-back-end_it.demo.job.payload.md" and payload.is_file()
+    payload = Path(item["payload_path"])
+    # ruling R53: absolute, so that a subagent that does not run in the project root reads it as it is
+    assert payload.is_absolute() and "\\" not in item["payload_path"] and payload.is_file()
+    assert payload == (root / WORK / "ba-back-end_it.demo.job.payload.md").resolve()
     assert item["payload_sha256"] == hashlib.sha256(payload.read_bytes()).hexdigest()
     assert item["sources"][0] == JAVA
     assert payload.read_text("utf-8").startswith(f"=== {JAVA} ===\n1| // Rif. ultima modifica: TKT-100\n")
@@ -203,12 +112,12 @@ def test_prepare_payload_has_no_personal_data_and_logs(make_backend_project):
     root = make_backend_project
     bridge.prepare(root, now=lambda: AT)
     item = _args(root)["slices"][0]
-    text = (root / item["payload_path"]).read_text("utf-8")
+    text = Path(item["payload_path"]).read_text("utf-8")
     assert EMAIL not in text and CRON_EMAIL not in text
     assert 'ALERT_TO = "‹EMAIL#1›";' in text and "MAILTO=‹EMAIL#2›" in text
     log = (root / "as-is/egress-log.jsonl").read_text("utf-8")
     assert EMAIL not in log and CRON_EMAIL not in log
-    entry = json.loads(log.splitlines()[-1])
+    entry = next(row for row in map(json.loads, log.splitlines()) if row["prompt"] == "backend-rules")
     assert entry["at"] == "2026-12-02T09:30:00Z" and entry["prompt"] == "backend-rules" and entry["prompt_version"] == "1.0"
     assert entry["payload_sha256"] == item["payload_sha256"] and entry["blocked"] is False
     assert entry["redactions"] == {"EMAIL": 2} and entry["sources"] == item["sources"]
@@ -219,7 +128,7 @@ def test_prepare_adds_the_scheduler_files_of_launched_jobs(make_backend_project)
     bridge.prepare(root, slices=[SLICE, "ba-back-end:it.demo.a"], now=lambda: AT)
     by_slice = {item["slice"]: item for item in _args(root)["slices"]}
     assert by_slice[SLICE]["sources"] == [JAVA, CRONTAB, SCRIPT]  # Java first, then the scheduler files
-    payload = (root / by_slice[SLICE]["payload_path"]).read_text("utf-8")
+    payload = Path(by_slice[SLICE]["payload_path"]).read_text("utf-8")
     assert f"=== {CRONTAB} ===" in payload and f"=== {SCRIPT} ===" in payload
     assert "ba-back-end:it.demo.a" in by_slice, _args(root)["skipped"]
     assert by_slice["ba-back-end:it.demo.a"]["sources"] == [OTHER_JAVA]  # no job launches a type of this slice
@@ -327,14 +236,14 @@ def test_ingest_rejects_each_bad_citation_with_reason(make_backend_project):
     good = _cite(JAVA, "L10-L12", LIMIT_QUOTE)
     rules = [
         _rule("outside the slice", [_cite(OTHER_JAVA, "L1", "package it.demo.a;")]),
-        _rule("beyond the end", [_cite(JAVA, "L90", "}")]),
-        _rule("malformed locator", [_cite(JAVA, "L0", "}")]),
+        _rule("beyond the end", [_cite(JAVA, "L90", "DAILY_LIMIT = 5000;")]),
+        _rule("malformed locator", [_cite(JAVA, "L0", "DAILY_LIMIT = 5000;")]),
         _rule("quote missing", [_cite(JAVA, "L10-L12", "this text is nowhere in the file")]),
         _rule("raw personal data", [_cite(JAVA, "L5", f'ALERT_TO = "{EMAIL}"')]),  # the model never saw it
         _rule("no citation", []),
         _rule("not sent", [good], slice_id="ba-back-end:it.demo.a"),
         _rule("the good one", [good]),
-        _rule("one good, one bad", [good, _cite(JAVA, "L90", "}")]),
+        _rule("one good, one bad", [good, _cite(JAVA, "L90", "DAILY_LIMIT = 5000;")]),
     ]
     verdicts = [
         _verdict("AS-ARCH-001", "confirmed", [good]),  # exists, but was not sent
@@ -403,7 +312,7 @@ def test_ingest_writes_a_cost_log_line(make_backend_project):
 def test_ingest_cli_exit_codes(make_backend_project, capsys):
     root = make_backend_project
     assert main(["backend-prepare", str(root)]) == 0
-    bad = _rule("bad", [_cite(JAVA, "L90", "}")])
+    bad = _rule("bad", [_cite(JAVA, "L90", "DAILY_LIMIT = 5000;")])
     assert main(["backend-ingest", str(root), "--result", str(_write_result(root, rules=[bad]))]) == 1  # all rules discarded
     assert "out of range" in capsys.readouterr().out
     good = _rule("good", [_cite(JAVA, "L10-L12", LIMIT_QUOTE)])
@@ -451,3 +360,61 @@ def test_apply_then_render_rules_and_card_hash(make_backend_project):
     assert bridge.render_rules(root) == 3 and check_project_report(root).violations == []
     first = (root / RULES).read_bytes()
     assert bridge.render_rules(root) == 3 and (root / RULES).read_bytes() == first  # deterministic
+
+
+# -- fix round 1: citation strength, declared statements through the egress builder -----------------------------
+
+
+def test_ingest_rejects_trivial_quotes_and_oversized_spans(make_backend_project):
+    root = make_backend_project
+    bridge.prepare(root, now=lambda: AT)
+    rules = [
+        _rule("trivial brace", [_cite(JAVA, "L14", "}")]),  # a quote that anchors nothing
+        _rule("seven characters", [_cite(JAVA, "L6", "_LIMIT =")]),  # 7 non-space characters
+        _rule("eight characters", [_cite(JAVA, "L6", "Y_LIMIT =")]),  # 8: the least that anchors
+        _rule("sixty-one lines", [_cite(JAVA, "L1-L61", LIMIT_QUOTE)]),
+        _rule("sixty lines", [_cite(JAVA, "L1-L60", LIMIT_QUOTE)]),  # 60 passes the length check (the file has 15 lines)
+        _rule("whole small file", [_cite(JAVA, "L1-L15", LIMIT_QUOTE)]),  # a long span is fine when it is within 60
+    ]
+    verdicts = [_verdict("AS-RISK-001", "confirmed", [_cite(JAVA, "L14", "}")])]
+    result = bridge.ingest(root, _write_result(root, rules=rules, verdicts=verdicts), now=lambda: AT)
+    why = {description: reason for description, reason in result.rejected}
+    assert "quote too short" in why["trivial brace"] and "1 non-space" in why["trivial brace"]
+    assert "quote too short" in why["seven characters"] and "7 non-space" in why["seven characters"]
+    assert "cited span too long" in why["sixty-one lines"] and "61 lines" in why["sixty-one lines"]
+    assert "out of range" in why["sixty lines"] and "too long" not in why["sixty lines"]
+    assert "eight characters" not in why and "whole small file" not in why
+    assert "quote too short" in why[f"verdict confirmed on AS-RISK-001 ({SLICE})"]
+    assert (result.created, result.revised) == (2, 0)
+
+
+def test_prepare_logs_the_declared_statements_through_the_egress_builder(make_backend_project):
+    root = make_backend_project
+    bridge.prepare(root, now=lambda: AT)
+    declared = {item["id"]: item for item in _args(root)["declared"]}
+    assert declared["AS-RISK-004"]["statement"] == "Contact ‹EMAIL#1› before a change."  # redacted
+    assert declared["AS-RISK-001"]["statement"] == "Declared AS-RISK-001."  # nothing to redact: untouched
+    log = (root / "as-is/egress-log.jsonl").read_text("utf-8")
+    assert EMAIL not in log  # counts only
+    rows = [json.loads(line) for line in log.splitlines()]
+    (entry,) = [row for row in rows if row["prompt"] == "backend-rules:declared"]  # ONE line for all the statements
+    assert entry["sources"] == [f"as-is/claims.jsonl#{claim_id}" for claim_id in ("AS-ARCH-003", "AS-RISK-001", "AS-RISK-004")]
+    assert entry["redactions"] == {"EMAIL": 1} and entry["blocked"] is False
+    assert entry["prompt_version"] == "1.0" and entry["at"] == "2026-12-02T09:30:00Z"
+    assert len(rows) == 2  # the payload of the slice and the statements
+
+
+def test_a_blocked_declared_statement_stops_prepare_before_any_file(make_backend_project, monkeypatch):
+    root = make_backend_project
+    real = bridge.build_payload
+
+    def guard(sources, **kwargs):
+        if kwargs["prompt"] == bridge.DECLARED_PROMPT:
+            raise EgressBlocked({"EMAIL": 1})
+        return real(sources, **kwargs)
+
+    monkeypatch.setattr(bridge, "build_payload", guard)
+    with pytest.raises(EgressBlocked):
+        bridge.prepare(root, now=lambda: AT)
+    assert not (root / ARGS).exists()
+    assert not (root / WORK).exists() or not list((root / WORK).glob("*.payload.md"))
