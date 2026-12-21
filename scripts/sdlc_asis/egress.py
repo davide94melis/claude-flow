@@ -155,6 +155,7 @@ _PLACEHOLDER = re.compile(
 _INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
 # Not `.values(`: that is a method call (`Object.values(row)`), SQL never has a dot before VALUES.
 _VALUES_OPEN = re.compile(r"(?<!\.)\bVALUES\b\s*\(", re.IGNORECASE)
+_STATEMENT_KEYWORD = re.compile(r"\bINSERT\b|(?<!\.)\bVALUES\b\s*\(", re.IGNORECASE)
 # Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it.
 # Every alternative can be matched in ONE way only (a line comment runs to the end of its line, a block
 # comment cannot contain `*/`): in a repeated group an ambiguous one backtracks exponentially, so a run of
@@ -173,6 +174,7 @@ _SQL_TOKENS = tuple(
 _Q_CLOSERS = {"[": "]", "(": ")", "{": "}", "<": ">"}
 _UNESCAPED_DQUOTE = re.compile(r'(?<!\\)"')
 _STRING_LITERAL = re.compile(r"'((?:''|\\.|[^'\\])*)'", re.DOTALL)
+_STRING_LITERAL_STANDARD = re.compile(r"'((?:''|[^'])*)'", re.DOTALL)
 _NUMBER = re.compile(r"(?<![\w.])[0-9][0-9.]*")
 
 
@@ -505,15 +507,45 @@ def _tuple_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tup
             return escaped, True, None
         return max(standard, escaped), True, (min(standard, escaped) if standard != escaped else None)
     chain_end, closed = _standard_chain_end(text, start, sql, unresolved)
-    return (max(chain_end, escaped) if escaped_kind == "semicolon" else chain_end), closed, None
+    if escaped_kind == "semicolon" and escaped > chain_end:
+        # The escaped reading may be phase-shifted (the text is standard SQL), and then its `;` lies in a LATER
+        # statement: the extension stops where the next statement begins.
+        chain_end = max(chain_end, _extension_bound(text, chain_end, escaped))
+    return chain_end, closed, None
+
+
+def _extension_bound(text: str, start: int, limit: int) -> int:
+    """``limit``, or the first ``INSERT`` or ``VALUES (`` that lies outside a string (standard quoting) in ``[start, limit)``."""
+    tokens = _SQL_TOKENS[0]
+    position = start
+    while position < limit:
+        token = tokens.search(text, position, limit)
+        gap_end = limit if token is None else token.start()
+        keyword = _STATEMENT_KEYWORD.search(text, position, gap_end)
+        if keyword is not None:
+            return keyword.start()
+        if token is None:
+            break
+        position = token.end()
+        if token.lastgroup == "delimiter":
+            delimiter = token.group("delimiter")
+            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position)
+            position = limit if found < 0 else found + 2
+    return limit
 
 
 def _has_data(tuple_text: str) -> bool:
-    """Whether a tuple holds a data literal: a quoted string of 4+ characters or a number of 5+ digits."""
-    if any(len(literal.group(1)) >= _MIN_DATA_STRING for literal in _STRING_LITERAL.finditer(tuple_text)):
-        return True
-    bare = _STRING_LITERAL.sub(" ", tuple_text)
-    return any(len(re.sub(r"[^0-9]", "", number.group())) >= _MIN_DATA_DIGITS for number in _NUMBER.finditer(bare))
+    """Whether a tuple holds a data literal: a quoted string of 4+ characters or a number of 5+ digits.
+
+    Read under both quoting conventions: it is data if EITHER finds such a literal.
+    """
+    for literals in (_STRING_LITERAL, _STRING_LITERAL_STANDARD):
+        if any(len(literal.group(1)) >= _MIN_DATA_STRING for literal in literals.finditer(tuple_text)):
+            return True
+        bare = literals.sub(" ", tuple_text)
+        if any(len(re.sub(r"[^0-9]", "", number.group())) >= _MIN_DATA_DIGITS for number in _NUMBER.finditer(bare)):
+            return True
+    return False
 
 
 def _tuples(text: str, start: int, shape_all: bool, sql: bool, unresolved: _Unresolved) -> Iterator[_Hit]:
@@ -559,9 +591,9 @@ def _values_hits(text: str, sql: bool) -> Iterator[_Hit]:
     read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
     resume = 0
     for insert in _INSERT.finditer(text):
-        if insert.start() < resume:
-            continue
-        position = insert.end()
+        # An INSERT inside a span already shaped is not skipped: its VALUES may come after the span end (a span
+        # can end in the middle of a statement), and the tuples that follow the span end must still be read.
+        position = max(insert.end(), resume)
         while True:
             if semicolon < position and semicolon != len(text):
                 semicolon = text.find(";", position)

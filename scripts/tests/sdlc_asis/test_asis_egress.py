@@ -1054,3 +1054,61 @@ def test_a_statement_end_that_neither_reading_finds_is_not_searched_again_for_ev
         r = redact(text, language=language)
         assert time.perf_counter() - started < 2, (name, language)
         assert r.text.count("\n") == text.count("\n")
+
+
+# ---------------------------------------------------------------------------
+# round 5 (R51): the extension of a span stops at the next statement; a literal counts in either reading
+# ---------------------------------------------------------------------------
+
+_FILES = "INSERT INTO files VALUES (1, 'C:\\temp\\')"
+_PEOPLE = "INSERT INTO people VALUES ('Mario Rossi', 'Via Roma 1; int 3'), ('Anna Bianchi', 'Via Dante 2')"
+_MORE = "INSERT INTO more VALUES ('Luca Verdi', 'Via Po 9; int 4'), ('Gina Neri', 'Via Arno 5')"
+_STANDARD_FILES = {
+    "sql: two statements": ("sql", _FILES + ";\n" + _PEOPLE + ";\n"),
+    "java: two statements in strings": ("java", _JAVA_CALL % _FILES + _JAVA_CALL % _PEOPLE),
+    "sql: three statements": ("sql", _FILES + ";\n" + _PEOPLE + ";\n" + _MORE + ";\n"),
+    "none: three statements": (None, _FILES + ";\n" + _PEOPLE + ";\n" + _MORE + ";\n"),
+    "java: three statements in strings": ("java", _JAVA_CALL % _FILES + _JAVA_CALL % _PEOPLE + _JAVA_CALL % _MORE),
+}
+_PERSONAL_5 = ("Mario", "Rossi", "Anna", "Bianchi", "Via ", "Luca", "Verdi", "Gina", "Neri", "int 3", "int 4")
+
+
+@pytest.mark.parametrize("name", list(_STANDARD_FILES))
+def test_a_shaped_span_does_not_swallow_the_next_statement_of_a_standard_sql_file(name):
+    language, text = _STANDARD_FILES[name]
+    r = redact(text, language=language)
+    assert not any(leak in r.text for leak in _PERSONAL_5), r.text
+    assert r.text.count("\n") == text.count("\n")
+    assert findings(r.text, language=language) == {}
+
+
+def test_the_exact_shape_of_two_statements_with_a_phase_shifted_escaped_reading():
+    text = _FILES + ";\n" + _PEOPLE + ";\n"
+    r = redact(text, language="sql")
+    # the span of the first statement is extended to the next INSERT (it swallows its `;`), and no further
+    assert r.text == "INSERT INTO files VALUES ‹VALUES›\nINSERT INTO people VALUES ‹VALUES›, ‹VALUES›;\n"
+
+
+@pytest.mark.parametrize("language", [None, "java"])
+def test_a_tuple_whose_only_literal_is_a_standard_string_ending_in_a_backslash_is_data(language):
+    text = "INSERT INTO t VALUES (94756), (' Mario Rossi\\')"
+    r = redact(text, language=language)
+    assert "Mario" not in r.text and "Rossi" not in r.text
+    assert findings(r.text, language=language) == {}
+    assert redact("VALUES ('a\\')", language=language).text == "VALUES ('a\\')"  # under 4 characters: not data
+
+
+def test_tuples_after_a_span_that_ends_inside_a_statement_are_still_read(monkeypatch):
+    # a span that swallows an INSERT keyword and ends before its VALUES: the tuples that follow are shaped (R51b)
+    text = "INSERT INTO a VALUES ('Mario Rossi');\nINSERT INTO b (c1, c2) VALUES ('BZ', 1), ('CD', 2);\n"
+    real = egress._tuple_end
+    first = text.index("('Mario")
+    cut = text.index("VALUES ('BZ'")
+
+    def tuple_end(source, start, sql, unresolved):
+        return (cut, True, None) if start == first else real(source, start, sql, unresolved)
+
+    monkeypatch.setattr(egress, "_tuple_end", tuple_end)
+    # one pass of the shaper (`redact` repeats passes, and the second would find the rest by itself)
+    starts = {hit.start for hit in egress._values_hits(text, sql=True)}
+    assert {first, text.index("('BZ'"), text.index("('CD'")} <= starts
