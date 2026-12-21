@@ -6,31 +6,56 @@ map (no claim without a resolvable anchor) is enforced here: a claim, or the lan
 cite facts of ``evidence.ndjson``, and a fact must anchor a span that exists and hashes as recorded.
 
 Reading never raises for an expected failure (missing, non-UTF-8 or unparsable file, malformed
-line, out-of-range locator, path escaping the project): each becomes a violation. A rule whose
-input could not be read at all is skipped, so one unreadable file gives one violation and not an
-avalanche of dependent ones; a single bad line does not skip anything. Lines that fail their
-schema still take part in the cross-file rules wherever their fields have a usable type.
+line, out-of-range locator, path escaping the project, checkout that cannot be read): each
+becomes a violation. A rule whose input could not be read at all is skipped, so one unreadable
+file gives one violation and not an avalanche of dependent ones; a single bad line does not skip
+anything. Lines that fail their schema still take part in the cross-file rules wherever their
+fields have a usable type.
+
+Facts anchored on client code (plan decisions DP8, DP9): a ``source_file`` of the form
+``@<repo_id>/<path>`` is verified on the git blob of ``<path>`` at the ``commit_pin`` that
+``landscape.yaml`` gives to ``<repo_id>``, found in ``<asis_checkouts_dir>/<repo_id>``; the working
+tree is never read. A repo outside ``perimeter.repos`` or a path absent at the pin is a
+``SPAN_FILE_MISSING`` of that fact. A checkout that cannot be read (absent, not a git repo, unknown
+commit, no pin) is ONE ``CHECKOUT_UNAVAILABLE`` for the repo, and its facts are not verified. When
+the landscape cannot be read, or has no usable repo list, those facts are skipped without a
+violation of their own: the landscape problem is already reported.
 
 Violation codes (a closed set, one per rule):
     MISSING_FILE, JSON, YAML, SCHEMA, REV_ORDER, FACT_UNKNOWN, FACT_ID_MISMATCH,
-    SPAN_FILE_MISSING, SPAN_OUT_OF_RANGE, SPAN_MISMATCH, ACCESS_EVIDENCE_NOT_AUTHORIZATION,
-    REPO_SET_DIVERGENCE, MANIFEST_PIN_MISMATCH, LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH.
+    SPAN_FILE_MISSING, SPAN_OUT_OF_RANGE, SPAN_MISMATCH, CHECKOUT_UNAVAILABLE,
+    ACCESS_EVIDENCE_NOT_AUTHORIZATION, REPO_SET_DIVERGENCE, MANIFEST_PIN_MISMATCH,
+    LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH.
 
 ``where`` is a project-relative path with forward slashes, plus ``:<line>`` for findings on one
-line of ``claims.jsonl`` or ``evidence.ndjson``.
+line of ``claims.jsonl`` or ``evidence.ndjson``. ``CHECKOUT_UNAVAILABLE`` has no line: it
+concerns every fact of one repo.
+
+Besides violations a check yields *notes* (see :class:`Report`): things worth saying that do not
+break any rule, such as a comparison that was skipped because its input is not configured.
 """
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 import yaml
 
+from .config import CHECKOUTS_DIR_KEY
 from .ledger import Row, project_last_rev, read_jsonl, revision_errors
+from .repos import RepoError, RepoSnapshot, snapshot_for
 from .schemas import validate_document
-from .spans import fact_id_for, file_sha256, normalize_text, span_sha256
+from .spans import (
+    fact_id_for,
+    file_sha256,
+    normalize_text,
+    span_sha256,
+    span_sha256_of_text,
+    split_repo_source,
+)
 
 MISSING_FILE = "MISSING_FILE"
 JSON = "JSON"
@@ -42,6 +67,7 @@ FACT_ID_MISMATCH = "FACT_ID_MISMATCH"
 SPAN_FILE_MISSING = "SPAN_FILE_MISSING"
 SPAN_OUT_OF_RANGE = "SPAN_OUT_OF_RANGE"
 SPAN_MISMATCH = "SPAN_MISMATCH"
+CHECKOUT_UNAVAILABLE = "CHECKOUT_UNAVAILABLE"
 ACCESS_EVIDENCE_NOT_AUTHORIZATION = "ACCESS_EVIDENCE_NOT_AUTHORIZATION"
 REPO_SET_DIVERGENCE = "REPO_SET_DIVERGENCE"
 MANIFEST_PIN_MISMATCH = "MANIFEST_PIN_MISMATCH"
@@ -61,6 +87,7 @@ _EXPLICIT_TAGS_DROPPED = frozenset(
     f"tag:yaml.org,2002:{name}" for name in ("int", "float", "timestamp", "binary", "omap", "pairs", "set")
 )
 _EVIDENCE_ENCODED_FIELDS = ("source_file", "locator", "span_sha256")
+ASIS_REPOS_NOTE = "asis_repos is not set in .sdlc-local.json: the repo-set comparison was skipped"
 
 
 @dataclass(frozen=True)
@@ -70,6 +97,14 @@ class Violation:
     code: str
     where: str
     message: str
+
+
+@dataclass(frozen=True)
+class Report:
+    """What ``check_project_report`` found: the ``violations`` (sorted, without duplicates) and the ``notes``."""
+
+    violations: list[Violation]
+    notes: list[str]
 
 
 class _LandscapeLoader(yaml.SafeLoader):
@@ -287,18 +322,10 @@ def _row_schema_violations(name: str, rows: list[Row], rel: str) -> list[Violati
     ]
 
 
-def _span_problem(layout: _Layout, source_file: str, locator: Any, recorded: Any) -> tuple[str, str] | None:
-    """``(code, message)`` if the span the fact anchors is missing, out of range or altered."""
-    name = f"source_file {source_file!r}"
-    target = layout.resolve_inside(source_file)
-    if target is None:
-        return SPAN_FILE_MISSING, f"{name} escapes the project or is not a valid path; it was not read"
-    if not target.is_file():
-        return SPAN_FILE_MISSING, f"{name} is not an existing file"
-    if not isinstance(locator, str):
-        return None  # the schema reports a locator of the wrong type
+def _hash_problem(name: str, locator: str, recorded: Any, compute: Callable[[], str]) -> tuple[str, str] | None:
+    """``(code, message)`` if ``compute()``, the hash of the span, fails or differs from ``recorded``."""
     try:
-        actual = span_sha256(target, locator)
+        actual = compute()
     except UnicodeDecodeError as exc:  # before ValueError, its base class
         return SPAN_MISMATCH, f"{name} is {_decode_problem(exc)}: the span hash cannot be recomputed"
     except ValueError as exc:
@@ -308,6 +335,126 @@ def _span_problem(layout: _Layout, source_file: str, locator: Any, recorded: Any
     if actual != recorded:
         return SPAN_MISMATCH, f"span {locator} of {name} hashes to {actual}, the fact records {recorded!r}"
     return None
+
+
+def _project_span_problem(
+    layout: _Layout, name: str, source_file: str, locator: Any, recorded: Any
+) -> tuple[str, str] | None:
+    """``_span_problem`` of a ``source_file`` that is a path relative to the project root."""
+    target = layout.resolve_inside(source_file)
+    if target is None:
+        return SPAN_FILE_MISSING, f"{name} escapes the project or is not a valid path; it was not read"
+    if not target.is_file():
+        return SPAN_FILE_MISSING, f"{name} is not an existing file"
+    if not isinstance(locator, str):
+        return None  # the schema reports a locator of the wrong type
+    return _hash_problem(name, locator, recorded, lambda: span_sha256(target, locator))
+
+
+class _CodeFacts:
+    """Verifies the facts anchored on client code, ``@<repo_id>/<path>``, on the blobs at the repo pins.
+
+    ``pins`` maps each id of ``perimeter.repos`` to its ``commit_pin`` (``None`` when it has none),
+    or is ``None`` when the landscape gives no usable repo list: every code fact is then skipped.
+    ``cfg`` holds the flat keys of ``.sdlc-local.json`` (``asis_checkouts_dir``). A snapshot is
+    opened the first time its repo is needed and kept until :meth:`close`; a repo whose checkout
+    cannot be opened is remembered with the reason, and each of its facts only counts as skipped.
+    """
+
+    def __init__(self, project_root: Path, pins: dict[str, str | None] | None, cfg: dict[str, str]) -> None:
+        self._project_root = project_root
+        self._pins = pins
+        self._cfg = cfg
+        self._snapshots: dict[str, RepoSnapshot] = {}
+        self._reasons: dict[str, str] = {}
+        self._skipped: Counter[str] = Counter()
+
+    def __enter__(self) -> "_CodeFacts":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        for snapshot in self._snapshots.values():
+            snapshot.close()
+        self._snapshots.clear()
+
+    def _snapshot(self, repo_id: str, pin: str | None) -> RepoSnapshot | None:
+        """The snapshot of ``repo_id`` at ``pin``, or ``None`` after recording why it is unavailable."""
+        if repo_id in self._snapshots:
+            return self._snapshots[repo_id]
+        if repo_id in self._reasons:
+            return None
+        if not pin:
+            self._reasons[repo_id] = f"no commit_pin in {LANDSCAPE_PATH}"
+            return None
+        try:
+            snapshot = snapshot_for(self._project_root, repo_id, pin, self._cfg)
+        except (RepoError, ValueError, OSError) as exc:  # ValueError: a blank asis_checkouts_dir
+            self._reasons[repo_id] = str(exc)
+            return None
+        try:  # a tree that cannot be listed (a non-UTF-8 path name...) makes the whole repo unavailable
+            snapshot.entries()
+        except (RepoError, ValueError, OSError) as exc:
+            snapshot.close()
+            self._reasons[repo_id] = str(exc)
+            return None
+        self._snapshots[repo_id] = snapshot
+        return snapshot
+
+    def span_problem(
+        self, name: str, repo_id: str, path: str, locator: Any, recorded: Any
+    ) -> tuple[str, str] | None:
+        """``(code, message)`` for one fact, or ``None`` when it holds or cannot be checked (see class)."""
+        if self._pins is None:
+            return None
+        if repo_id not in self._pins:
+            return SPAN_FILE_MISSING, (
+                f"{name} names repo {repo_id!r}, which is not in perimeter.repos of {LANDSCAPE_PATH}"
+            )
+        snapshot = self._snapshot(repo_id, self._pins[repo_id])
+        if snapshot is None:
+            self._skipped[repo_id] += 1
+            return None
+        try:
+            raw = snapshot.read_bytes(path)
+        except KeyError:
+            return SPAN_FILE_MISSING, f"{name} is not a file of commit {snapshot.commit[:12]} of repo {repo_id!r}"
+        except RepoError as exc:
+            return SPAN_FILE_MISSING, f"{name} cannot be read at the pinned commit: {exc}"
+        if not isinstance(locator, str):
+            return None  # the schema reports a locator of the wrong type
+        return _hash_problem(name, locator, recorded, lambda: span_sha256_of_text(normalize_text(raw), locator))
+
+    def unavailable(self) -> list[Violation]:
+        """One CHECKOUT_UNAVAILABLE per repo whose checkout could not be read, with its count of unverified facts."""
+        return [
+            Violation(
+                CHECKOUT_UNAVAILABLE,
+                EVIDENCE_PATH,
+                f"repo {repo_id!r}: {reason}; {self._skipped[repo_id]} fact(s) not verified",
+            )
+            for repo_id, reason in sorted(self._reasons.items())
+            if self._skipped[repo_id]
+        ]
+
+
+def _span_problem(
+    layout: _Layout, code_facts: _CodeFacts, source_file: str, locator: Any, recorded: Any
+) -> tuple[str, str] | None:
+    """``(code, message)`` if the span the fact anchors is missing, out of range or altered.
+
+    ``source_file`` starting with ``@`` is a code anchor (read at the repo pin, by ``code_facts``);
+    any other value is a path relative to the project root.
+    """
+    name = f"source_file {source_file!r}"
+    if not source_file.startswith("@"):
+        return _project_span_problem(layout, name, source_file, locator, recorded)
+    anchor = split_repo_source(source_file)
+    if anchor is None:
+        return SPAN_FILE_MISSING, f"{name} is not a valid '@<repo>/<path>' anchor; it was not read"
+    return code_facts.span_problem(name, anchor[0], anchor[1], locator, recorded)
 
 
 def _is_utf8_encodable(value: Any) -> bool:
@@ -321,7 +468,7 @@ def _is_utf8_encodable(value: Any) -> bool:
     return True
 
 
-def _fact_violations(layout: _Layout, row: Row) -> list[Violation]:
+def _fact_violations(layout: _Layout, code_facts: _CodeFacts, row: Row) -> list[Violation]:
     """FACT_ID_MISMATCH and the SPAN_* codes of one evidence line."""
     where = f"{EVIDENCE_PATH}:{row.line}"
     data = row.data
@@ -341,7 +488,7 @@ def _fact_violations(layout: _Layout, row: Row) -> list[Violation]:
                 FACT_ID_MISMATCH, where, f"fact_id {fact_id} is not derived from its anchor; expected {expected}"
             ))
     if isinstance(source_file, str):
-        problem = _span_problem(layout, source_file, locator, recorded)
+        problem = _span_problem(layout, code_facts, source_file, locator, recorded)
         if problem is not None:
             found.append(Violation(problem[0], where, problem[1]))
     return found
@@ -391,23 +538,39 @@ def _landscape_citation_violations(
     return found
 
 
-def _repo_set_violations(layout: _Layout, sdlc_local: Path | None, landscape: Any) -> list[Violation]:
-    """REPO_SET_DIVERGENCE (DP4): ``asis_repos`` of ``.sdlc-local.json`` against ``perimeter.repos``.
+class _SdlcLocal(NamedTuple):
+    """``.sdlc-local.json`` as read once: where it is, its keys, and the violations of reading it."""
 
-    Without an explicit path the default file is used only if it exists; an explicit one must.
-    A missing ``asis_repos`` key skips the comparison.
+    where: str
+    document: dict | None  # ``None``: the file exists (or was named) but could not be read as an object
+    problems: list[Violation]
+
+
+def _load_sdlc_local(layout: _Layout, sdlc_local: Path | None) -> _SdlcLocal:
+    """Read ``.sdlc-local.json`` (DP4): the default file if it exists, else an empty document.
+
+    An explicit path must exist.
     """
     explicit = sdlc_local is not None
     path = Path(sdlc_local) if explicit else layout.root / SDLC_LOCAL_NAME
-    if not explicit and not path.exists():
-        return []
     where = layout.rel(path)
+    if not explicit and not path.exists():
+        return _SdlcLocal(where, {}, [])
     document, problems = _load_json_file(path, where)
     if document is _UNREADABLE:
-        return problems
+        return _SdlcLocal(where, None, problems)
     if not isinstance(document, dict):
-        return [Violation(JSON, where, "expected a JSON object")]
-    if "asis_repos" not in document:
+        return _SdlcLocal(where, None, [Violation(JSON, where, "expected a JSON object")])
+    return _SdlcLocal(where, document, [])
+
+
+def _repo_set_violations(local: _SdlcLocal, landscape: Any) -> list[Violation]:
+    """REPO_SET_DIVERGENCE (DP4): ``asis_repos`` of ``.sdlc-local.json`` against ``perimeter.repos``.
+
+    A missing ``asis_repos`` key skips the comparison (``check_project_report`` says so in a note).
+    """
+    where, document = local.where, local.document
+    if document is None or "asis_repos" not in document:
         return []
     declared = document["asis_repos"]
     if not isinstance(declared, str):
@@ -519,27 +682,68 @@ def _index_facts(rows: list[Row] | None) -> dict[str, dict] | None:
     return {row.data["fact_id"]: row.data for row in rows if isinstance(row.data.get("fact_id"), str)}
 
 
-def check_project(project_root: Path | str, sdlc_local: Path | str | None = None) -> list[Violation]:
-    """Validate the as-is project under ``project_root`` and return its violations.
+def _landscape_pins(landscape: Any) -> dict[str, str | None] | None:
+    """Commit pin of each repo of ``perimeter.repos`` (``None``: it has none), or ``None`` without a usable repo list."""
+    if _landscape_repo_ids(landscape) is None:
+        return None
+    pins: dict[str, str | None] = {}
+    for item in _items(_perimeter(landscape), "repos"):
+        if isinstance(item.get("id"), str):
+            pins[item["id"]] = item["commit_pin"] if isinstance(item.get("commit_pin"), str) else None
+    return pins
 
-    ``sdlc_local`` is the ``.sdlc-local.json`` to compare ``asis_repos`` with; ``None`` means
-    ``<project_root>/.sdlc-local.json`` when it exists. The result is sorted by
-    ``(where, code)`` (then by message, for a stable order) and has no exact duplicates.
+
+def _checkout_config(local: _SdlcLocal, checkouts_dir: Path | str | None) -> dict[str, str]:
+    """The string keys of ``.sdlc-local.json``; ``checkouts_dir``, when given, replaces ``asis_checkouts_dir``.
+
+    The argument is a path as the caller wrote it: a relative one is relative to the current
+    directory, unlike the value of the key, which is relative to the project root.
+    """
+    cfg = {key: value for key, value in (local.document or {}).items() if isinstance(value, str)}
+    if checkouts_dir is not None:
+        cfg[CHECKOUTS_DIR_KEY] = str(Path(checkouts_dir).absolute())
+    return cfg
+
+
+def _evidence_violations(layout: _Layout, evidence: list[Row] | None, code_facts: _CodeFacts) -> list[Violation]:
+    """SCHEMA, FACT_ID_MISMATCH and SPAN_* of every evidence line (``None``: the file is unreadable)."""
+    if evidence is None:
+        return []
+    return [
+        *_row_schema_violations("evidence", evidence, EVIDENCE_PATH),
+        *(violation for row in evidence for violation in _fact_violations(layout, code_facts, row)),
+    ]
+
+
+def check_project_report(
+    project_root: Path | str,
+    sdlc_local: Path | str | None = None,
+    checkouts_dir: Path | str | None = None,
+) -> Report:
+    """Validate the as-is project under ``project_root``: its violations, and the notes.
+
+    ``sdlc_local`` is the ``.sdlc-local.json`` to read ``asis_repos`` and ``asis_checkouts_dir``
+    from; ``None`` means ``<project_root>/.sdlc-local.json`` when it exists. ``checkouts_dir``,
+    when given, is where the code repos are cloned and wins over ``asis_checkouts_dir`` (default
+    ``<project_root>/as-is/.checkouts``). The violations are sorted by ``(where, code)`` (then by
+    message, for a stable order) and have no exact duplicates. Every snapshot of a code repo is
+    closed before the function returns.
     """
     layout = _Layout.of(project_root)
     manifest, found = _load_json_file(layout.root / MANIFEST_PATH, MANIFEST_PATH)
     landscape, landscape_problems = _load_landscape(layout)
     claims, claims_problems = _load_ledger(layout, CLAIMS_PATH)
     evidence, evidence_problems = _load_ledger(layout, EVIDENCE_PATH)
-    found = [*found, *landscape_problems, *claims_problems, *evidence_problems]
+    local = _load_sdlc_local(layout, Path(sdlc_local) if sdlc_local is not None else None)
+    found = [*found, *landscape_problems, *claims_problems, *evidence_problems, *local.problems]
 
     if manifest is not _UNREADABLE:
         found += _document_schema_violations("manifest", manifest, MANIFEST_PATH)
     if landscape is not _UNREADABLE:
         found += _document_schema_violations("landscape", landscape, LANDSCAPE_PATH)
-    if evidence is not None:
-        found += _row_schema_violations("evidence", evidence, EVIDENCE_PATH)
-        found += [violation for row in evidence for violation in _fact_violations(layout, row)]
+    with _CodeFacts(layout.root, _landscape_pins(landscape), _checkout_config(local, checkouts_dir)) as code_facts:
+        found += _evidence_violations(layout, evidence, code_facts)
+        found += code_facts.unavailable()
     facts = _index_facts(evidence)
     if claims is not None:
         found += _row_schema_violations("claim", claims, CLAIMS_PATH)
@@ -547,5 +751,16 @@ def check_project(project_root: Path | str, sdlc_local: Path | str | None = None
     if facts is not None and landscape is not _UNREADABLE:
         found += _landscape_citation_violations(layout, landscape, facts)
     found += _manifest_violations(layout, manifest, landscape, claims)
-    found += _repo_set_violations(layout, Path(sdlc_local) if sdlc_local is not None else None, landscape)
-    return sorted(set(found), key=lambda violation: (violation.where, violation.code, violation.message))
+    found += _repo_set_violations(local, landscape)
+    violations = sorted(set(found), key=lambda violation: (violation.where, violation.code, violation.message))
+    asis_repos_missing = local.document is not None and "asis_repos" not in local.document
+    return Report(violations=violations, notes=[ASIS_REPOS_NOTE] if asis_repos_missing else [])
+
+
+def check_project(
+    project_root: Path | str,
+    sdlc_local: Path | str | None = None,
+    checkouts_dir: Path | str | None = None,
+) -> list[Violation]:
+    """The violations of ``check_project_report`` (same arguments), for callers that need no notes."""
+    return check_project_report(project_root, sdlc_local, checkouts_dir).violations

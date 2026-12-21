@@ -1,10 +1,12 @@
 """Command line of the as-is tooling.
 
     python plugins/sdlc-suite/scripts/sdlc-asis.py validate <project_root> [--sdlc-local PATH]
+                                                   [--checkouts-dir DIR]
 
 ``validate`` prints one ``CODE where: message`` line per violation, then ``OK`` or
-``N violation(s)``. Exit status: 0 no violations, 1 violations, 2 wrong arguments or a
-``project_root`` that is not a directory.
+``N violation(s)``, on stdout. Notes (things that are not violations, such as a skipped
+comparison) go to stderr as ``note: <text>``. Exit status: 0 no violations, 1 violations,
+2 wrong arguments or a ``project_root`` that is not a directory.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Sequence, TextIO
 
-from .rules import Violation, check_project
+from .rules import Violation, check_project_report
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -52,19 +54,30 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the .sdlc-local.json to compare asis_repos with "
         "(default: <project_root>/.sdlc-local.json if present)",
     )
+    validate.add_argument(
+        "--checkouts-dir",
+        metavar="DIR",
+        help="the folder that holds the clones of the code repos, one folder per repo id; a relative "
+        "path is relative to the current directory "
+        "(default: asis_checkouts_dir of .sdlc-local.json, else <project_root>/as-is/.checkouts)",
+    )
     return parser
 
 
-def _validate(project_root: str, sdlc_local: str | None) -> int:
+def _validate(project_root: str, sdlc_local: str | None, checkouts_dir: str | None) -> int:
     root = Path(project_root)
     if not root.is_dir():
         print(f"error: project root is not a directory: {project_root}", file=sys.stderr)
         return EXIT_USAGE
-    violations = check_project(root, Path(sdlc_local) if sdlc_local else None)
-    for violation in violations:
+    report = check_project_report(
+        root, Path(sdlc_local) if sdlc_local else None, Path(checkouts_dir) if checkouts_dir else None
+    )
+    for violation in report.violations:
         print(_format(violation))
-    print(f"{len(violations)} violation(s)" if violations else "OK")
-    return EXIT_VIOLATIONS if violations else EXIT_OK
+    print(f"{len(report.violations)} violation(s)" if report.violations else "OK")
+    for note in report.notes:
+        print(f"note: {_one_line(note)}", file=sys.stderr)
+    return EXIT_VIOLATIONS if report.violations else EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -72,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _force_utf8(sys.stdout)
     _force_utf8(sys.stderr)
     args = _build_parser().parse_args(argv)
-    return _validate(args.project_root, args.sdlc_local)
+    return _validate(args.project_root, args.sdlc_local, args.checkouts_dir)
 
 
 if __name__ == "__main__":

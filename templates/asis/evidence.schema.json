@@ -23,8 +23,11 @@
     },
     "source_file": {
       "type": "string",
-      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\.\\.).+$(?!\\n)",
-      "description": "Path relative to the project root: no leading slash, no drive letter, no '..'."
+      "anyOf": [
+        { "pattern": "^(?![@/])(?![A-Za-z]:)(?!.*\\.\\.)[^\\r\\n]+$(?!\\n)" },
+        { "pattern": "^@[A-Za-z0-9][A-Za-z0-9_.-]*/(?!/)(?!.*\\.\\.)[^\\r\\n]+$(?!\\n)" }
+      ],
+      "description": "Either a path relative to the project root (no leading slash or '@', no drive letter, no '..'), or '@<repo_id>/<path>': a file of a repo of perimeter.repos, read at the commit_pin of that repo (plan decision DP8). No line breaks in either form."
     },
     "locator": {
       "type": "string",

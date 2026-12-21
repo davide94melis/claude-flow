@@ -8,12 +8,14 @@ negative case pass for the wrong reason.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Callable
 
 import pytest
 
 from sdlc_asis import schemas
 from sdlc_asis.schemas import load_schema, validate_document
+from sdlc_asis.spans import split_repo_source
 
 Mutation = Callable[[dict], Any]
 
@@ -448,6 +450,55 @@ def test_evidence_schema(mutate: Mutation, needle: str | None) -> None:
     fact = copy.deepcopy(BASE_FACT)
     mutate(fact)
     _assert_verdict(validate_document("evidence", fact), needle)
+
+
+# `source_file` is a path of the project, or a code anchor `@<repo_id>/<path>` (plan decision DP8).
+SOURCE_FILE_FORMS = [
+    ("@of-legacy/be/src/A.java", True),
+    ("@app/src/A.java", True),
+    ("@a/b c/è.java", True),
+    ("as-is/discovery/x.md", True),
+    ("src/A.java", True),
+    ("@/abs", False),
+    ("@r/../x", False),
+    ("@r/a/../b", False),
+    ("@r", False),
+    ("@r/", False),
+    ("@r//x", False),
+    ("@r/a\r", False),
+    ("@r/a\n", False),
+    ("@-r/a", False),
+    ("@.r/a", False),
+    ("@r s/a", False),
+    ("@@r/a", False),
+    ("src/A.java\r", False),
+    ("src/A.java\n", False),
+    ("a\rb", False),
+    ("/src/A.java", False),
+    ("C:/src/A.java", False),
+    ("src/../A.java", False),
+    ("", False),
+    ("@", False),
+]
+
+
+@pytest.mark.parametrize("value,accepted", SOURCE_FILE_FORMS)
+def test_evidence_source_file_forms(value: str, accepted: bool) -> None:
+    errors = validate_document("evidence", {**BASE_FACT, "source_file": value})
+    if accepted:
+        assert errors == []
+    else:
+        assert any(message.startswith("at 'source_file':") for message in errors), errors
+
+
+@pytest.mark.parametrize("value,accepted", SOURCE_FILE_FORMS)
+def test_split_repo_source_follows_the_second_alternative_of_the_schema(value: str, accepted: bool) -> None:
+    """One grammar, two readers: the schema and ``spans.split_repo_source`` must not drift apart."""
+    code_pattern = load_schema("evidence")["properties"]["source_file"]["anyOf"][1]["pattern"]
+    in_schema = re.search(code_pattern, value) is not None
+    assert (split_repo_source(value) is not None) == in_schema
+    if value.startswith("@"):
+        assert in_schema == accepted
 
 
 # ---------------------------------------------------------------------------

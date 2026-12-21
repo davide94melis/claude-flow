@@ -690,6 +690,15 @@ def test_every_pattern_is_newline_safe_and_ascii_only(name: str) -> None:
         assert "\\d" not in pattern, pattern
 
 
+def test_probe_allowed_defaults_to_false_in_every_asset_section() -> None:
+    properties = load_schema("landscape")["properties"]["perimeter"]["properties"]
+    for array in ASSET_ARRAYS:
+        probe = properties[array]["items"]["properties"]["probe_allowed"]
+        assert probe["type"] == "boolean", array
+        assert probe["default"] is False, array
+        assert "Never true for production: invariant 4" in probe["description"], array
+
+
 def test_common_asset_fields_are_declared_identically_in_the_four_arrays() -> None:
     properties = load_schema("landscape")["properties"]["perimeter"]["properties"]
     items = {array: properties[array]["items"] for array in ASSET_ARRAYS}

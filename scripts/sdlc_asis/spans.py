@@ -12,6 +12,11 @@ and the span is ``"\\n".join(lines[a-1:b])`` (no trailing newline).
 
 Fact ids (plan decision DP1) derive from the anchor, so they are stable across refreshes
 and the validator can recompute them.
+
+Code anchors (plan decision DP8): a fact on client code has ``source_file`` equal to
+``@<repo_id>/<path in the repo>`` (POSIX path). A ``source_file`` that does not start with
+``@`` is relative to the project root. The ``@`` form is read from the git blob at the commit
+pin of the repo, never from the working tree (see ``rules`` and ``repos``).
 """
 from __future__ import annotations
 
@@ -23,6 +28,10 @@ from pathlib import Path
 # purpose: `\d` would accept other Unicode digits and `$` would accept a trailing newline.
 _LOCATOR_RE = re.compile(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?")
 _BOM = "\ufeff"
+# Same grammar as the second alternative of `source_file` in the evidence schema: `@<repo_id>/`,
+# then a path with no leading slash, no `..` and no line break. `fullmatch` on purpose: `$`
+# would accept a trailing newline.
+_REPO_SOURCE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_.-]*)/((?!/)(?!.*\.\.)[^\r\n]+)")
 
 
 def normalize_text(raw: bytes) -> str:
@@ -84,6 +93,18 @@ def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def span_sha256_of_text(text: str, locator: str) -> str:
+    """SHA-256 (hex) of the span of ``text`` addressed by ``locator``.
+
+    ``text`` must already be normalized (see ``normalize_text``): this is the hash of a span
+    whose text did not come from a file of the project, e.g. a git blob read at a commit pin.
+
+    Raises:
+        ValueError: the locator is malformed or out of range for the text.
+    """
+    return _sha256_hex(span_text(text, locator))
+
+
 def span_sha256(path: Path, locator: str) -> str:
     """SHA-256 (hex) of the span of the file at ``path`` addressed by ``locator``.
 
@@ -91,7 +112,7 @@ def span_sha256(path: Path, locator: str) -> str:
         UnicodeDecodeError: the file is not valid UTF-8.
         ValueError: the locator is malformed or out of range for the file.
     """
-    return _sha256_hex(span_text(normalize_text(Path(path).read_bytes()), locator))
+    return span_sha256_of_text(normalize_text(Path(path).read_bytes()), locator)
 
 
 def file_sha256(path: Path) -> str:
@@ -111,3 +132,22 @@ def fact_id_for(source_file: str, locator: str, span_sha: str) -> str:
     """
     digest = _sha256_hex(f"{source_file}\n{locator}\n{span_sha}")
     return f"f#{digest[:8]}"
+
+
+def repo_source(repo_id: str, path: str) -> str:
+    """The ``source_file`` of a fact anchored on ``path`` (POSIX) of the repo ``repo_id``: ``@<repo_id>/<path>``.
+
+    The grammar is not checked here: the validator does it (``split_repo_source`` says whether it holds).
+    """
+    return f"@{repo_id}/{path}"
+
+
+def split_repo_source(source_file: str) -> tuple[str, str] | None:
+    """``(repo_id, path)`` of a code anchor ``@<repo_id>/<path>``, or ``None`` if it is not one.
+
+    ``None`` means the string does not follow the grammar of the evidence schema: it names no
+    repo, or the path is empty, absolute, contains ``..`` or a line break. Anything that does not
+    start with ``@`` is a project-relative path and gives ``None`` as well.
+    """
+    match = _REPO_SOURCE_RE.fullmatch(source_file) if isinstance(source_file, str) else None
+    return (match.group(1), match.group(2)) if match is not None else None

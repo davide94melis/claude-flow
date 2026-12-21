@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_asis.rules import Violation, check_project
+from sdlc_asis import rules
+from sdlc_asis.repos import RepoError, RepoSnapshot
+from sdlc_asis.rules import Report, Violation, check_project, check_project_report
 from sdlc_asis.spans import fact_id_for, file_sha256, span_sha256
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "sdlc-asis.py"
@@ -27,6 +29,13 @@ INTERVIEW = "as-is/discovery/interviews/2026-11-20-architetto-neri.md"
 AUTHORIZATION = "as-is/discovery/authorizations/2026-11-18-accesso-ba-back-end.md"
 SDLC_LOCAL = ".sdlc-local.json"
 UNKNOWN_FACT = "f#00000000"
+ASIS_REPOS_NOTE = "asis_repos is not set in .sdlc-local.json: the repo-set comparison was skipped"
+# The code project of conftest.py (`make_code_project`): repo `app`, copied to the default checkouts folder.
+APP = "app"
+APP_CHECKOUT = "as-is/.checkouts/app"
+A_JAVA = "src/A.java"
+CRLF_JAVA = "src/Crlf.java"
+LATIN1_TEXT = "src/latin1.txt"
 _REMOVED_ENV = ("PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8")
 
 
@@ -115,6 +124,23 @@ def _refute(root: Path, refuted_by: list[str]) -> None:
     _append_claim_revision(
         root, status="refuted", refuted_by=refuted_by, refutation="Superseded by the authorization text."
     )
+
+
+def _code_fact_id(root: Path) -> str:
+    """Id of the fact of ``make_code_project`` that anchors ``@app/src/A.java`` (row 3 of the evidence)."""
+    return _rows(root, EVIDENCE)[2]["fact_id"]
+
+
+def _app_bytes(root: Path, path: str) -> bytes:
+    """What the checkout of ``app`` holds in its working tree: the content at the pin, until a test dirties it."""
+    return (root / APP_CHECKOUT / path).read_bytes()
+
+
+def _set_pin(root: Path, repo_id: str, old: str, new: str) -> None:
+    _edit_landscape(root, f"commit_pin: {old}", f"commit_pin: {new}")
+    manifest = _read_json(root, MANIFEST)
+    repos = [{**repo, "commit_pin": new} if repo["id"] == repo_id else repo for repo in manifest["repos"]]
+    _write_json(root, MANIFEST, {**manifest, "repos": repos})
 
 
 def _write_sdlc_local(root: Path, value: object, name: str = SDLC_LOCAL) -> Path:
@@ -746,6 +772,225 @@ def test_claims_that_are_not_declared_do_not_count(make_project):
 
 
 # ---------------------------------------------------------------------------
+# facts anchored on code: @<repo>/<path>, read at the commit pin (DP8, DP9)
+# ---------------------------------------------------------------------------
+
+
+def test_code_fact_verifies_against_the_pinned_blob(make_code_project):
+    root = make_code_project
+    assert _rows(root, EVIDENCE)[2]["source_file"] == "@app/src/A.java"
+    assert check_project(root) == []
+
+
+def test_code_fact_ignores_a_dirty_worktree(make_code_project):
+    root = make_code_project  # the blob at the pin is what counts, not what the working tree says now
+    (root / APP_CHECKOUT / A_JAVA).write_bytes(b"// edited and not committed\n")
+    (root / APP_CHECKOUT / "src/New.java").write_bytes(b"// untracked\n")
+    assert check_project(root) == []
+
+
+def test_code_fact_on_repo_outside_perimeter(make_code_project):
+    root = make_code_project
+    _rewrite_fact(root, _code_fact_id(root), source_file="@ghost/src/A.java")
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("SPAN_FILE_MISSING", f"{EVIDENCE}:3")]
+    assert "ghost" in violations[0].message and "perimeter.repos" in violations[0].message
+
+
+def test_code_fact_path_missing_at_pin(make_code_project, add_code_fact):
+    root = make_code_project  # a file that exists in the working tree only is not at the pin
+    (root / APP_CHECKOUT / "src/Later.java").write_bytes(b"package it.demo.app;\n")
+    add_code_fact(root, APP, "src/Later.java", "L1", b"package it.demo.app;\n")
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("SPAN_FILE_MISSING", f"{EVIDENCE}:4")]
+    assert "not a file of commit" in violations[0].message
+
+
+def test_code_fact_span_altered(make_code_project, add_code_fact):
+    root = make_code_project  # the recorded span is not the one the pinned blob has at that locator
+    add_code_fact(root, APP, A_JAVA, "L3", b"x\ny\npublic class Renamed {\n")
+    assert _found(root) == [("SPAN_MISMATCH", f"{EVIDENCE}:4")]
+
+
+def test_code_fact_hashes_the_normalized_blob(make_code_project, add_code_fact):
+    root = make_code_project
+    # The blob has a BOM and CRLF line ends: the recorded hash is on the normalized text, like for any file.
+    add_code_fact(root, APP, CRLF_JAVA, "L3", _app_bytes(root, CRLF_JAVA))
+    add_code_fact(root, APP, A_JAVA, "L9", b"1\n2\n3\n4\n5\n6\n7\n8\n9\n")  # the blob has 5 lines
+    add_code_fact(root, APP, LATIN1_TEXT, "L1", "caffè\n".encode("utf-8"))  # the blob is ISO-8859-1
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [
+        ("SPAN_OUT_OF_RANGE", f"{EVIDENCE}:5"),
+        ("SPAN_MISMATCH", f"{EVIDENCE}:6"),
+    ]
+    assert "not valid UTF-8" in violations[1].message
+
+
+def test_unavailable_checkout_is_one_violation_per_repo(make_code_project, add_code_fact):
+    root = make_code_project
+    for locator in ("L1", "L2"):
+        add_code_fact(root, APP, A_JAVA, locator, _app_bytes(root, A_JAVA))
+    _write_sdlc_local(root, {"asis_checkouts_dir": "nowhere"})  # the checkout is not where the config says
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("CHECKOUT_UNAVAILABLE", EVIDENCE)]
+    assert violations[0].message.startswith("repo 'app': ")
+    assert violations[0].message.endswith("; 3 fact(s) not verified")
+
+
+def test_a_pin_the_checkout_does_not_have_is_unavailable_too(make_code_project):
+    root = make_code_project
+    pin = _read_json(root, MANIFEST)["repos"][1]["commit_pin"]
+    _set_pin(root, APP, pin, "0123456789abcdef0123456789abcdef01234567")
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("CHECKOUT_UNAVAILABLE", EVIDENCE)]
+    assert "not found" in violations[0].message and "1 fact(s) not verified" in violations[0].message
+
+
+def test_a_repo_without_a_pin_is_unavailable(make_code_project):
+    root = make_code_project
+    pin = _read_json(root, MANIFEST)["repos"][1]["commit_pin"]
+    _edit_landscape(
+        root,
+        f"      commit_pin: {pin}\n      language: java\n      access: granted\n",
+        "      language: java\n      access: pending\n",
+    )
+    manifest = _read_json(root, MANIFEST)
+    _write_json(root, MANIFEST, {**manifest, "repos": manifest["repos"][:1]})
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("CHECKOUT_UNAVAILABLE", EVIDENCE)]
+    assert "no commit_pin" in violations[0].message
+
+
+def test_a_tree_that_cannot_be_listed_makes_the_repo_unavailable(make_code_project, monkeypatch):
+    root = make_code_project  # e.g. a Latin-1 file name: a RepoError of the whole tree, not one error per fact
+
+    def refuse(self):
+        raise RepoError("path name is not valid UTF-8: b'caff\\xe8.txt'")
+
+    closed: list[str] = []
+    real_close = RepoSnapshot.close
+    monkeypatch.setattr(RepoSnapshot, "entries", refuse)
+    monkeypatch.setattr(RepoSnapshot, "close", lambda self: (closed.append(self.checkout.name), real_close(self))[1])
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("CHECKOUT_UNAVAILABLE", EVIDENCE)]
+    assert "not valid UTF-8" in violations[0].message and "1 fact(s) not verified" in violations[0].message
+    assert closed == [APP]  # the snapshot that failed to list its tree is not leaked
+
+
+def test_checkouts_dir_flag_overrides_config(make_code_project, tmp_path):
+    root = make_code_project
+    real = root / "as-is/.checkouts"  # where the fixture put the checkout of `app`
+    _write_sdlc_local(root, {"asis_checkouts_dir": "nowhere"})  # relative: under the project root
+    assert [v.code for v in check_project(root)] == ["CHECKOUT_UNAVAILABLE"]  # the config is honored
+    assert check_project(root, checkouts_dir=real) == []  # the argument wins over the config
+    _write_sdlc_local(root, {"asis_checkouts_dir": str(real)})
+    assert check_project(root) == []  # an absolute value is used as it is
+    assert [v.code for v in check_project(root, checkouts_dir=tmp_path / "void")] == ["CHECKOUT_UNAVAILABLE"]
+
+
+def test_a_blank_checkouts_dir_in_the_config_is_unavailable_not_a_crash(make_code_project):
+    root = make_code_project
+    _write_sdlc_local(root, {"asis_checkouts_dir": " "})
+    violations = check_project(root)
+    assert [(v.code, v.where) for v in violations] == [("CHECKOUT_UNAVAILABLE", EVIDENCE)]
+    assert "asis_checkouts_dir" in violations[0].message
+
+
+@pytest.mark.parametrize(
+    ("landscape", "codes"),
+    [("perimeter: [unclosed\n", {"YAML"}), ("perimeter:\n  repos: not-a-list\n", {"SCHEMA"})],
+    ids=["unreadable", "no-repo-list"],
+)
+def test_code_facts_are_skipped_when_the_landscape_has_no_usable_repo_list(make_code_project, landscape, codes):
+    root = make_code_project  # the landscape problem is reported once; no avalanche of SPAN_* or CHECKOUT_*
+    _write_landscape(root, landscape)
+    assert {v.code for v in check_project(root)} == codes
+
+
+def test_malformed_code_anchor_is_never_read_as_a_project_path(make_code_project):
+    root = make_code_project  # `@app/../as-is/manifest.json` would resolve to a file of the project
+    sha = span_sha256(root / MANIFEST, "L1")
+    _rewrite_fact(
+        root, _code_fact_id(root), source_file="@app/../as-is/manifest.json", locator="L1", span_sha256=sha
+    )
+    violations = [v for v in check_project(root) if v.where == f"{EVIDENCE}:3"]
+    assert sorted(v.code for v in violations) == ["SCHEMA", "SPAN_FILE_MISSING"]
+    missing = next(v for v in violations if v.code == "SPAN_FILE_MISSING")
+    assert "not a valid '@<repo>/<path>' anchor" in missing.message
+
+
+def test_each_repo_is_opened_once_and_closed(make_code_project, add_code_fact, monkeypatch):
+    root = make_code_project
+    add_code_fact(root, APP, A_JAVA, "L1", _app_bytes(root, A_JAVA))
+    add_code_fact(root, APP, A_JAVA, "L2", _app_bytes(root, A_JAVA))
+    opened: list[str] = []
+    closed: list[str] = []
+    real_snapshot_for, real_close = rules.snapshot_for, RepoSnapshot.close
+
+    def counting_snapshot_for(project_root, repo_id, commit_pin, cfg):
+        opened.append(repo_id)
+        return real_snapshot_for(project_root, repo_id, commit_pin, cfg)
+
+    def counting_close(self):
+        closed.append(self.checkout.name)
+        real_close(self)
+
+    monkeypatch.setattr(rules, "snapshot_for", counting_snapshot_for)
+    monkeypatch.setattr(RepoSnapshot, "close", counting_close)
+    assert check_project(root) == []
+    assert (opened, closed) == ([APP], [APP])  # three facts, one snapshot
+
+
+# ---------------------------------------------------------------------------
+# check_project_report: violations and notes
+# ---------------------------------------------------------------------------
+
+
+def test_report_of_a_valid_project_notes_that_asis_repos_is_not_set(make_project):
+    report = check_project_report(make_project)
+    assert isinstance(report, Report)
+    assert report.violations == []
+    assert report.notes == [ASIS_REPOS_NOTE]
+
+
+@pytest.mark.parametrize("local", [{"engine": "x"}, {"asis_checkouts_dir": "c"}])
+def test_note_when_sdlc_local_has_no_asis_repos(make_project, local):
+    root = make_project
+    _write_sdlc_local(root, local)
+    assert check_project_report(root) == Report(violations=[], notes=[ASIS_REPOS_NOTE])
+
+
+def test_no_note_when_asis_repos_is_set(make_project):
+    root = make_project
+    _write_sdlc_local(root, {"asis_repos": "ba-back-end"})
+    assert check_project_report(root) == Report(violations=[], notes=[])
+
+
+def test_no_note_when_sdlc_local_cannot_be_read(make_project, tmp_path):
+    root = make_project  # the violation says it all
+    (root / SDLC_LOCAL).write_bytes(b"{not json")
+    report = check_project_report(root)
+    assert [(v.code, v.where) for v in report.violations] == [("JSON", SDLC_LOCAL)]
+    assert report.notes == []
+    missing = check_project_report(root, tmp_path / "nowhere.json")
+    assert [v.code for v in missing.violations] == ["MISSING_FILE"]
+    assert missing.notes == []
+
+
+def test_check_project_is_the_violations_of_the_report(make_project):
+    root = make_project
+    _edit_manifest(root, declared_claims=5)
+    violations = check_project(root)
+    assert violations and violations == check_project_report(root).violations
+
+
+def test_report_is_a_frozen_value():
+    report = Report(violations=[], notes=[])
+    with pytest.raises(AttributeError):
+        report.notes = ["x"]  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
 # command line
 # ---------------------------------------------------------------------------
 
@@ -764,12 +1009,19 @@ def _stdout_lines(result: subprocess.CompletedProcess) -> list[str]:
     return result.stdout.decode("utf-8").splitlines()
 
 
+def _stderr_lines(result: subprocess.CompletedProcess) -> list[str]:
+    return result.stderr.decode("utf-8").splitlines()
+
+
+NOTE_LINES = [f"note: {ASIS_REPOS_NOTE}"]  # what a project without `asis_repos` prints on stderr
+
+
 def test_cli_ok_output(make_project):
     result = _run_cli("validate", make_project)
     assert result.returncode == 0, result.stderr.decode("utf-8")
     assert _stdout_lines(result)[-1] == "OK"
     assert _stdout_lines(result) == ["OK"]
-    assert result.stderr == b""
+    assert _stderr_lines(result) == NOTE_LINES
 
 
 def test_cli_reports_invalid_json_line_with_line_number(make_project):
@@ -780,7 +1032,7 @@ def test_cli_reports_invalid_json_line_with_line_number(make_project):
     assert result.returncode == 1
     assert lines[0].startswith("JSON as-is/claims.jsonl:2: ")
     assert lines[-1] == "1 violation(s)"
-    assert result.stderr == b""
+    assert _stderr_lines(result) == NOTE_LINES
 
 
 def test_cli_missing_landscape_is_a_violation(make_project):
@@ -832,7 +1084,7 @@ def test_cli_reports_an_invalid_yaml_tag_as_a_violation_not_a_traceback(make_pro
     lines = _stdout_lines(result)
     assert result.returncode == 1
     assert b"Traceback" not in result.stderr
-    assert result.stderr == b""
+    assert _stderr_lines(result) == NOTE_LINES
     assert lines[0].startswith("YAML as-is/discovery/landscape.yaml: ")
     assert lines[-1] == "1 violation(s)"
 
@@ -868,7 +1120,7 @@ def test_cli_turns_unreadable_inputs_into_violations_not_tracebacks(make_project
     result = _run_cli("validate", root)
     lines = _stdout_lines(result)
     assert result.returncode == 1
-    assert result.stderr == b""
+    assert _stderr_lines(result) == NOTE_LINES
     assert lines[-1] == f"{len(lines) - 1} violation(s)"
     assert {line.split(" ", 1)[0] for line in lines[:-1]} >= {"JSON", "YAML", "SPAN_MISMATCH"}
 
@@ -878,3 +1130,31 @@ def test_launcher_works_from_any_working_directory(make_project, tmp_path):
     elsewhere.mkdir()
     result = _run_cli("validate", make_project, cwd=elsewhere)
     assert result.returncode == 0, result.stderr.decode("utf-8")
+
+
+def test_cli_prints_asis_repos_note_on_stderr(make_project):
+    result = _run_cli("validate", make_project)
+    assert result.returncode == 0
+    assert _stdout_lines(result)[-1] == "OK"
+    assert _stdout_lines(result) == ["OK"]  # the note is not part of the verdict
+    assert _stderr_lines(result) == [f"note: {ASIS_REPOS_NOTE}"]
+
+
+def test_cli_prints_no_note_when_asis_repos_is_set(make_project):
+    root = make_project
+    _write_sdlc_local(root, {"asis_repos": "ba-back-end"})
+    result = _run_cli("validate", root)
+    assert result.returncode == 0
+    assert result.stderr == b""
+
+
+def test_cli_checkouts_dir_option(make_code_project):
+    root = make_code_project
+    _write_sdlc_local(root, {"asis_checkouts_dir": "nowhere"})
+    without = _run_cli("validate", root)
+    assert without.returncode == 1
+    assert _stdout_lines(without)[0].startswith("CHECKOUT_UNAVAILABLE as-is/evidence.ndjson: repo 'app': ")
+    assert _stdout_lines(without)[-1] == "1 violation(s)"
+    with_flag = _run_cli("validate", root, "--checkouts-dir", root / "as-is/.checkouts")
+    assert with_flag.returncode == 0, with_flag.stdout.decode("utf-8")
+    assert _stdout_lines(with_flag) == ["OK"]

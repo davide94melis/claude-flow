@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,14 @@ from typing import Callable
 
 import pytest
 
-from sdlc_asis.spans import fact_id_for, file_sha256, span_sha256
+from sdlc_asis.spans import (
+    fact_id_for,
+    file_sha256,
+    normalize_text,
+    repo_source,
+    span_sha256,
+    span_sha256_of_text,
+)
 
 INTERVIEW = "as-is/discovery/interviews/2026-11-20-architetto-neri.md"
 AUTHORIZATION = "as-is/discovery/authorizations/2026-11-18-accesso-ba-back-end.md"
@@ -245,3 +253,123 @@ def git_repo_factory(tmp_path: Path) -> Callable[[list[tuple[str, dict[str, byte
         return repo, shas
 
     return build
+
+
+# ---------------------------------------------------------------------------
+# A project with a code repo in its perimeter: facts anchored on ``@app/...``
+# ---------------------------------------------------------------------------
+
+APP_REPO_ID = "app"
+APP_SOURCE = "src/A.java"  # L3 is "public class A {"
+APP_CRLF_SOURCE = "src/Crlf.java"  # committed with a BOM and CRLF line ends; its L3 is "public class Crlf {"
+APP_LATIN1_SOURCE = "src/latin1.txt"  # committed as ISO-8859-1: not UTF-8
+APP_FILES: dict[str, bytes] = {
+    APP_SOURCE: b"package it.demo.app;\n\npublic class A {\n    int total() { return 1; }\n}\n",
+    APP_CRLF_SOURCE: b"\xef\xbb\xbfpackage it.demo.app;\r\n\r\npublic class Crlf {\r\n}\r\n",
+    APP_LATIN1_SOURCE: b"caff\xe8\n",
+}
+APP_CHECKOUT = "as-is/.checkouts/app"  # the default `asis_checkouts_dir`, relative to the project root
+_APP_COMMIT_DATE = "2026-11-01T10:00:00"
+
+
+def code_fact(repo_id: str, path: str, locator: str, text: bytes) -> dict:
+    """An evidence fact anchoring ``locator`` of ``path`` in ``repo_id``; ``text`` is the content at the pin."""
+    source_file = repo_source(repo_id, path)
+    span_sha = span_sha256_of_text(normalize_text(text), locator)
+    return {
+        "fact_id": fact_id_for(source_file, locator, span_sha),
+        "source_file": source_file,
+        "locator": locator,
+        "span_sha256": span_sha,
+        "extractor": "regex",
+        "extractor_version": "1.0",
+        "method": "static-read",
+        "confidence": 0.9,
+        "human_verified": False,
+    }
+
+
+@pytest.fixture(scope="module")
+def app_repo_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """``(repo folder, commit sha)``: ONE pristine git repo for the whole test module.
+
+    A git call costs ~0.4 s here and a code project needs four to build its repo, so the tests
+    copy this folder instead of building a repo each (a copy of a repo is a repo, same sha).
+    """
+    repo = tmp_path_factory.mktemp("app-template")
+    _run_git(repo, ("init", "-q"))
+    for rel, content in APP_FILES.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    _run_git(repo, ("add", "-A"), date=_APP_COMMIT_DATE)
+    _run_git(repo, ("commit", "-q", "-m", "commit 1"), date=_APP_COMMIT_DATE)
+    return repo, _run_git(repo, ("rev-parse", "HEAD"))
+
+
+def _append_text(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    _write_bytes(root, rel, path.read_bytes().decode("utf-8") + text)
+
+
+def write_code_project(root: Path, repo: Path, commit: str) -> Path:
+    """Turn the valid project under ``root`` into one whose perimeter also holds the code repo ``app``.
+
+    ``repo`` is copied to ``<root>/as-is/.checkouts/app``. ``app`` joins ``perimeter.repos`` with
+    ``commit`` as its pin, a fact anchors ``@app/src/A.java`` L3, a claim cites it, and the
+    manifest pin and landscape hash are refreshed: the project has no violation.
+    """
+    shutil.copytree(repo, root / APP_CHECKOUT)
+    facts = [json.loads(line) for line in (root / "as-is/evidence.ndjson").read_text("utf-8").splitlines()]
+    authorization_fact_id = facts[1]["fact_id"]  # the access evidence of every repo of the fixture
+    _append_text(
+        root,
+        "as-is/discovery/landscape.yaml",
+        f"    - id: {APP_REPO_ID}\n"
+        "      url: https://git.example.com/ba/app.git\n"
+        f"      commit_pin: {commit}\n"
+        "      language: java\n"
+        "      access: granted\n"
+        f"      access_evidence: {authorization_fact_id}\n",
+    )
+    fact = code_fact(APP_REPO_ID, APP_SOURCE, "L3", APP_FILES[APP_SOURCE])
+    _append_text(root, "as-is/evidence.ndjson", _jsonl([fact]))
+    claim = {
+        "id": "AS-ARCH-002",
+        "rev": 1,
+        "statement": "La classe A è il punto di ingresso del modulo app.",
+        "kind": "design-recovery",
+        "status": "inferred",
+        "evidence": [fact["fact_id"]],
+    }
+    _append_text(root, "as-is/claims.jsonl", _jsonl([claim]))
+    manifest = json.loads((root / "as-is/manifest.json").read_text("utf-8"))
+    manifest["repos"].append({"id": APP_REPO_ID, "commit_pin": commit})
+    manifest["discovery"]["landscape_sha"] = file_sha256(root / "as-is/discovery/landscape.yaml")
+    _write_bytes(root, "as-is/manifest.json", json.dumps(manifest, indent=2) + "\n")
+    return root
+
+
+@pytest.fixture
+def make_code_project(make_project: Path, app_repo_template: tuple[Path, str]) -> Path:
+    """Root of a valid project whose perimeter holds the code repo ``app`` (see ``write_code_project``).
+
+    The fact is row 3 of ``as-is/evidence.ndjson``; the repo is a copy of the module's template.
+    """
+    repo, commit = app_repo_template
+    return write_code_project(make_project, repo, commit)
+
+
+@pytest.fixture
+def add_code_fact() -> Callable[[Path, str, str, str, bytes], dict]:
+    """``add_code_fact(root, repo_id, path, locator, text) -> fact``: append a code fact to the evidence of ``root``.
+
+    ``text`` is what the fact's span is computed from, whatever the repo really holds.
+    """
+
+    def add(root: Path, repo_id: str, path: str, locator: str, text: bytes) -> dict:
+        fact = code_fact(repo_id, path, locator, text)
+        _append_text(root, "as-is/evidence.ndjson", _jsonl([fact]))
+        return fact
+
+    return add

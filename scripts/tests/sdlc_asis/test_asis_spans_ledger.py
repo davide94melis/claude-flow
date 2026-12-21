@@ -18,8 +18,11 @@ from sdlc_asis.spans import (
     file_sha256,
     normalize_text,
     parse_locator,
+    repo_source,
     span_sha256,
+    span_sha256_of_text,
     span_text,
+    split_repo_source,
 )
 
 
@@ -181,6 +184,48 @@ def test_span_sha256_rejects_non_utf8_file(tmp_path):
         span_sha256(path, "L1")
     with pytest.raises(UnicodeDecodeError):
         file_sha256(path)
+
+
+def test_span_sha256_of_text_is_the_hash_of_the_span_text():
+    text = "a\nb\nc\n"
+    assert span_sha256_of_text(text, "L2-L3") == _sha("b\nc")
+    assert span_sha256_of_text(text, "L1") == _sha("a")
+
+
+def test_span_sha256_of_text_rejects_a_locator_out_of_range_or_malformed():
+    with pytest.raises(ValueError, match="out of range"):
+        span_sha256_of_text("a\nb\n", "L3")
+    with pytest.raises(ValueError, match="invalid locator"):
+        span_sha256_of_text("a\nb\n", "L0")
+
+
+def test_span_sha256_of_text_agrees_with_the_hash_of_the_file(tmp_path):
+    path = _write(tmp_path, "f.txt", b"\xef\xbb\xbfone\r\ntwo\r\nthree\r\n")
+    assert span_sha256(path, "L2-L3") == span_sha256_of_text(normalize_text(path.read_bytes()), "L2-L3")
+
+
+# ---------------------------------------------------------------------------
+# spans - code anchors (DP8)
+# ---------------------------------------------------------------------------
+
+
+def test_repo_source_and_split_repo_source_are_inverse():
+    assert repo_source("of-legacy", "be/src/A.java") == "@of-legacy/be/src/A.java"
+    assert split_repo_source("@of-legacy/be/src/A.java") == ("of-legacy", "be/src/A.java")
+    assert split_repo_source(repo_source("app", "src/with space/è.java")) == ("app", "src/with space/è.java")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["as-is/discovery/x.md", "", "@", "@r", "@r/", "@/abs", "@-r/a", "@r//x", "@r/../x", "@r/a/../b",
+     "@r/a\r", "@r/a\n", "@r s/a", "/@r/a", "@r:/a"],
+)
+def test_split_repo_source_gives_none_for_what_is_not_a_code_anchor(value):
+    assert split_repo_source(value) is None
+
+
+def test_split_repo_source_does_not_accept_a_trailing_newline():
+    assert split_repo_source("@r/a.java\n") is None  # `$` would have let it through
 
 
 # ---------------------------------------------------------------------------
