@@ -5,6 +5,10 @@
     python plugins/sdlc-suite/scripts/sdlc-asis.py apply <project_root> --proposals PATH --by NAME
                                                    [--accept all|ID,ID] [--date YYYY-MM-DD]
                                                    [--checkouts-dir DIR]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py repos <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py scan <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
+    python plugins/sdlc-suite/scripts/sdlc-asis.py select <project_root> --slices ID[,ID] --by NAME
+                                                   [--ranking A|B] [--date YYYY-MM-DD]
 
 ``validate`` prints one ``CODE where: message`` line per violation, then ``OK`` or
 ``N violation(s)``, on stdout. Notes (things that are not violations, such as a skipped
@@ -18,6 +22,20 @@ of a proposals file, all of them or the ones named by ``--accept``, and logs eve
 success it prints ``applied N proposal(s): ids`` and ``rejected M proposal(s): ids`` on stdout and
 exits 0. Exit status 1 means the apply was refused or undone, with ``error: <reason>`` on stderr and
 the project untouched; 2 means wrong arguments or a ``project_root`` that is not a directory.
+
+``repos`` prints one TSV line per repo to clone, ``id  url  commit_pin  checkout path  status`` (``ok``,
+``missing``, ``commit-missing`` or ``git-missing``), and exits 0 whatever the statuses are (2 only for a
+``project_root`` that is not a directory). The clone itself is made by the skill.
+
+``scan`` runs phase 1 (see ``scan``): it prints ``scanned N slice(s), K proposal(s)`` and one
+``wrote <path>`` line per file on stdout, and each warning as ``warning: <text>`` on stderr. Exit status: 0 done;
+1 refused (the perimeter fails the gate, a measurement file would change), with ``error: <reason>`` on stderr;
+2 wrong arguments, a ``project_root`` that is not a directory, or an environment that cannot serve the scan
+(a checkout or git is missing). In both failures the project is untouched.
+
+``select`` records the slices a person chose in ``as-is/slice-selection.json`` and prints its path. Exit status:
+0 written; 1 refused (an unknown or not purchasable slice, a bad date or ranking), with ``error: <reason>`` on
+stderr; 2 wrong arguments or a ``project_root`` that is not a directory.
 """
 from __future__ import annotations
 
@@ -28,6 +46,7 @@ from pathlib import Path
 from typing import Sequence, TextIO
 
 from .rules import Violation, check_project_report
+from .scan import ScanEnvironmentError, ScanRefused, repo_status, scan, select
 from .writer import ApplyError, apply_proposals, validate_date
 
 EXIT_OK = 0
@@ -75,9 +94,16 @@ def _date_arg(value: str) -> str:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+def _slices_arg(value: str) -> list[str]:
+    ids = [part.strip() for part in value.split(",") if part.strip()]
+    if not ids:
+        raise argparse.ArgumentTypeError("expected a comma-separated list of slice ids")
+    return ids
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdlc-asis", description="Tooling of the as-is map.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{validate,apply,repos,scan,select}")
     validate = commands.add_parser("validate", help="check the as-is project under <project_root>")
     validate.add_argument("project_root", help="folder that contains as-is/")
     validate.add_argument(
@@ -117,17 +143,50 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="the folder that holds the clones of the code repos, as for validate",
     )
+    for name, summary in (
+        ("repos", "list the repos to clone and the state of their checkouts"),
+        ("scan", "phase 1: inventory, raw graph, slice metrics, the two rankings and slice-plan.md"),
+    ):
+        phase = commands.add_parser(name, help=summary)
+        phase.add_argument("project_root", help="folder that contains as-is/")
+        phase.add_argument(
+            "--sdlc-local", metavar="PATH", help="the .sdlc-local.json to read (default: <project_root>/.sdlc-local.json)"
+        )
+        phase.add_argument(
+            "--checkouts-dir",
+            metavar="DIR",
+            help="the folder that holds the clones of the code repos, as for validate",
+        )
+    choose = commands.add_parser("select", help="record the slices a person chose for the next phases")
+    choose.add_argument("project_root", help="folder that contains as-is/")
+    choose.add_argument("--slices", required=True, type=_slices_arg, metavar="ID[,ID]", help="slice ids, <repo>:<module>")
+    choose.add_argument("--by", required=True, metavar="NAME", help="who decides; written to the selection")
+    choose.add_argument(
+        "--ranking", default="A", choices=("A", "B"), help="the ranking the choice was made on (default: A)"
+    )
+    choose.add_argument("--date", type=_date_arg, metavar="YYYY-MM-DD", help="date of the decision (default: today)")
     return parser
 
 
-def _validate(project_root: str, sdlc_local: str | None, checkouts_dir: str | None) -> int:
-    root = Path(project_root)
-    if not root.is_dir():
-        print(f"error: project root is not a directory: {project_root}", file=sys.stderr)
-        return EXIT_USAGE
-    report = check_project_report(
-        root, Path(sdlc_local) if sdlc_local else None, Path(checkouts_dir) if checkouts_dir else None
+def _paths(args: argparse.Namespace) -> tuple[Path | None, Path | None]:
+    """``(--sdlc-local, --checkouts-dir)`` as paths, ``None`` when not given."""
+    return (
+        Path(args.sdlc_local) if args.sdlc_local else None,
+        Path(args.checkouts_dir) if args.checkouts_dir else None,
     )
+
+
+def _not_a_directory(project_root: str) -> int:
+    print(f"error: project root is not a directory: {project_root}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _validate(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    report = check_project_report(root, sdlc_local, checkouts_dir)
     for violation in report.violations:
         print(_format(violation))
     print(f"{len(report.violations)} violation(s)" if report.violations else "OK")
@@ -152,8 +211,7 @@ def _ids(ids: list[str]) -> str:
 def _apply(args: argparse.Namespace) -> int:
     root = Path(args.project_root)
     if not root.is_dir():
-        print(f"error: project root is not a directory: {args.project_root}", file=sys.stderr)
-        return EXIT_USAGE
+        return _not_a_directory(args.project_root)
     try:
         result = apply_proposals(
             root,
@@ -171,14 +229,66 @@ def _apply(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _repos(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    try:
+        rows = repo_status(root, sdlc_local=sdlc_local, checkouts_dir=checkouts_dir)
+    except ScanRefused as exc:  # no landscape to read: no line, the reason on stderr, and still exit 0
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_OK
+    for row in rows:
+        print("\t".join(row))
+    return EXIT_OK
+
+
+def _scan(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    sdlc_local, checkouts_dir = _paths(args)
+    try:
+        result = scan(root, sdlc_local=sdlc_local, checkouts_dir=checkouts_dir)
+    except ScanRefused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    except ScanEnvironmentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"scanned {result.slices} slice(s), {result.proposals} proposal(s)")
+    for path in result.written:
+        print(f"wrote {path}")
+    for warning in result.warnings:
+        print(f"warning: {_one_line(warning)}", file=sys.stderr)
+    return EXIT_OK
+
+
+def _select(args: argparse.Namespace) -> int:
+    root = Path(args.project_root)
+    if not root.is_dir():
+        return _not_a_directory(args.project_root)
+    try:
+        path = select(
+            root, args.slices, decided_by=args.by, ranking=args.ranking, date=args.date or date.today().isoformat()
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    print(f"wrote {path.relative_to(root).as_posix()}")
+    return EXIT_OK
+
+
+_COMMANDS = {"validate": _validate, "apply": _apply, "repos": _repos, "scan": _scan, "select": _select}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return the exit status (argparse exits 2 itself on bad usage)."""
     _force_utf8(sys.stdout)
     _force_utf8(sys.stderr)
     args = _build_parser().parse_args(argv)
-    if args.command == "apply":
-        return _apply(args)
-    return _validate(args.project_root, args.sdlc_local, args.checkouts_dir)
+    return _COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":

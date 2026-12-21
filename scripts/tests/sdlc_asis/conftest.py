@@ -374,3 +374,135 @@ def add_code_fact() -> Callable[[Path, str, str, str, bytes], dict]:
         return fact
 
     return add
+
+
+# ---------------------------------------------------------------------------
+# A project to scan: two code repos, a known churn history and two criticality claims
+# ---------------------------------------------------------------------------
+
+SCAN_REPO_ID = "ba-back-end"  # the repo the base project already lists, now with a checkout and a real pin
+SCAN_CHECKOUT = "as-is/.checkouts/ba-back-end"
+SCAN_MODULE_A = "it.demo.a"  # 5 commits in the window
+SCAN_MODULE_B = "it.demo.b"  # 1 commit in the window
+SCAN_SESSION = "2026-11-20-architetto-neri"  # the interview of the base project: a clean transcript
+_SCAN_A_JAVA = "src/main/java/it/demo/a/A.java"
+_SCAN_B_JAVA = "src/main/java/it/demo/b/B.java"
+_SCAN_DATES = (
+    "2026-10-20T10:00:00", "2026-10-25T10:00:00", "2026-10-30T10:00:00", "2026-11-05T10:00:00", "2026-11-10T10:00:00",
+)
+_SCAN_B_BODY = (
+    b"package it.demo.b;\n\npublic class B {\n"
+    b"    int twice(int n) { if (n < 0) { return 0; } return n * 2; }\n}\n"
+)
+
+
+def _scan_a_body(revision: int) -> bytes:
+    return (
+        "package it.demo.a;\n\nimport it.demo.b.B;\n\npublic class A {\n"
+        "    int run(int n) {\n"
+        "        if (n > 0 && n < 10) { return new B().twice(n); }\n"
+        "        for (int i = 0; i < n; i++) { n--; }\n"
+        f"        return n; // revision {revision}\n"
+        "    }\n}\n"
+    ).encode("utf-8")
+
+
+def _fast_import_stream(commits: list[tuple[str, dict[str, bytes]]]) -> bytes:
+    """A ``git fast-import`` stream: linear history on ``main``, ``(iso date, {path: content})`` per commit."""
+    out = bytearray()
+    for number, (date, files) in enumerate(commits, start=1):
+        stamp = f"{int(datetime.fromisoformat(date).replace(tzinfo=timezone.utc).timestamp())} +0000"
+        message = f"commit {number}\n".encode("ascii")
+        out += b"commit refs/heads/main\n"
+        out += f"author {_GIT_IDENTITY['GIT_AUTHOR_NAME']} <{_GIT_IDENTITY['GIT_AUTHOR_EMAIL']}> {stamp}\n".encode()
+        out += f"committer {_GIT_IDENTITY['GIT_COMMITTER_NAME']} <{_GIT_IDENTITY['GIT_COMMITTER_EMAIL']}> {stamp}\n".encode()
+        out += b"data %d\n" % len(message) + message
+        for path, content in files.items():
+            out += f"M 100644 inline {path}\n".encode() + b"data %d\n" % len(content) + content + b"\n"
+        out += b"\n"
+    return bytes(out)
+
+
+@pytest.fixture(scope="module")
+def scan_repo_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """``(repo folder, head sha)``: ONE git repo with a known churn, built once per test module.
+
+    Package ``it.demo.a`` (``A`` imports ``B``) is touched by 5 commits, ``it.demo.b`` by 1 (the
+    first), all within 90 days of the head. Built with one ``git fast-import`` (a git call costs ~0.4 s).
+    """
+    repo = tmp_path_factory.mktemp("scan-template")
+    _run_git(repo, ("init", "-q"))
+    commits = [(_SCAN_DATES[0], {_SCAN_A_JAVA: _scan_a_body(1), _SCAN_B_JAVA: _SCAN_B_BODY})]
+    commits += [(date, {_SCAN_A_JAVA: _scan_a_body(number)}) for number, date in enumerate(_SCAN_DATES[1:], start=2)]
+    _run_git(repo, ("fast-import", "--quiet"), stdin=_fast_import_stream(commits))
+    return repo, _run_git(repo, ("rev-parse", "HEAD"))
+
+
+def _criticality_claim(claim_id: str, module: str, fact_id: str) -> dict:
+    return {
+        "id": claim_id,
+        "rev": 1,
+        "statement": f"Il modulo {module} è il più critico.",
+        "kind": "declared",
+        "status": "declared",
+        "evidence": [fact_id],
+        "scope": {"modules": [module]},
+        "topic": "criticality",
+        "declared_by": {
+            "kind": "person",
+            "role": "solution-architect",
+            "name": "Neri",
+            "date": "2026-11-20",
+            "session": SCAN_SESSION,
+        },
+        "criticality": 3,
+    }
+
+
+def write_scan_project(root: Path, repo: Path, commit: str) -> Path:
+    """Turn the code project under ``root`` into one a scan can read, and return ``root``.
+
+    ``repo`` (the churn repo) becomes the checkout of ``ba-back-end`` and its ``commit`` the pin of that
+    repo; two declared criticality-3 claims, ``AS-CRIT-001`` on ``it.demo.a`` and ``AS-CRIT-002`` on
+    ``it.demo.b``, join the ledger, and the manifest follows. The project has no violation.
+    """
+    shutil.copytree(repo, root / SCAN_CHECKOUT)
+    landscape = (root / "as-is/discovery/landscape.yaml").read_text("utf-8")
+    assert f"commit_pin: {_COMMIT_PIN}" in landscape
+    _write_bytes(root, "as-is/discovery/landscape.yaml", landscape.replace(_COMMIT_PIN, commit))
+    interview_fact_id = json.loads((root / "as-is/evidence.ndjson").read_text("utf-8").splitlines()[0])["fact_id"]
+    claims = [
+        _criticality_claim("AS-CRIT-001", SCAN_MODULE_A, interview_fact_id),
+        _criticality_claim("AS-CRIT-002", SCAN_MODULE_B, interview_fact_id),
+    ]
+    _append_text(root, "as-is/claims.jsonl", _jsonl(claims))
+    manifest = json.loads((root / "as-is/manifest.json").read_text("utf-8"))
+    manifest["repos"][0]["commit_pin"] = commit
+    manifest["discovery"]["landscape_sha"] = file_sha256(root / "as-is/discovery/landscape.yaml")
+    manifest["discovery"]["declared_claims"] = 3
+    manifest["discovery"]["unverified_declared"] = 3
+    _write_bytes(root, "as-is/manifest.json", json.dumps(manifest, indent=2) + "\n")
+    return root
+
+
+@pytest.fixture(scope="module")
+def build_scan_project(
+    app_repo_template: tuple[Path, str], scan_repo_template: tuple[Path, str]
+) -> Callable[[Path], Path]:
+    """``build_scan_project(folder) -> root``: a whole scan project under ``folder`` (not yet scanned).
+
+    For module-scoped fixtures that scan once and let the tests copy the result; ``make_scan_project``
+    is the same project for a test that needs it unscanned.
+    """
+
+    def build(folder: Path) -> Path:
+        root = write_code_project(write_project(folder), *app_repo_template)
+        return write_scan_project(root, *scan_repo_template)
+
+    return build
+
+
+@pytest.fixture
+def make_scan_project(make_code_project: Path, scan_repo_template: tuple[Path, str]) -> Path:
+    """Root of a valid, unscanned project: ``make_code_project`` plus the churn repo and two criticality claims."""
+    return write_scan_project(make_code_project, *scan_repo_template)
