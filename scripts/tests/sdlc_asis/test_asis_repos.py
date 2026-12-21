@@ -21,7 +21,7 @@ from sdlc_asis.config import (
     read_sdlc_local,
     usd_per_mtok,
 )
-from sdlc_asis.repos import RepoError, RepoSnapshot, TreeEntry, snapshot_for
+from sdlc_asis.repos import RepoError, RepoSnapshot, TreeEntry, _isolated_env, snapshot_for
 
 PIN = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
 FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -389,6 +389,91 @@ def test_missing_git_executable_raises_repo_error(git_repo_factory, tmp_path, mo
 
     with pytest.raises(RepoError, match="executable"):
         RepoSnapshot(repo, shas[0])
+
+
+# ---------------------------------------------------------------------------
+# RepoSnapshot - hardening (ruling R28): shallow and partial clones, shadowed pins
+# ---------------------------------------------------------------------------
+
+
+def test_a_shallow_clone_is_refused(tmp_path, git_repo_factory, git_run):
+    # A shallow boundary commit looks like a root commit that touches every file: it would
+    # silently inflate every churn figure, so the repo is refused, naming the checkout.
+    repo, shas = git_repo_factory([(_when(2), {"a.txt": b"1\n"}), (_when(1), {"a.txt": b"2\n"})])
+    shallow = tmp_path / "shallow-clone"
+    git_run(repo, "clone", "-q", "--no-local", "--depth", "1", str(repo), str(shallow))  # --no-local: a local clone ignores --depth
+    assert git_run(shallow, "rev-parse", "--is-shallow-repository") == "true"  # the fixture is what it claims
+
+    with pytest.raises(RepoError, match="shallow") as refused:
+        RepoSnapshot(shallow, shas[-1])
+    assert "full clone" in str(refused.value)
+    assert str(shallow) in str(refused.value)
+    with pytest.raises(RepoError, match="shallow"):
+        RepoSnapshot(shallow, shas[0])  # even a pin the shallow clone lacks: the cause is the clone, not the pin
+    with RepoSnapshot(repo, shas[-1]) as full:  # the full repo it came from is fine
+        assert full.commit == shas[-1]
+
+
+def test_the_isolated_env_forbids_lazy_fetch_whatever_the_caller_sets(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_NO_LAZY_FETCH", "0")
+
+    assert _isolated_env(tmp_path)["GIT_NO_LAZY_FETCH"] == "1"
+
+
+def test_a_partial_clone_never_fetches_a_missing_blob(tmp_path, git_repo_factory, git_run):
+    # Reading must not write into the checkout (invariant 4): a blob the partial clone lacks is
+    # reported missing, never fetched from the promisor remote.
+    repo, shas = git_repo_factory([(_when(1), {"a.txt": b"1\n"})])
+    git_run(repo, "config", "uploadpack.allowFilter", "true")
+    git_run(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    partial = tmp_path / "partial-clone"
+    git_run(repo, "clone", "-q", "--no-local", "--no-checkout", "--filter=blob:none", str(repo), str(partial))
+    before = git_run(partial, "count-objects", "-v")
+
+    with RepoSnapshot(partial, shas[0]) as snap:
+        assert [entry.path for entry in snap.entries()] == ["a.txt"]  # trees come with a blob:none clone
+        with pytest.raises(RepoError, match="missing"):
+            snap.read_bytes("a.txt")
+
+    assert git_run(partial, "count-objects", "-v") == before
+
+
+def test_a_branch_named_like_the_abbreviated_pin_cannot_shadow_the_commit(git_repo_factory, git_run):
+    repo, shas = git_repo_factory([(_when(2), {"a.txt": b"1\n"}), (_when(1), {"a.txt": b"2\n"})])
+    abbreviation = shas[0][:7]
+    git_run(repo, "branch", abbreviation, shas[1])  # a ref named like the abbreviation of ANOTHER commit
+
+    with pytest.raises(RepoError, match="does not start with") as refused:
+        RepoSnapshot(repo, abbreviation)
+    assert abbreviation in str(refused.value)
+    with pytest.raises(RepoError, match="does not start with"):
+        RepoSnapshot(repo, abbreviation.upper())
+    with RepoSnapshot(repo, shas[0]) as full, RepoSnapshot(repo, shas[1][:8]) as other:
+        assert full.commit == shas[0]  # a full id is never shadowed
+        assert other.commit == shas[1]
+
+
+def test_read_classified_gives_the_kind_and_the_bytes_with_one_blob_read(git_repo_factory, monkeypatch):
+    repo, shas = git_repo_factory([
+        (_when(1), {"t.txt": "caffè\r\n".encode("utf-8"), "l1.txt": b"caff\xe8", "b.bin": b"a\x00b"}),
+    ])
+    reads: list[str] = []
+    original = RepoSnapshot._read_blob
+
+    def counting(self, sha):
+        reads.append(sha)
+        return original(self, sha)
+
+    monkeypatch.setattr(RepoSnapshot, "_read_blob", counting)
+
+    with RepoSnapshot(repo, shas[0]) as snap:
+        assert snap.read_classified("t.txt") == ("text", "caffè\r\n".encode("utf-8"))  # raw bytes: no normalization
+        assert snap.read_classified("l1.txt") == ("non-utf8", b"caff\xe8")
+        assert snap.read_classified("b.bin") == ("binary", b"a\x00b")
+        with pytest.raises(KeyError):
+            snap.read_classified("nope.txt")
+
+    assert len(reads) == 3
 
 
 # ---------------------------------------------------------------------------

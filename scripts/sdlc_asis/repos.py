@@ -7,9 +7,11 @@ to CRLF, cannot change a hash. A :class:`RepoSnapshot` lists the tree with ``git
 
 Every git call runs in an isolated environment: no ``GIT_*`` variable of the caller, no system or
 global configuration (``GIT_CONFIG_NOSYSTEM``, ``GIT_CONFIG_GLOBAL``; the latter needs git 2.32
-or later), no prompt, ``LC_ALL=C``, ``core.quotepath=off``, and git is not allowed to look for a
-repository above the checkout folder. No command here writes into a checkout: the clone itself
-is made by the skill, not by this package.
+or later), no prompt, ``LC_ALL=C``, ``core.quotepath=off``, no lazy fetch (``GIT_NO_LAZY_FETCH``:
+a partial clone reports a missing blob instead of downloading it into the checkout) and git is not
+allowed to look for a repository above the checkout folder. No command here writes into a checkout:
+the clone itself is made by the skill, not by this package. A shallow clone is refused: its
+boundary commit looks like a root commit that touches every file, which would inflate every churn.
 
 Paths are the exact path names of the tree, POSIX style, decoded as UTF-8. A repo with a path
 name that is not valid UTF-8 cannot be listed: that is a :class:`RepoError`, not a silent
@@ -64,6 +66,7 @@ def _isolated_env(ceiling: Path) -> dict[str, str]:
         GIT_CONFIG_GLOBAL=os.devnull,
         GIT_TERMINAL_PROMPT="0",
         GIT_OPTIONAL_LOCKS="0",
+        GIT_NO_LAZY_FETCH="1",  # git 2.44+: a partial clone must never fetch (invariant 4: read-only)
         GIT_CEILING_DIRECTORIES=str(ceiling),
         LC_ALL="C",
     )
@@ -117,7 +120,9 @@ class RepoSnapshot:
 
     Raises:
         RepoError: ``checkout`` is not a folder, git is not installed, the folder is not a git
-            repo of its own, ``commit`` is not a hex id or names no commit of the repo.
+            repo of its own, the repo is a shallow clone (a full clone is required), ``commit`` is
+            not a hex id, names no commit of the repo, or resolves to a commit whose id does not
+            start with it (a branch or tag named like the abbreviation shadows the commit).
     """
 
     def __init__(self, checkout: Path, commit: str) -> None:
@@ -135,13 +140,28 @@ class RepoSnapshot:
         self._entries: tuple[TreeEntry, ...] | None = None
         self._index: dict[str, TreeEntry] = {}
 
-        done = self._run("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}", check=False)
-        if done.returncode == 0:
-            self.commit = done.stdout.decode("ascii").strip()
-        elif done.returncode == 1:
-            raise RepoError(f"commit {commit} not found in {self.checkout}")
-        else:
+        # ONE call answers "is it shallow?" (first line) and "which commit?" (second line): a git
+        # call costs ~0.4 s on Windows. `--verify --quiet` exits 1, after the first line, for an unknown commit.
+        done = self._run("rev-parse", "--is-shallow-repository", "--verify", "--quiet", f"{commit}^{{commit}}", check=False)
+        answer = done.stdout.decode("ascii", errors="replace").split()
+        if done.returncode not in (0, 1):
             raise RepoError(self._failure("rev-parse", done))
+        if answer[:1] == ["true"]:
+            raise RepoError(
+                f"{self.checkout} is a shallow clone: a full clone is required "
+                "(the boundary commit of a shallow clone looks like a root commit that touches every file, "
+                "and would inflate every churn figure)"
+            )
+        if done.returncode == 1:
+            raise RepoError(f"commit {commit} not found in {self.checkout}")
+        if len(answer) != 2:
+            raise RepoError(f"unexpected output of git rev-parse in {self.checkout}: {done.stdout[:80]!r}")
+        self.commit = answer[1]
+        if not self.commit.startswith(commit.lower()):
+            raise RepoError(
+                f"commit pin {commit!r} resolved to {self.commit} in {self.checkout}, which does not start with it: "
+                "a branch or tag named like the pin shadows the commit"
+            )
         stamp = self._run("log", "-1", "--format=%ct", self.commit, "--").stdout.decode("ascii").strip()
         self.commit_time = int(stamp)
 
@@ -273,6 +293,24 @@ class RepoSnapshot:
             raise RepoError(f"{path!r} is a submodule: its content is not in this repo")
         return self._read_blob(entry.blob_sha)
 
+    def read_classified(self, path: str) -> tuple[str, bytes | None]:
+        """``(kind, raw bytes)`` of ``path`` from ONE blob read; ``kind`` is as in :meth:`classify`.
+
+        The bytes are those of the blob (``text``, ``non-utf8`` and ``binary`` files); a link and a
+        submodule give ``None``, and no blob is read for them.
+
+        Raises:
+            KeyError: ``path`` is not in the tree.
+            RepoError: git fails.
+        """
+        entry = self._entry(path)
+        if entry.mode == _MODE_SUBMODULE:
+            return "submodule", None
+        if entry.mode == _MODE_LINK:
+            return "link", None
+        raw = self._read_blob(entry.blob_sha)
+        return _classify_bytes(raw), raw
+
     def classify(self, path: str) -> str:
         """One of ``text``, ``non-utf8``, ``binary``, ``link``, ``submodule``.
 
@@ -283,12 +321,7 @@ class RepoSnapshot:
             KeyError: ``path`` is not in the tree.
             RepoError: git fails.
         """
-        entry = self._entry(path)
-        if entry.mode == _MODE_SUBMODULE:
-            return "submodule"
-        if entry.mode == _MODE_LINK:
-            return "link"
-        return _classify_bytes(self._read_blob(entry.blob_sha))
+        return self.read_classified(path)[0]
 
     def read_text(self, path: str) -> str | None:
         """The LF-normalized text of a ``text`` file (``spans.normalize_text``), else ``None``.
@@ -297,11 +330,8 @@ class RepoSnapshot:
             KeyError: ``path`` is not in the tree.
             RepoError: git fails.
         """
-        entry = self._entry(path)
-        if entry.mode in (_MODE_SUBMODULE, _MODE_LINK):
-            return None
-        raw = self._read_blob(entry.blob_sha)
-        return normalize_text(raw) if _classify_bytes(raw) == "text" else None
+        kind, raw = self.read_classified(path)
+        return normalize_text(raw) if kind == "text" else None
 
     # -- history ------------------------------------------------------------
 

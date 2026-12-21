@@ -208,12 +208,13 @@ def _run_git(repo: Path, args: tuple[str, ...], *, date: str | None = None, stdi
     return done.stdout.decode("utf-8", errors="replace").strip()
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def git_run() -> Callable[..., str]:
     """``git_run(repo, *args, date=None, stdin=None) -> str``: one isolated git call, stdout stripped.
 
     For tests that need what ``git_repo_factory`` cannot say: branches, merges, symlinks, gitlinks.
-    ``date`` (ISO 8601) sets author and committer date.
+    ``date`` (ISO 8601) sets author and committer date. It keeps no state, so it is module-scoped:
+    a module-scoped fixture can build a shared, read-only repo with it (a git call costs ~0.4 s).
     """
 
     def run(repo: Path, *args: str, date: str | None = None, stdin: bytes | None = None) -> str:
