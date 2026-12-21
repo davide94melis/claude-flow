@@ -278,6 +278,12 @@ def test_backend_extract_cli_writes_and_validates(make_scan_project):
     edges = (root / "as-is/graph/edges.csv").read_text("utf-8")
     assert "M:it.demo.a.A#run/1,M:it.demo.b.B#<init>/0,CALLS,1.0," in edges
     assert "M:it.demo.a.A#run/1,M:it.demo.b.B#twice/1,CALLS,0.6," in edges
+    for name in ("tx-boundaries.json", "jobs.json", "dead-code-candidates.csv"):
+        assert f"wrote as-is/be/{name}" in stdout
+    assert json.loads((root / "as-is/be/tx-boundaries.json").read_text("utf-8")) == []
+    assert json.loads((root / "as-is/be/jobs.json").read_text("utf-8")) == {"jobs": [], "entry_points": []}
+    header = (root / "as-is/be/dead-code-candidates.csv").read_text("utf-8").splitlines()[0]
+    assert header == "symbol,kind,path,static_referrers,statically_reachable_from,runtime_hits_90d,reflection_risk,reflection_evidence"
     report = json.loads((root / "as-is/be/extraction-report.json").read_text("utf-8"))
     # two Java files in ba-back-end (A, B) and two in app (A, Crlf)
     assert report["languages"]["java"] == {"files": 4, "fidelity": "symbols+calls"} and report["skipped"] == []
@@ -460,3 +466,258 @@ def test_initializers_belong_to_the_type_node(more):
     assert not [e for e in more.edges if e.dst == "TBL:NOT_FROM_A_CONSTANT"]
     assert not [e for e in more.edges if e.src == owner and e.rel == "CALLS" and e.dst == "M:q.Owner#later/0"]  # annotations are no calls
     assert ("F:@r/src/q/Owner.java", owner) in {(e.src, e.dst) for e in more.edges if e.rel == "CONTAINS"}
+
+
+# -- Task 12: transaction boundaries, jobs, dead-code candidates -------------------------------------------
+
+JAVA = "src/main/java/"
+TX_JOBS = {
+    JAVA + "p/Tx.java": """package p;
+
+import java.sql.Connection;
+
+public class Tx {
+    public void single(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        con.prepareStatement("INSERT INTO FATTURE (A) VALUES (?)");
+        con.prepareStatement("UPDATE ORDINI SET X = 1");
+        con.prepareStatement("SELECT A FROM CLIENTI");
+        con.prepareCall("{call PKG_X.PROC(?)}");
+        con.commit();
+    }
+
+    public void split(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        con.prepareStatement("DELETE FROM TMP_X");
+        con.commit();
+        con.prepareStatement("DELETE FROM TMP_Y");
+        con.commit();
+        con.rollback();
+    }
+
+    public void rollbackOnly(Connection con) throws Exception {
+        con.rollback();
+    }
+
+    public void noTransaction(Connection con) throws Exception {
+        con.prepareStatement("SELECT 1 FROM CLIENTI");
+    }
+
+    public void viaDao(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        new Dao().save(con);
+        con.commit();
+    }
+}
+""",
+    JAVA + "p/Dao.java": "package p;\n\nimport java.sql.Connection;\n\npublic class Dao {\n    public void save(Connection con) throws Exception {\n"
+                         "        con.prepareStatement(\"INSERT INTO AUDIT_LOG (A) VALUES (?)\");\n"
+                         "        con.prepareCall(\"{call PKG_Y.AUDIT(?)}\");\n    }\n}\n",
+    JAVA + "p/batch/Job.java": "package p.batch;\n\npublic class Job {\n    public static void main(String[] args) {\n"
+                               "        new p.Worker().go();\n    }\n}\n",
+    JAVA + "p/batch/NoMain.java": "package p.batch;\n\npublic class NoMain {\n    public void main2() { }\n}\n",
+    JAVA + "p/Worker.java": "package p;\n\npublic class Worker {\n    public void go() { }\n}\n",
+    JAVA + "p/Direct.java": "package p;\n\npublic class Direct {\n    public static void main(String[] args) { }\n}\n",
+    "batch/crontab": "# Rif. ultima modifica: T-1\n# a comment\nSHELL=/bin/sh\nMAILTO=x@example.com\n"
+                     "0 23 * * 1-5 /opt/app/batch/run.sh >> /var/log/x 2>&1\n"
+                     "*/5 * * * * /opt/app/batch/missing.sh\n"
+                     "# 30 1 * * * /opt/app/batch/commented.sh\n"
+                     "15 4 * * * java -cp /opt/a.jar p.Direct\n",
+    "batch/run.sh": "#!/bin/sh\n# the class p.batch.NoMain is not run here\njava -cp x.jar p.batch.Job \"$1\"\n",
+}
+
+
+def _build_repo(tmp_path_factory, git_run, name: str, files: dict[str, str]) -> BackendResult:
+    repo = tmp_path_factory.mktemp(name)
+    git_run(repo, "init", "-q")
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(text.encode("utf-8"))
+    git_run(repo, "add", "-A", date=DATE)
+    git_run(repo, "commit", "-q", "-m", "c1", date=DATE)
+    with RepoSnapshot(repo, git_run(repo, "rev-parse", "HEAD")) as snapshot:
+        return extract_backend(snapshot, REPO, inventory_rows(snapshot, REPO, {}))
+
+
+@pytest.fixture(scope="module")
+def txjobs(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-txjobs", TX_JOBS)
+
+
+def _tx(result: BackendResult) -> dict[str, dict]:
+    return {row["method"]: row for row in result.tx}
+
+
+def test_tx_boundary_single_commit_with_writes(txjobs):
+    row = _tx(txjobs)["M:p.Tx#single/1"]
+    assert list(row) == [
+        "method", "path", "begin_line", "commit_lines", "rollback_lines", "writes", "reads", "calls", "single_transaction",
+    ]
+    assert row["path"] == "@r/src/main/java/p/Tx.java"
+    assert (row["begin_line"], row["commit_lines"], row["rollback_lines"]) == (7, [12], [])
+    assert (row["writes"], row["reads"], row["calls"]) == (["FATTURE", "ORDINI"], ["CLIENTI"], ["PKG_X.PROC"])
+    assert row["single_transaction"] is True
+    assert [r["method"] for r in txjobs.tx] == sorted(r["method"] for r in txjobs.tx)
+    assert "M:p.Tx#noTransaction/1" not in _tx(txjobs)  # no begin, commit or rollback: not a boundary
+    via = _tx(txjobs)["M:p.Tx#viaDao/1"]  # the SQL of a callee that gets the connection runs in the transaction
+    assert (via["writes"], via["calls"], via["single_transaction"]) == (["AUDIT_LOG"], ["PKG_Y.AUDIT"], True)
+
+
+def test_tx_boundary_flags_an_intermediate_commit(txjobs):
+    row = _tx(txjobs)["M:p.Tx#split/1"]
+    assert (row["begin_line"], row["commit_lines"], row["rollback_lines"]) == (16, [18, 20], [21])
+    assert row["single_transaction"] is False and row["writes"] == ["TMP_X", "TMP_Y"]
+    bare = _tx(txjobs)["M:p.Tx#rollbackOnly/1"]
+    assert (bare["begin_line"], bare["commit_lines"], bare["rollback_lines"]) == (None, [], [25])
+    assert bare["single_transaction"] is False
+
+
+def test_cron_job_launches_the_main_through_the_script(txjobs):
+    jobs = {job["id"]: job for job in txjobs.jobs["jobs"]}
+    assert set(jobs) == {"JOB:cron:run.sh", "JOB:cron:missing.sh", "JOB:cron:java"}  # env lines and comments make none
+    job = jobs["JOB:cron:run.sh"]
+    assert list(job) == ["id", "scheduler", "schedule", "command", "line", "source", "script", "launches"]
+    assert (job["scheduler"], job["schedule"], job["line"]) == ("cron", "0 23 * * 1-5", 5)
+    assert job["command"] == "/opt/app/batch/run.sh >> /var/log/x 2>&1"
+    assert (job["source"], job["script"]) == ("@r/batch/crontab", "@r/batch/run.sh")
+    assert job["launches"] == ["p.batch.Job"]  # p.batch.NoMain has no main: not launched
+    assert jobs["JOB:cron:missing.sh"]["script"] is None and jobs["JOB:cron:missing.sh"]["launches"] == []
+    assert jobs["JOB:cron:java"]["launches"] == ["p.Direct"]  # the command itself names the class
+    entry = {item["method"]: item for item in txjobs.jobs["entry_points"]}
+    assert entry["M:p.batch.Job#main/1"] == {
+        "type": "p.batch.Job", "method": "M:p.batch.Job#main/1", "launched_by": ["JOB:cron:run.sh"],
+    }
+    assert set(entry) == {"M:p.batch.Job#main/1", "M:p.Direct#main/1"}
+    schedules = [e for e in txjobs.edges if e.rel == "SCHEDULES"]
+    assert [(e.src, e.dst, e.confidence, e.evidence) for e in schedules] == [
+        ("JOB:cron:run.sh", "F:@r/batch/run.sh", "1.0", "@r/batch/crontab#L5")
+    ]
+    assert ("F:@r/batch/run.sh", "M:p.batch.Job#main/1", "0.9", "@r/batch/run.sh#L3") in {
+        (e.src, e.dst, e.confidence, e.evidence) for e in txjobs.edges if e.rel == "CALLS"
+    }
+    node = next(n for n in txjobs.nodes if n.id == "JOB:cron:run.sh")
+    assert (node.kind, node.path, node.line) == ("job", "batch/crontab", 5)
+    assert dangling_targets(txjobs.nodes, txjobs.edges) == []
+
+
+REFLECT = {
+    JAVA + "p/Main.java": """package p;
+
+import java.util.Properties;
+import p.fmt.Fmt;
+import p.fmt.Plain;
+
+public class Main {
+    public static void main(String[] args) {
+        Fmt f = new Plain();
+        f.format();
+        new Loader().load(new Properties());
+    }
+}
+""",
+    JAVA + "p/Loader.java": """package p;
+
+import java.util.Properties;
+
+public class Loader {
+    public Object load(Properties props) throws Exception {
+        Class<?> c = Class.forName(props.getProperty("fmt.class"));
+        Class.forName("oracle.jdbc.OracleDriver");
+        return c.newInstance();
+    }
+}
+""",
+    JAVA + "p/fmt/Fmt.java": "package p.fmt;\n\npublic interface Fmt {\n    void format();\n}\n",
+    JAVA + "p/fmt/Plain.java": "package p.fmt;\n\npublic class Plain implements Fmt {\n    public void format() { }\n}\n",
+    JAVA + "p/fmt/Other.java": "package p.fmt;\n\npublic class Other implements Fmt {\n    public void format() { }\n}\n",
+    JAVA + "p/fmt/Legacy.java": "package p.fmt;\n\npublic class Legacy implements Fmt {\n    public void format() { }\n}\n",
+    JAVA + "p/Orphan.java": "package p;\n\npublic class Orphan {\n    public void lost() { }\n}\n",
+    "src/main/resources/app.properties": "# Rif. ultima modifica: T-2\nfmt.class=p.fmt.Legacy\ndb.driver=oracle.jdbc.OracleDriver\n",
+}
+UNRESOLVED = {
+    JAVA + "p/Main.java": "package p;\n\npublic class Main {\n    public static void main(String[] args) throws Exception {\n"
+                          "        String name = args[0];\n        Class.forName(name);\n    }\n}\n",
+    JAVA + "p/Orphan.java": "package p;\n\npublic class Orphan {\n}\n",
+}
+
+
+@pytest.fixture(scope="module")
+def reflect(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-reflect", REFLECT)
+
+
+@pytest.fixture(scope="module")
+def unresolved(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-unresolved", UNRESOLVED)
+
+
+def _dead(result: BackendResult) -> dict[str, dict]:
+    return {row["symbol"]: row for row in result.dead}
+
+
+def test_reflection_via_properties_reaches_the_class(reflect):
+    reflected = [e for e in reflect.edges if e.confidence == "0.5"]
+    assert [(e.src, e.dst, e.rel, e.evidence) for e in reflected] == [
+        ("M:p.Loader#load/1", "M:p.fmt.Legacy#<init>/0", "CALLS", "@r/src/main/java/p/Loader.java#L7")
+    ]  # the literal oracle.jdbc.OracleDriver and db.driver name no type of the repo: no edge
+    assert reflect.report["calls"]["by_confidence"]["0.5"] == 1
+    legacy = _dead(reflect)["T:p.fmt.Legacy"]
+    assert list(legacy) == [
+        "symbol", "kind", "path", "static_referrers", "statically_reachable_from", "runtime_hits_90d", "reflection_risk",
+        "reflection_evidence",
+    ]
+    assert (legacy["kind"], legacy["path"]) == ("type", "@r/src/main/java/p/fmt/Legacy.java")
+    assert legacy["statically_reachable_from"] == "M:p.Main#main/1"  # through the 0.5 edge
+    assert (legacy["reflection_risk"], legacy["runtime_hits_90d"], legacy["static_referrers"]) == ("high", "n/a", "")
+    assert legacy["reflection_evidence"] == (
+        "@r/src/main/java/p/Loader.java#L7;@r/src/main/resources/app.properties#L2"
+    )
+
+
+def test_unresolvable_forname_gives_medium_risk(unresolved):
+    orphan = _dead(unresolved)["T:p.Orphan"]
+    assert (orphan["reflection_risk"], orphan["statically_reachable_from"]) == ("medium", "none")
+    assert orphan["reflection_evidence"] == "@r/src/main/java/p/Main.java#L6"  # the Class.forName that resolves to nothing
+    assert unresolved.report["calls"]["unresolved"] == 1 and not [e for e in unresolved.edges if e.confidence == "0.5"]
+
+
+def test_entry_points_and_strongly_reached_types_are_not_candidates(reflect):
+    dead = _dead(reflect)
+    assert set(dead) == {"T:p.fmt.Legacy", "T:p.Orphan"}
+    # Main is an entry point; Plain is built with new; Fmt is called through; Other only implements a reached interface
+    # (R50: interface dispatch); Loader is called from main
+    assert dead["T:p.Orphan"]["reflection_risk"] == "low" and dead["T:p.Orphan"]["statically_reachable_from"] == "none"
+    assert dead["T:p.Orphan"]["reflection_evidence"] == "" and dead["T:p.Orphan"]["static_referrers"] == ""
+    assert [row["symbol"] for row in reflect.dead] == sorted(row["symbol"] for row in reflect.dead)
+
+
+SCHEDULING_EDGES = {
+    JAVA + "p/Bean.java": "package p;\n\npublic class Bean {\n    public String name() {\n        return new Helper().text();\n    }\n}\n",
+    JAVA + "p/Helper.java": "package p;\n\npublic class Helper {\n    public String text() { return \"x\"; }\n}\n",
+    JAVA + "p/Dead.java": "package p;\n\npublic class Dead {\n}\n",
+    "web/page.jsp": "<%@ page import=\"p.Bean\" %>\n<html><body><%= new Bean().name() %></body></html>\n",
+    "ops/crontab": "0 1 * * * /opt/x/a.sh\n0 2 * * * /opt/x/a.sh --again\n",
+}
+
+
+@pytest.fixture(scope="module")
+def scheduling_edges(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-sched-edges", SCHEDULING_EDGES)
+
+
+def test_a_jsp_is_an_entry_point_for_the_types_it_imports(scheduling_edges):
+    assert [row["symbol"] for row in scheduling_edges.dead] == ["T:p.Dead"]  # Bean by the page import, Helper through Bean
+    assert scheduling_edges.dead[0]["statically_reachable_from"] == "none"
+
+
+def test_two_cron_lines_with_the_same_command_name_get_the_line_in_the_id(scheduling_edges):
+    jobs = scheduling_edges.jobs["jobs"]
+    assert [(job["id"], job["line"], job["script"]) for job in jobs] == [
+        ("JOB:cron:a.sh#L1", 1, None), ("JOB:cron:a.sh#L2", 2, None)
+    ]
+    assert len({node.id for node in scheduling_edges.nodes if node.kind == "job"}) == 2
+
+
+def test_dispatch_through_a_reached_interface_reaches_the_implementation(reflect):
+    assert "T:p.fmt.Other" not in _dead(reflect)  # R50: Other implements Fmt, and Fmt is reached through f.format()
+    assert "M:p.fmt.Other#format/0" not in {row["symbol"] for row in reflect.dead}

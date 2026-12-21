@@ -21,6 +21,8 @@ Report: a file that is not text is listed in ``skipped`` with its ``content`` (`
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 from contextlib import ExitStack
@@ -28,6 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id, resolve_calls, resolve_region
+from .backend_dead import CSV_COLUMNS, dead_code, jsp_entries
+from .backend_jobs import scheduled_jobs, tx_boundaries
+from .backend_reflection import find_reflection
 from .backend_sql import sql_uses, string_groups
 from .graph import CONFIDENCES, Edge, Node, evidence_ref, file_node_id, merge_layers, write_layer
 from .java import JavaFile, JavaMethod, JavaType, parse_java
@@ -43,6 +48,9 @@ EXTRACTOR = "regex"
 EXTRACTOR_VERSION = "1.0"
 SYMBOLS_PATH = "as-is/be/symbols.jsonl"
 REPORT_PATH = "as-is/be/extraction-report.json"
+TX_PATH = "as-is/be/tx-boundaries.json"
+JOBS_PATH = "as-is/be/jobs.json"
+DEAD_PATH = "as-is/be/dead-code-candidates.csv"
 MANIFEST_PATH = "as-is/manifest.json"
 
 _FIDELITY = {
@@ -50,7 +58,7 @@ _FIDELITY = {
     "shell": "scheduling only", "crontab": "scheduling only",
 }
 _DEFAULT_FIDELITY = "inventory only"
-_DIRECT, _TABLE_READ_WRITE = "1.0", "0.9"
+_DIRECT, _TABLE_READ_WRITE, _REFLECTION = "1.0", "0.9", "0.5"
 _NAME = r"[A-Za-z_$][\w$]*"
 _IDENTIFIER = re.compile(_NAME)
 _TYPE_HEADER = re.compile(rf"(?<![\w$.])(?:class|interface|enum|record|@\s*interface)\s+{_NAME}")
@@ -68,7 +76,8 @@ _SERVLET_METHODS = {
 
 @dataclass
 class BackendResult:
-    """What ``extract_backend`` found in one repo; ``tx``, ``jobs`` and ``dead`` are filled by the next task."""
+    """What ``extract_backend`` found in one repo: ``tx`` the transaction boundaries, ``jobs`` the jobs and entry points
+    (``{"jobs": [...], "entry_points": [...]}``), ``dead`` the dead-code candidate rows (``backend_dead.CSV_COLUMNS``)."""
 
     symbols: list[dict]
     nodes: list[Node]
@@ -407,6 +416,14 @@ def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> B
                 continue
             take(resolve_calls(index, file, method, lines), file)
             take_sql(method_id(method), file, _method_sources(index, constants, file, method, lines))
+    reflection = find_reflection(snapshot, repo_id, rows, files, index)  # Class.forName edges, 0.5 (DP17)
+    edges += reflection.edges
+    by_confidence[_REFLECTION] += reflection.resolved_sites
+    unresolved += len(reflection.unresolved)
+    jobs = scheduled_jobs(snapshot, repo_id, rows, files, index)
+    nodes += jobs.nodes
+    edges += jobs.edges
+    final = _dedupe(edges)
     report = {
         "engine": EXTRACTOR,
         "engine_version": EXTRACTOR_VERSION,
@@ -418,7 +435,12 @@ def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> B
             "unresolved": unresolved,
         },
     }
-    return BackendResult(symbols, _unique_nodes(nodes), _dedupe(edges), report)
+    entry_methods = [entry["method"] for entry in jobs.entry_points]
+    dead = dead_code(repo_id, index, final, entry_methods, jsp_entries(snapshot, repo_id, rows, files, index), reflection)
+    return BackendResult(
+        symbols, _unique_nodes(nodes), final, report, tx_boundaries(repo_id, files, final),
+        {"jobs": jobs.jobs, "entry_points": jobs.entry_points}, dead,
+    )
 
 
 def _unique_nodes(nodes: list[Node]) -> list[Node]:
@@ -452,8 +474,31 @@ def _merged_report(results: list[BackendResult]) -> dict:
     }
 
 
+def _scheduling_outputs(results: list[BackendResult]) -> list[tuple[str, str]]:
+    """``(path, text)`` of ``tx-boundaries.json``, ``jobs.json`` and ``dead-code-candidates.csv`` for every repo."""
+    tx = sorted((row for result in results for row in result.tx), key=lambda row: (row["method"], row["path"]))
+    jobs = {
+        "jobs": sorted((job for result in results for job in result.jobs.get("jobs", ())), key=lambda job: job["id"]),
+        "entry_points": sorted(
+            (item for result in results for item in result.jobs.get("entry_points", ())),
+            key=lambda item: (item["method"], item["type"]),
+        ),
+    }
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(CSV_COLUMNS)
+    for row in sorted((row for result in results for row in result.dead), key=lambda row: (row["symbol"], row["path"])):
+        writer.writerow([row[column] for column in CSV_COLUMNS])
+    return [
+        (TX_PATH, json.dumps(tx, ensure_ascii=False, indent=2) + "\n"),
+        (JOBS_PATH, json.dumps(jobs, ensure_ascii=False, indent=2) + "\n"),
+        (DEAD_PATH, buffer.getvalue()),
+    ]
+
+
 def write_backend(project_root: Path, results: list[BackendResult]) -> list[str]:
-    """Write ``be/symbols.jsonl``, the ``backend`` layer, the merged graph and ``be/extraction-report.json``.
+    """Write ``be/symbols.jsonl``, the ``backend`` layer, the merged graph, ``be/extraction-report.json``,
+    ``be/tx-boundaries.json``, ``be/jobs.json`` and ``be/dead-code-candidates.csv``.
 
     Returns the paths written (relative to ``project_root``, POSIX). The manifest gets ``regex`` 1.0 as an
     extractor version.
@@ -473,12 +518,14 @@ def write_backend(project_root: Path, results: list[BackendResult]) -> list[str]
     merge_layers(asis)
     report = json.dumps(_merged_report(results), ensure_ascii=False, indent=2) + "\n"
     (root / REPORT_PATH).write_bytes(report.encode("utf-8"))
+    for path, text in _scheduling_outputs(results):
+        (root / path).write_bytes(text.encode("utf-8"))
     manifest = root / MANIFEST_PATH
     before = manifest.read_bytes() if manifest.is_file() else None
     refresh_manifest(root, extractor_versions={EXTRACTOR: EXTRACTOR_VERSION})
     written = [
         SYMBOLS_PATH, "as-is/graph/layers/backend.nodes.csv", "as-is/graph/layers/backend.edges.csv",
-        "as-is/graph/nodes.csv", "as-is/graph/edges.csv", REPORT_PATH,
+        "as-is/graph/nodes.csv", "as-is/graph/edges.csv", REPORT_PATH, TX_PATH, JOBS_PATH, DEAD_PATH,
     ]
     return written + ([MANIFEST_PATH] if manifest.read_bytes() != before else [])
 
