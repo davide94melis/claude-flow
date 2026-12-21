@@ -41,6 +41,10 @@ _CONFIG_LANGUAGES = frozenset({"properties", "yaml", "xml", "crontab"})
 _CONFIG_EXTENSIONS = frozenset({".ini", ".conf", ".env"})
 _DOC_LANGUAGES = frozenset({"markdown", "text"})
 _CONTENT_ROLES = frozenset({"binary", "link", "submodule"})
+# Programming languages: a directory called `data` or `samples` never turns their files into data.
+_PROGRAMMING_LANGUAGES = frozenset({
+    "java", "javascript", "typescript", "jsp", "csharp", "python", "cobol", "copybook", "shell",
+})
 
 # `package a.b.c;` at the start of a line, read on the masked text so that a comment or a text
 # block that quotes one is not mistaken for the declaration.
@@ -80,6 +84,10 @@ def language_of(path: str) -> str | None:
     return _NAME_LANGUAGES.get(name) or _EXTENSION_LANGUAGES.get(_extension(name))
 
 
+def _in_data_directory(path: str) -> bool:
+    return any(part.lower() in _DATA_SEGMENTS for part in path.split("/"))
+
+
 def role_of(path: str, language: str | None, content: str) -> str:
     """Role of a file: ``code | config | data | build | doc | binary | link | submodule``.
 
@@ -88,22 +96,23 @@ def role_of(path: str, language: str | None, content: str) -> str:
     1. ``content`` is ``binary``, ``link`` or ``submodule`` (``text`` and ``non-utf8`` go on);
     2. ``data``: a directory or file name among ``seed``, ``seeds``, ``fixture``, ``fixtures``,
        ``testdata``, ``test-data``, ``sample-data``, ``samples``, ``data``, ``exchange`` (lower-cased
-       before the comparison, whole names only), or the extension ``.csv``, ``.tsv``, ``.dat``, ``.dump``;
+       before the comparison, whole names only), or the extension ``.csv``, ``.tsv``, ``.dat``,
+       ``.dump``. The NAME rule does not apply to a file in a programming language (``java``,
+       ``javascript``, ``typescript``, ``jsp``, ``csharp``, ``python``, ``cobol``, ``copybook``,
+       ``shell``): a Java package ``com.x.data`` is code, wherever it lives. It still applies to every
+       other file, ``.sql`` included (``db/seed/a.sql`` is data); the extension rule applies to all;
     3. ``build``: ``pom.xml``, ``build.gradle``, ``*.gradle``, ``package.json``, ``Makefile``;
     4. ``config``: language ``properties``, ``yaml``, ``xml`` or ``crontab``, or extension ``.ini``,
        ``.conf``, ``.env``;
     5. ``doc``: language ``markdown`` or ``text``;
     6. ``code``: any other recognised language;
     7. ``doc``: everything else.
-
-    A Java package directory called ``data`` or ``samples`` makes its files ``data`` (rule 2 looks at
-    the path, not at the language).
     """
     if content in _CONTENT_ROLES:
         return content
     name = _basename(path)
     extension = _extension(name)
-    if extension in _DATA_EXTENSIONS or any(part.lower() in _DATA_SEGMENTS for part in path.split("/")):
+    if extension in _DATA_EXTENSIONS or (language not in _PROGRAMMING_LANGUAGES and _in_data_directory(path)):
         return "data"
     if name in _BUILD_NAMES or extension == ".gradle":
         return "build"
@@ -146,8 +155,8 @@ def complexity(masked: str, language: str | None) -> int | None:
     ``IF ELSIF LOOP WHEN EXCEPTION`` (the ``IF`` of ``END IF`` and the ``LOOP`` of ``END LOOP`` count
     too). ``shell``: ``if elif for while case && ||``. Any other language: ``None``.
 
-    Only ``java``, ``javascript``, ``jsp``, ``sql``, ``shell`` have their comments and literals
-    blanked by ``lexing.mask``: the text of ``typescript`` and ``csharp`` is counted as it comes.
+    The text is expected masked (``lexing.mask``), so that a keyword in a comment or a literal does
+    not count; ``inventory_rows`` does so.
     """
     pattern = _DECISIONS.get(language) if language is not None else None
     return len(pattern.findall(masked)) if pattern is not None else None

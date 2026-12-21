@@ -13,9 +13,11 @@ after it, so a comment marker inside a string, or a quote inside a comment, is n
 
 Languages and rules (every other language, ``None`` included, comes back unchanged):
 
-* ``java``: ``//``, ``/* */``, ``"..."`` and ``'.'`` with backslash escapes, text blocks ``\"\"\"..\"\"\"``.
-* ``javascript``: the same without text blocks, plus template literals (backticks, nested ``${ }``
-  expressions included, all of it blanked as one literal).
+* ``java`` and ``csharp``: ``//``, ``/* */``, ``"..."`` and ``'.'`` with backslash escapes, text
+  blocks ``\"\"\"..\"\"\"`` (C# verbatim ``@"..."`` and interpolated ``$"..."`` strings are lexed as
+  plain ones).
+* ``javascript`` and ``typescript``: the same without text blocks, plus template literals
+  (backticks, nested ``${ }`` expressions included, all of it blanked as one literal).
 * ``jsp``: ``<%-- --%>`` and ``<!-- -->``, then the Java rules over the whole file (no text blocks).
   An apostrophe in HTML text opens a character literal that ends with its line.
 * ``sql``: ``--``, ``/* */``, ``'...'`` with ``''`` inside (strings span lines) and Oracle
@@ -127,6 +129,8 @@ _SCANNERS: dict[str, tuple[re.Pattern[str], _EndOf | None]] = {
     "java": (_JAVA, None),
     "jsp": (_JSP, None),
     "javascript": (_JS, _js_end),
+    "typescript": (_JS, _js_end),
+    "csharp": (_JAVA, None),
     "sql": (_SQL, _sql_end),
     "shell": (_SHELL, None),
     "crontab": (_SHELL, None),
@@ -159,8 +163,8 @@ def mask(text: str, language: str | None) -> str:
 
     Args:
         text: the text of a source file (LF-normalized, but any line break is kept as it is).
-        language: ``java``, ``javascript``, ``jsp``, ``sql``, ``shell``, ``crontab`` or
-            ``properties``; anything else, ``None`` included, returns ``text`` unchanged.
+        language: ``java``, ``csharp``, ``javascript``, ``typescript``, ``jsp``, ``sql``, ``shell``,
+            ``crontab`` or ``properties``; anything else, ``None`` included, returns ``text`` unchanged.
     """
     scanner = _SCANNERS.get(language) if language is not None else None
     if scanner is None:

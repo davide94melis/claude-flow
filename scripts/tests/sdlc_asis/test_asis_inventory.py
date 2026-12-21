@@ -171,18 +171,44 @@ def test_mask_shell_crontab_and_properties_comments():
     )
 
 
-@pytest.mark.parametrize("language", [None, "python", "xml", "yaml", "markdown", "text", "typescript", "csharp", "json"])
+@pytest.mark.parametrize("language", [None, "python", "xml", "yaml", "markdown", "text", "json", "cobol", "make"])
 def test_mask_returns_other_languages_unchanged(language):
     source = "# not masked // nor this /* x */ 'a' \"b\" -- if\n"
 
     assert mask(source, language) == source
 
 
+def test_mask_typescript_follows_the_javascript_rules():
+    source = "const a = `x ${y} // z`; const b = 'it'; // gone\nlet c: string = \"s\"; /* if */ let d = 1;\n"
+
+    masked = mask(source, "typescript")
+
+    assert masked == mask(source, "javascript")
+    assert masked == (
+        "const a = " + _blank("`x ${y} // z`") + "; const b = " + _blank("'it'") + "; " + _blank("// gone") + "\n"
+        "let c: string = " + _blank('"s"') + "; " + _blank("/* if */") + " let d = 1;\n"
+    )
+
+
+def test_mask_csharp_follows_the_java_rules():
+    source = 'string a = "a//b"; // tail\nchar q = \'"\'; /* if\n */ int n = 1;\n'
+
+    masked = mask(source, "csharp")
+
+    assert masked == mask(source, "java")
+    assert masked == (
+        "string a = " + _blank('"a//b"') + "; " + _blank("// tail") + "\n"
+        "char q = " + _blank("'\"'") + "; " + _blank("/* if\n */") + " int n = 1;\n"
+    )
+
+
 _FUZZ_ALPHABET = [
     '"', "'", "`", "/", "*", "\\", "\n", "\r", "#", "-", "<", "%", ">", "!", "{", "}", "$", "q", "Q", "[", "]",
     "(", ")", " ", "a", "if", "é", " ", "n",
 ]
-_FUZZ_LANGUAGES = ["java", "javascript", "jsp", "sql", "shell", "crontab", "properties", None, "python"]
+_FUZZ_LANGUAGES = [
+    "java", "javascript", "typescript", "csharp", "jsp", "sql", "shell", "crontab", "properties", None, "python",
+]
 
 
 @pytest.mark.parametrize("language", _FUZZ_LANGUAGES)
@@ -204,6 +230,13 @@ def test_complexity_ignores_comments_and_strings():
 
     assert complexity(mask(source, "java"), "java") == 1
     assert complexity(source, "java") > 1  # the same text, unmasked, is full of decision words
+
+
+@pytest.mark.parametrize("language", ["typescript", "csharp"])
+def test_complexity_of_typescript_and_csharp_ignores_comments_and_strings(language):
+    source = '// if for while\nvar s = "if && ||"; /* case catch */\nif (x) { }\n'
+
+    assert complexity(mask(source, language), language) == 1
 
 
 def test_complexity_counts_decision_points():
@@ -267,6 +300,25 @@ def test_role_of():
     assert role_of("export/a.dat", None, "text") == "data"
     assert role_of("export/a.dump", None, "text") == "data"
     assert role_of("db/seeded/a.sql", "sql", "text") == "code"  # a segment, not a prefix
+    # the name rule does not apply to programming languages: they stay code wherever they live (R30a)
+    assert role_of("be/src/main/java/it/x/data/Foo.java", "java", "text") == "code"
+    assert role_of("src/samples/run.sh", "shell", "text") == "code"
+    assert role_of("fe/fixtures/a.js", "javascript", "text") == "code"
+    assert role_of("fe/data/a.ts", "typescript", "text") == "code"
+    assert role_of("web/samples/x.jsp", "jsp", "text") == "code"
+    assert role_of("x/data/Foo.cs", "csharp", "text") == "code"
+    assert role_of("tools/exchange/a.py", "python", "text") == "code"
+    assert role_of("cb/data/a.cbl", "cobol", "text") == "code"
+    assert role_of("cb/data/a.cpy", "copybook", "text") == "code"
+    assert role_of("be/src/main/java/it/x/data/Foo.java", "java", "non-utf8") == "code"
+    # ... while it still applies to every other file, and the extension rule to all of them
+    assert role_of("db/seed/a.sql", "sql", "text") == "data"
+    assert role_of("exchange/t.txt", "text", "text") == "data"
+    assert role_of("exchange/a.xml", "xml", "text") == "data"
+    assert role_of("fixtures/a.yml", "yaml", "text") == "data"
+    assert role_of("samples/a.md", "markdown", "text") == "data"
+    assert role_of("data/a.csv", None, "text") == "data"
+    assert role_of("be/src/Rates.csv", None, "text") == "data"
     # build
     assert role_of("pom.xml", "xml", "text") == "build"
     assert role_of("be/pom.xml", "xml", "text") == "build"
@@ -337,6 +389,7 @@ FILES: dict[str, bytes] = {
     "be/src/main/java/it/x/A.java": A_JAVA,
     "be/src/main/java/it/x/Latin1.java": b"package it.x;\n// caff\xe8 if\npublic class Latin1 { }\n",
     "be/src/main/java/Top.java": b"public class Top { }\n",
+    "be/src/main/java/it/x/data/Foo.java": b"package it.x.data;\npublic class Foo { }\n",
     "db/seed/01_stati.sql": b"INSERT INTO T VALUES (1);\n",
     "db/plsql/pkg.sql": b"CREATE PACKAGE BODY p AS\nBEGIN\n  IF x THEN NULL; END IF; -- WHEN is ignored\nEND;\n",
     "batch/crontab": b"# every night\n0 23 * * * /opt/x/run.sh\n",
@@ -403,6 +456,8 @@ def test_text_rows(by_path):
     java = by_path["be/src/main/java/it/x/A.java"]
     assert (java["module"], java["language"], java["role"], java["content"]) == ("it.x", "java", "code", "text")
     assert (java["loc"], java["complexity"], java["churn_90d"]) == (6, 2, 7)  # one blank line; `if` and `&&`
+    foo = by_path["be/src/main/java/it/x/data/Foo.java"]
+    assert (foo["module"], foo["language"], foo["role"]) == ("it.x.data", "java", "code")  # a package called `data` is code
     top = by_path["be/src/main/java/Top.java"]
     assert (top["module"], top["churn_90d"]) == ("be/src", 0)  # default package; no churn entry
     pom = by_path["be/pom.xml"]
