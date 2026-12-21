@@ -603,7 +603,7 @@ def test_a_stray_quote_earlier_on_the_line_does_not_hide_a_secret(language, sour
     assert findings(r.text, language=language) == {}
 
 
-def test_a_key_inside_a_string_literal_costs_an_over_redaction_and_never_a_leak():
+def test_a_key_inside_a_string_literal_costs_an_over_redaction():
     text = 'String url = "jdbc:x;password=" + pwd + "suffix";\n'
     r = redact(text, language="java")
     assert r.counts == {"SECRET": 1} and r.text.count("\n") == 1 and findings(r.text, language="java") == {}
@@ -880,3 +880,92 @@ def test_a_values_list_on_its_own_is_shaped_row_by_row_in_sql_too():
     r = redact(text, language="sql")
     assert r.text == "SELECT * FROM (VALUES ‹VALUES›, ‹VALUES›, ('A', 1)) AS t;\n" and r.counts == {"VALUES": 2}
     assert redact("INSERT INTO t VALUES ('A', 1);\n", language="sql").counts == {"VALUES": 1}  # an INSERT: all rows
+
+
+# ---------------------------------------------------------------------------
+# round 3: glued keys, a value after a concatenation, escaped-quote tuples in linear time
+# ---------------------------------------------------------------------------
+
+_GLUED = [
+    ("properties", 'password=Segreto123&token="Other9999"', 'password=‹SECRET#1›"‹SECRET#2›"'),
+    ("shell", 'password=Segreto123,api_key="Other9999"', 'password=‹SECRET#1›"‹SECRET#2›"'),
+    (None, "db.password=Segreto123&secret='Other9999'", "db.password=‹SECRET#1›'‹SECRET#2›'"),
+    (None, 'password=Segreto123&token="Other9999"', 'password=‹SECRET#1›"‹SECRET#2›"'),
+    ("yaml", 'password:Segreto123&token:"Other9999"', 'password:‹SECRET#1›"‹SECRET#2›"'),
+]
+
+
+@pytest.mark.parametrize(("language", "source", "expected"), _GLUED)
+def test_a_key_glued_to_an_unquoted_value_still_has_its_quoted_value_read(language, source, expected):
+    r = redact(source, language=language)
+    assert r.text == expected and r.counts == {"SECRET": 2}
+    assert findings(source, language=language) == {"SECRET": 2}
+    assert findings(r.text, language=language) == {}
+
+
+def test_a_key_glued_to_an_unquoted_value_that_is_unquoted_too_is_one_secret():
+    r = redact("password=Segreto123&token=abcd1234")
+    assert r.text == "password=‹SECRET#1›" and r.counts == {"SECRET": 1}
+
+
+_AFTER_PLUS = [
+    ("java", 'String s = "password=" + "Segreto123";', 'String s = "password=" + "‹SECRET#1›";'),
+    ("java", '"password="+"Segreto123"', '"password="+"‹SECRET#1›"'),
+    (
+        "java",
+        '"jdbc:mysql://h/db?user=app&password=" + "Segreto123"',
+        '"jdbc:mysql://h/db?user=app&password=" + "‹SECRET#1›"',
+    ),
+    ("java", 'String s = "password="\n    + "Segreto123";\n', 'String s = "password="\n    + "‹SECRET#1›";\n'),
+    ("javascript", "x = 'password=' + 'Segreto123'", "x = 'password=' + '‹SECRET#1›'"),
+    ("javascript", "x = 'token=' + \"Segreto123\"", "x = 'token=' + \"‹SECRET#1›\""),
+]
+
+
+@pytest.mark.parametrize(("language", "source", "expected"), _AFTER_PLUS)
+def test_a_literal_joined_by_plus_to_a_key_that_ends_its_own_literal_is_the_value(language, source, expected):
+    r = redact(source, language=language)
+    assert r.text == expected and r.counts == {"SECRET": 1}
+    assert findings(source, language=language) == {"SECRET": 1}
+    assert findings(r.text, language=language) == {}
+
+
+def test_the_second_literal_of_a_chain_is_the_value_of_the_second_key():
+    text = 'String s = "password=" + pwd + ";token=" + "Segreto123";\n'
+    r = redact(text, language="java")
+    assert "Segreto123" not in r.text and r.counts == {"SECRET": 2}  # and ` + pwd + ` is the over-redaction
+    assert r.text == 'String s = "password="‹SECRET#1›";token=" + "‹SECRET#2›";\n'
+
+
+@pytest.mark.xfail(strict=True, reason="known limit: a literal that reaches its key through a variable is not read")
+def test_a_literal_behind_a_variable_after_a_key_is_not_read_yet():
+    assert "Segreto123" not in redact('s = "password=" + sep + "Segreto123";', language="java").text
+
+
+def test_a_value_shorter_than_four_characters_after_a_plus_is_not_a_secret():
+    text = 's = "password=" + "abc";'
+    assert redact(text, language="java") == Redaction(text, {})
+
+
+_ESCAPED_QUOTE_STORMS = {
+    "tuple per statement ending in a backslash": "INSERT INTO t VALUES ('a\\');" * 2000,
+    "statement per tuple with a windows path": "INSERT INTO t VALUES ('C:\\dir\\', 'x');" * 4000,
+    "one long list of windows paths": "INSERT INTO t VALUES " + "('C:\\dir\\', 'x'), " * 4000 + "('z', 1);",
+    "bare tuples ending in a backslash": "x VALUES ('a\\');" * 2000,
+}
+
+
+@pytest.mark.parametrize("name", list(_ESCAPED_QUOTE_STORMS))
+def test_tuples_with_a_backslash_before_a_quote_are_read_in_linear_time(name):
+    text = _ESCAPED_QUOTE_STORMS[name]
+    for language in (None, "sql", "java"):
+        started = time.perf_counter()
+        r = redact(text, language=language)
+        assert time.perf_counter() - started < 1, (name, language)
+        assert r.text.count("\n") == text.count("\n")
+
+
+def test_when_the_escaped_reading_cannot_close_the_tuple_the_statement_is_shaped_to_its_end():
+    text = "INSERT INTO t VALUES ('C:\\dir\\', 'x'), ('Mario', 'Rossi'); SELECT 'Anna';\n"
+    r = redact(text, language="sql")
+    assert r.text == "INSERT INTO t VALUES ‹VALUES›; SELECT 'Anna';\n"

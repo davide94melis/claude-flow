@@ -35,7 +35,10 @@ false negative costs a leak. The regexes of the plan are verbatim, except for th
   for the languages ``properties``, ``yaml``, ``shell``, ``crontab``, ``env``, ``docker``, ``make`` and
   an unknown one, an unquoted token of at least 4 characters. In Java, ``String password = System.getenv(n);`` is code,
   not a secret;
+  A key glued to an unquoted value (``password=abc&token="xyz"``) is read too: a keyword inside a value
+  already taken is not skipped;
 * ``"<key>", "<value>"`` and ``"<key>": "<value>"``: ``setProperty("db.password", "x")``, JSON;
+* ``"<key>=" + "<value>"``: the key ends its own literal and the next literal is the value;
 * ``<tag-with-keyword>value</tag-with-keyword>`` and ``<... name="<key>" value="<value>"/>`` (XML).
 
 ``VALUES`` (R41, invariant 3 point c): a data block written in code enters only as shape. An ``INSERT ...
@@ -43,8 +46,11 @@ VALUES (...)`` tuple, in ANY language, becomes ``‹VALUES›`` when it holds a 
 characters or a number of at least 5 digits; bind markers, ``NULL``, ``SYSDATE``, ``<seq>.NEXTVAL``,
 short codes (``'BZ'``) and short numbers are kept. In ``sql`` every tuple of an INSERT is shaped. A
 ``VALUES (`` with no INSERT in its statement (``sb.append("VALUES ('Mario', 'Rossi')")``) follows the
-data rule. The tuple is read under both quoting conventions (``''`` only, and also backslash-escaped quotes); when they disagree the
-longer reading is shaped, and a tuple that is never closed is shaped to the end of the text.
+data rule. The tuple is read under both quoting conventions (``''`` only, and also backslash-escaped
+quotes); when they disagree the longer reading is shaped. The escaped reading is followed only to the end
+of the statement (the next ``;``): if it has not closed the tuple by then, the statement is shaped to its
+end (a ``;`` inside a string of such a tuple leaves the rest of that string unshaped). A tuple that no
+reading closes is shaped to the end of the text.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
 in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
@@ -60,8 +66,13 @@ Known limits, on purpose: the names in a payload header (``=== <source_file> ===
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
 with no closing line is not a match. An unquoted secret of a language outside the list above
 (markdown, text) is not a match.
-A quote after ``=`` that closes the literal the key sits in (``"jdbc:x;password=" + pwd + "x"``) is read
-as the opening of a value: an over-redaction, never a leak (no rule for telling them apart is safe).
+A quote after ``=`` that closes the literal the key sits in is read as the opening of a value, because no
+rule for telling the two apart is safe: ``"jdbc:x;password=" + pwd + "x"`` loses `` + pwd + `` (an
+over-redaction). A key that ends its literal and is joined by ONE ``+`` to the next literal
+(``"password=" + "x"``) has that literal as its value. What still leaks: a literal that reaches such a key
+through anything else, such as a variable (``"password=" + sep + "x"``, where the variable is the part
+redacted), a value split over several literals, ``String.format("password=%s", "x")``, and adjacent
+literals with no ``+``.
 """
 from __future__ import annotations
 
@@ -115,7 +126,11 @@ _KEY_TAIL = re.compile(r"[\w.-]*")
 _KEY_SEPARATOR = re.compile(r"""(?P<closing>(?:\\?["'])?)\s*(?P<separator>::?=|[?+]=|[:=,])\s*""")
 _QUOTED_VALUE = re.compile(r"""(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
 _ESCAPED_VALUE = re.compile(r"""\\(?P<q>["'])(?P<v>(?:(?!\\(?P=q))[^\n])*)\\(?P=q)""")
-_UNQUOTED_VALUE = re.compile(r"""[^"'\s;]{%d,}""" % _MIN_SECRET_LENGTH)
+# `"password=" + "x"`: the quote right after the key closes the literal the key sits in, and the literal
+# joined to it by a `+` is the value.
+_CONCATENATED_VALUE = re.compile(r"""["']\s*\+\s*(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
+# The run of characters an unquoted value can be made of. Every offset in a run has the same end.
+_UNQUOTED_RUN = re.compile(r"""[^"'\s;]*""")
 _XML_ELEMENT = re.compile(
     rf"<(?P<tag>[\w:.-]*(?:{_KEYWORDS})[\w:.-]*)(?:\s[^<>]*)?>(?P<v>[^<]{{{_MIN_SECRET_LENGTH},}})</(?P=tag)\s*>",
     re.IGNORECASE,
@@ -286,7 +301,9 @@ def _card_hits(text: str) -> Iterable[_Hit]:
             index = best + 1
 
 
-def _secret_value_span(text: str, after_key: re.Match[str], unquoted_allowed: bool) -> tuple[int, int] | None:
+def _secret_value_span(
+    text: str, after_key: re.Match[str], unquoted_allowed: bool, run: list[int]
+) -> tuple[int, int] | None:
     """The span of the value that follows a key containing a secret keyword, or ``None`` if there is none.
 
     No attempt is made to tell a quote that opens a value from one that closes the literal the key sits in
@@ -298,15 +315,20 @@ def _secret_value_span(text: str, after_key: re.Match[str], unquoted_allowed: bo
     if comma and not closing:
         return None  # `password, x` is prose; `"password", "x"` is a call or a JSON pair
     at = after_key.end()
+    concatenated = _CONCATENATED_VALUE.match(text, at)
+    if concatenated is not None and len(concatenated.group("v")) >= _MIN_SECRET_LENGTH:
+        return concatenated.span("v")
     for pattern in (_QUOTED_VALUE, _ESCAPED_VALUE):
         value = pattern.match(text, at)
         if value is None:
             continue
         return value.span("v") if len(value.group("v")) >= _MIN_SECRET_LENGTH else None
     if unquoted_allowed and not comma:
-        unquoted = _UNQUOTED_VALUE.match(text, at)
-        if unquoted is not None:
-            return unquoted.span()
+        if run[0] <= at < run[1]:
+            return None  # inside an unquoted run already read: the same end, so already part of its hit
+        run[0], run[1] = at, _UNQUOTED_RUN.match(text, at).end()
+        if run[1] - at >= _MIN_SECRET_LENGTH:
+            return at, run[1]
     return None
 
 
@@ -337,15 +359,17 @@ def _token_hits(text: str) -> Iterator[_Hit]:
 def _secret_hits(text: str, unquoted_allowed: bool) -> Iterator[_Hit]:
     yield from _token_hits(text)
     resume = 0
+    run = [0, 0]  # the unquoted run last read, as [start, end)
     for keyword in _SECRET_KEYWORD.finditer(text):
         if keyword.start() < resume:
-            continue  # a second keyword of the identifier already examined, or inside a value already taken
+            continue  # a second keyword of the identifier already examined
+        # A keyword inside a value already taken is NOT skipped: `password=Segreto123&token="Other9999"` has an
+        # unquoted value that ends at a quote, and the key glued to it has a quoted one.
         key_end = _KEY_TAIL.match(text, keyword.end()).end()
         resume = key_end
         after_key = _KEY_SEPARATOR.match(text, key_end)
-        span = _secret_value_span(text, after_key, unquoted_allowed) if after_key else None
+        span = _secret_value_span(text, after_key, unquoted_allowed, run) if after_key else None
         if span is not None:
-            resume = span[1]
             yield _Hit(span[0], span[1], "SECRET", text[span[0]:span[1]])
     for pattern in (_XML_ELEMENT, _XML_ATTRIBUTE):
         for found in pattern.finditer(text):
@@ -363,16 +387,19 @@ def _regex_hits(text: str, unquoted_allowed: bool, skip: frozenset[str]) -> Iter
         yield from _card_hits(text)
 
 
-def _paren_end(text: str, start: int, tokens: re.Pattern[str]) -> int | None:
-    """End offset of the parenthesis group that opens at ``start``, reading strings, comments and ``q'[..]'``."""
+def _paren_end(text: str, start: int, tokens: re.Pattern[str], limit: int) -> int | None:
+    """End offset of the parenthesis group that opens at ``start`` and closes before ``limit``.
+
+    Strings, comments and ``q'[..]'`` are read with the ``tokens`` pattern; ``None`` if the group is still open at ``limit``.
+    """
     depth = 0
     position = start
-    while (token := tokens.search(text, position)) is not None:
+    while (token := tokens.search(text, position, limit)) is not None:
         position = token.end()
         delimiter = token.group("delimiter")
         if delimiter is not None:
-            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position)
-            position = len(text) if found < 0 else found + 2
+            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position, limit)
+            position = limit if found < 0 else found + 2
         elif token.group("paren") is not None:
             depth += 1 if token.group("paren") == "(" else -1
             if depth == 0:
@@ -384,11 +411,24 @@ def _tuple_end(text: str, start: int) -> tuple[int, bool]:
     """``(end, closed)`` of the tuple that opens at ``start``.
 
     A backslash may or may not escape a quote (MySQL, PostgreSQL ``E''`` against standard SQL), and the
-    text does not say which. Both readings are tried; a reading that never closes the tuple is the wrong
-    one, and when both close it the longer one wins, so a wrong guess can only shape more, never less.
+    text does not say which. The readings differ only where a backslash is followed by a quote, so when
+    the standard one closes the tuple with no such pair inside, it is the answer. Otherwise the escaped
+    reading is tried too and the longer of the two closings wins, so a wrong guess shapes more, not less.
+    The escaped reading is only followed to the end of the statement (the next ``;``): a reading that
+    has not closed the tuple by then is the wrong one, the statement is shaped to its end, and the scan
+    that failed is not repeated for the next tuple, which would be quadratic. A tuple that no reading
+    closes is shaped to the end of the text.
     """
-    ends = [end for end in (_paren_end(text, start, tokens) for tokens in _SQL_TOKENS) if end is not None]
-    return (max(ends), True) if ends else (len(text), False)
+    standard = _paren_end(text, start, _SQL_TOKENS[0], len(text))
+    if standard is not None and "\\'" not in text[start:standard]:
+        return standard, True
+    if standard is None:
+        escaped = _paren_end(text, start, _SQL_TOKENS[1], len(text))
+        return (escaped, True) if escaped is not None else (len(text), False)
+    statement_end = text.find(";", standard)
+    statement_end = len(text) if statement_end < 0 else statement_end
+    escaped = _paren_end(text, start, _SQL_TOKENS[1], statement_end)
+    return (statement_end if escaped is None else max(standard, escaped)), True
 
 
 def _has_data(tuple_text: str) -> bool:
