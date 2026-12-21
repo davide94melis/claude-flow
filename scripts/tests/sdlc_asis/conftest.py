@@ -6,8 +6,13 @@ only has to apply ONE mutation to provoke ONE violation.
 """
 from __future__ import annotations
 
+import itertools
 import json
+import os
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -126,3 +131,117 @@ def write_project(root: Path) -> Path:
 def make_project(tmp_path: Path) -> Path:
     """Root of a freshly written minimal valid as-is project (see ``write_project``)."""
     return write_project(tmp_path / "project")
+
+
+# ---------------------------------------------------------------------------
+# Git fixtures: repos built under an isolated git environment
+# ---------------------------------------------------------------------------
+
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Fixture Author",
+    "GIT_AUTHOR_EMAIL": "author@example.invalid",
+    "GIT_COMMITTER_NAME": "Fixture Committer",
+    "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+}
+
+
+def _git_date(iso: str) -> str:
+    """An ISO 8601 date as git reads it unambiguously: UTC, explicit ``+0000`` offset.
+
+    A date without offset is taken as UTC, never as the local time of the machine.
+    """
+    moment = datetime.fromisoformat(iso)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")
+
+
+def _isolated_git_env(date: str | None) -> dict[str, str]:
+    """The environment of every fixture git call.
+
+    No ``GIT_*`` variable of the developer survives; system and global configuration are
+    off; the identity is fixed; author and committer date are ``date`` when given. So a test
+    never depends on the git configuration of the machine it runs on.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(_GIT_IDENTITY)
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+        LC_ALL="C",
+    )
+    if date is not None:
+        stamp = _git_date(date)
+        env["GIT_AUTHOR_DATE"] = stamp
+        env["GIT_COMMITTER_DATE"] = stamp
+    return env
+
+
+def _run_git(repo: Path, args: tuple[str, ...], *, date: str | None = None, stdin: bytes | None = None) -> str:
+    """Run git in ``repo`` with the isolated environment; return stdout, stripped.
+
+    Raises:
+        AssertionError: git exited with a non-zero status (a broken fixture, not a product bug).
+    """
+    command = [
+        "git",
+        "-c", "core.autocrlf=false",
+        "-c", "commit.gpgsign=false",
+        "-c", "init.defaultBranch=main",
+        *args,
+    ]
+    done = subprocess.run(
+        command, cwd=repo, env=_isolated_git_env(date), input=stdin, capture_output=True, check=False
+    )
+    if done.returncode != 0:
+        stderr = done.stderr.decode("utf-8", errors="replace").strip()
+        raise AssertionError(f"fixture git {' '.join(args)} failed ({done.returncode}): {stderr}")
+    return done.stdout.decode("utf-8", errors="replace").strip()
+
+
+@pytest.fixture
+def git_run() -> Callable[..., str]:
+    """``git_run(repo, *args, date=None, stdin=None) -> str``: one isolated git call, stdout stripped.
+
+    For tests that need what ``git_repo_factory`` cannot say: branches, merges, symlinks, gitlinks.
+    ``date`` (ISO 8601) sets author and committer date.
+    """
+
+    def run(repo: Path, *args: str, date: str | None = None, stdin: bytes | None = None) -> str:
+        return _run_git(repo, args, date=date, stdin=stdin)
+
+    return run
+
+
+@pytest.fixture
+def git_repo_factory(tmp_path: Path) -> Callable[[list[tuple[str, dict[str, bytes | None]]]], tuple[Path, list[str]]]:
+    """``git_repo_factory(commits) -> (repo folder, commit shas in order)``.
+
+    ``commits`` is a list of ``(iso_date, {path: content})``: the date becomes author and
+    committer date of the commit, and a content of ``None`` deletes the file. Every call builds
+    a new repo under ``tmp_path``. The history is linear, on ``main``.
+    """
+    counter = itertools.count(1)
+
+    def build(commits: list[tuple[str, dict[str, bytes | None]]]) -> tuple[Path, list[str]]:
+        repo = tmp_path / "git-repos" / f"repo-{next(counter)}"
+        repo.mkdir(parents=True)
+        _run_git(repo, ("init", "-q"))
+        for number, (date, changes) in enumerate(commits, start=1):
+            for rel, content in changes.items():
+                target = repo / rel
+                if content is None:
+                    target.unlink()
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
+            _run_git(repo, ("add", "-A"), date=date)
+            _run_git(repo, ("commit", "-q", "--allow-empty", "-m", f"commit {number}"), date=date)
+        if not commits:
+            return repo, []
+        # One call for every sha (a git call costs ~0.4 s on a Windows laptop): oldest first.
+        shas = _run_git(repo, ("rev-list", "--reverse", "--topo-order", "HEAD")).split()
+        return repo, shas
+
+    return build
