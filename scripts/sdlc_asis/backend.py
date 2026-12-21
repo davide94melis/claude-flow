@@ -438,7 +438,7 @@ def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> B
     entry_methods = [entry["method"] for entry in jobs.entry_points]
     dead = dead_code(repo_id, index, final, entry_methods, code_imports(snapshot, repo_id, rows, files, index), reflection)
     return BackendResult(
-        symbols, _unique_nodes(nodes), final, report, tx_boundaries(repo_id, files, final),
+        symbols, _unique_nodes(nodes), final, report, tx_boundaries(repo_id, files, edges),
         {"jobs": jobs.jobs, "entry_points": jobs.entry_points}, dead,
     )
 

@@ -5,9 +5,9 @@ the types of the files it imports with strength, and every method of such a type
 
 * NARROW (strong edges, confidence >= 0.6): ``CALLS`` (``new T()`` is a call to ``T#<init>``, 1.0), the code of the initializers
   of a type (edges that start at ``T:<fqn>``, R49, run when the type is reached), ``IMPLEMENTS`` from a type to its supertypes,
-  ``CONTAINS`` (a method reached reaches its type, a file reached reaches its types) and the ``IMPORTS`` >= 0.6 that leave a Java
-  file (a type reached reaches its file, and the types of the files that file imports). The enclosing type of a reached type is
-  reached.
+  ``CONTAINS`` (a method reached reaches its type; a type reached reaches its file, and a file reached reaches all its types,
+  nested ones included) and the ``IMPORTS`` >= 0.6 that leave a Java file (the types of the files that file imports). The
+  enclosing type of a reached type is reached.
 * BROAD (every edge: also the 0.5 reflection edges and the 0.2 ambiguous calls, and DISPATCH): when a type is reached through one of
   its members, its subtypes are reached, and a method reached reaches the methods of the same name and arity of the subtypes
   (interface dispatch, R50 as amended by R52: a weak step, like a 0.5 edge).
@@ -22,7 +22,7 @@ with reflection evidence for the type (a ``Class.forName`` edge, its fully quali
 when the repo has an unresolved ``Class.forName`` or the type carries an annotation that makes a container build it without
 ``new`` (``CONTAINER_ANNOTATIONS``), else ``low``; ``reflection_evidence`` the pointers ``@<repo>/<path>#L<n>`` (the mentions in
 non-Java files, the resolved ``Class.forName`` sites, the unresolved ones when there is no stronger evidence) and, for a container
-annotation, ``@<Name> <pointer>``. List fields are joined with ``;``.
+annotation, ``annotation:<Name> <pointer>`` (so that no item but a pure pointer looks like one). List fields are joined with ``;``.
 """
 from __future__ import annotations
 
@@ -179,6 +179,7 @@ class _Reach:
                 node = self.file_node[name]
                 if node not in files:
                     files.add(node)
+                    work.extend(("T", own, False) for own in graph.declared.get(node, ()))  # CONTAINS: nested types too
                     work.extend(
                         ("T", target, True) for imported in graph.imports.get(node, ()) for target in graph.declared.get(imported, ())
                     )
@@ -200,7 +201,7 @@ def _referrers(edges: list[Edge], candidates: set[str]) -> dict[str, set[str]]:
 
 
 def _container_annotations(repo: str, jtype: JavaType, file: JavaFile) -> list[str]:
-    """``@<Name> <pointer>`` for each annotation of ``jtype`` that makes a container build it without ``new``."""
+    """``annotation:<Name> <pointer>`` for each annotation of ``jtype`` that makes a container build it without ``new``."""
     names = sorted({name.rsplit(".", 1)[-1] for name, _literal in jtype.annotations} & CONTAINER_ANNOTATIONS)
     if not names:
         return []
@@ -211,7 +212,7 @@ def _container_annotations(repo: str, jtype: JavaType, file: JavaFile) -> list[s
     for name in names:
         hits = list(re.finditer(rf"@\s*(?:[\w$]+\s*\.\s*)*{name}\b", file.masked[begin:end]))
         line = lines.line(begin + hits[-1].start()) if hits else jtype.line_start
-        found.append(f"@{name} {evidence_ref(repo, file.path, line)}")
+        found.append(f"annotation:{name} {evidence_ref(repo, file.path, line)}")
     return found
 
 
@@ -248,6 +249,6 @@ def dead_code(
         rows.append(dict(zip(CSV_COLUMNS, (
             f"T:{fqn}", "type", repo_source(repo, index.file_of[fqn].path),
             ";".join(sorted(referrers.get(fqn, ()))), ";".join(sorted(from_entries.get(fqn, ()))) or "none", "n/a", risk,
-            ";".join(sorted(evidence, key=_pointer_key)),
+            ";".join(sorted(evidence, key=lambda item: (_pointer_key(item), item))),
         ))))
     return sorted(rows, key=lambda row: row["symbol"])

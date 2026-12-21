@@ -513,6 +513,58 @@ public class Tx {
     JAVA + "p/Dao.java": "package p;\n\nimport java.sql.Connection;\n\npublic class Dao {\n    public void save(Connection con) throws Exception {\n"
                          "        con.prepareStatement(\"INSERT INTO AUDIT_LOG (A) VALUES (?)\");\n"
                          "        con.prepareCall(\"{call PKG_Y.AUDIT(?)}\");\n    }\n}\n",
+    JAVA + "p/Svc.java": """package p;
+
+import java.sql.Connection;
+
+public class Svc {
+    public void run(Connection con) throws Exception {
+        con.prepareStatement("SELECT A FROM EARLY_T");
+        con.setAutoCommit(false);
+        con.prepareStatement("UPDATE ORDINI SET X = 1");
+        con.commit();
+        new Notifier().send(con);
+        new Inner().own(con);
+        con.prepareStatement("DELETE FROM LATE_T");
+    }
+
+    public void nested(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        con.prepareStatement("UPDATE ORD2 SET X = 1");
+        new Inner().own(con);
+        con.commit();
+    }
+
+    public void looped(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        for (int i = 0; i < 10; i++) {
+            con.prepareStatement("INSERT INTO BATCH_T (A) VALUES (?)");
+            if (i % 5 == 0) {
+                con.commit();
+            }
+        }
+    }
+
+    public void unbraced(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        for (int i = 0; i < 3; i++) con.commit();
+    }
+
+    public void afterTheLoop(Connection con) throws Exception {
+        con.setAutoCommit(false);
+        for (int i = 0; i < 3; i++) {
+            con.prepareStatement("INSERT INTO LOOP_T (A) VALUES (?)");
+        }
+        while (false) {
+        }
+        con.commit();
+    }
+}
+""",
+    JAVA + "p/Notifier.java": "package p;\n\nimport java.sql.Connection;\n\npublic class Notifier {\n    public void send(Connection con) throws Exception {\n"
+                             "        con.prepareStatement(\"INSERT INTO NOTIFICHE (A) VALUES (?)\");\n    }\n}\n",
+    JAVA + "p/Inner.java": "package p;\n\nimport java.sql.Connection;\n\npublic class Inner {\n    public void own(Connection con) throws Exception {\n"
+                          "        con.setAutoCommit(false);\n        con.prepareStatement(\"UPDATE OTHER_T SET A = 1\");\n        con.commit();\n    }\n}\n",
     JAVA + "p/batch/Job.java": "package p.batch;\n\npublic class Job {\n    public static void main(String[] args) {\n"
                                "        new p.Worker().go();\n    }\n}\n",
     JAVA + "p/batch/NoMain.java": "package p.batch;\n\npublic class NoMain {\n    public void main2() { }\n}\n",
@@ -551,7 +603,8 @@ def _tx(result: BackendResult) -> dict[str, dict]:
 def test_tx_boundary_single_commit_with_writes(txjobs):
     row = _tx(txjobs)["M:p.Tx#single/1"]
     assert list(row) == [
-        "method", "path", "begin_line", "commit_lines", "rollback_lines", "writes", "reads", "calls", "single_transaction",
+        "method", "path", "begin_line", "commit_lines", "rollback_lines", "writes", "reads", "calls", "nested_boundaries",
+        "single_transaction",
     ]
     assert row["path"] == "@r/src/main/java/p/Tx.java"
     assert (row["begin_line"], row["commit_lines"], row["rollback_lines"]) == (7, [12], [])
@@ -723,7 +776,7 @@ def test_two_cron_lines_with_the_same_command_name_get_the_line_in_the_id(schedu
 
 DISPATCH = {
     JAVA + "p/Main.java": "package p;\n\npublic class Main {\n    public static void main(String[] args) {\n"
-                          "        I i = new ImplA();\n        i.run();\n        Color c = Color.RED;\n    }\n}\n",
+                          "        I i = new ImplA();\n        i.run();\n        Color c = Color.RED;\n        Mode m = Mode.A;\n    }\n\n    enum Mode {\n        A\n    }\n}\n",
     JAVA + "p/I.java": "package p;\n\npublic interface I {\n    void run();\n}\n",
     JAVA + "p/ImplA.java": "package p;\n\npublic class ImplA implements I {\n    public void run() { }\n}\n",
     JAVA + "p/ImplB.java": "package p;\n\npublic class ImplB implements I {\n    public void run() { }\n}\n",
@@ -739,7 +792,8 @@ def dispatch(tmp_path_factory, git_run) -> BackendResult:
 
 def test_dispatch_is_a_weak_step_and_new_is_a_strong_one(dispatch):
     dead = _dead(dispatch)
-    # I is called from main; ImplA is built with new there; Color is only named (a strong import of a reached file)
+    # I is called from main; ImplA is built with new there; Color is only named (a strong import of a reached file);
+    # Main.Mode is a nested enum of a reached file (CONTAINS)
     assert set(dead) == {"T:p.ImplB", "T:p.ImplC"}
     impl_b = dead["T:p.ImplB"]  # no new: reached only by dispatch through I
     assert (impl_b["statically_reachable_from"], impl_b["reflection_risk"], impl_b["reflection_evidence"]) == (
@@ -751,4 +805,27 @@ def test_dispatch_is_a_weak_step_and_new_is_a_strong_one(dispatch):
 def test_a_container_annotation_makes_the_risk_medium_and_is_named_in_the_evidence(dispatch):
     impl_c = _dead(dispatch)["T:p.ImplC"]
     assert (impl_c["reflection_risk"], impl_c["statically_reachable_from"]) == ("medium", "M:p.Main#main/1")
-    assert impl_c["reflection_evidence"] == "@Service @r/src/main/java/p/ImplC.java#L3"  # the annotation line, not the header
+    assert impl_c["reflection_evidence"] == "annotation:Service @r/src/main/java/p/ImplC.java#L3"  # the annotation line, not the header
+
+
+def test_tx_footprint_stops_at_the_last_commit_and_the_opening(txjobs):
+    row = _tx(txjobs)["M:p.Svc#run/1"]
+    # EARLY_T is read before the opening, LATE_T is deleted after the commit, Notifier.send and Inner.own are called after it
+    assert (row["begin_line"], row["commit_lines"]) == (8, [10])
+    assert (row["writes"], row["reads"], row["nested_boundaries"]) == (["ORDINI"], [], [])
+    assert row["single_transaction"] is True
+
+
+def test_a_nested_boundary_is_listed_not_followed_and_breaks_atomicity(txjobs):
+    row = _tx(txjobs)["M:p.Svc#nested/1"]
+    assert row["nested_boundaries"] == ["M:p.Inner#own/1"]  # Inner.own opens and commits a transaction of its own
+    assert row["writes"] == ["ORD2"]  # OTHER_T belongs to the nested transaction
+    assert row["single_transaction"] is False
+    assert _tx(txjobs)["M:p.Inner#own/1"]["writes"] == ["OTHER_T"]  # and it is a boundary of its own
+
+
+def test_a_commit_in_a_loop_is_not_a_single_transaction(txjobs):
+    assert _tx(txjobs)["M:p.Svc#looped/1"]["single_transaction"] is False  # commit every N rows
+    assert _tx(txjobs)["M:p.Svc#unbraced/1"]["single_transaction"] is False  # for (..) con.commit();
+    after = _tx(txjobs)["M:p.Svc#afterTheLoop/1"]
+    assert (after["single_transaction"], after["writes"]) == (True, ["LOOP_T"])  # loops that end before the commit do not count

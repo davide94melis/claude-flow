@@ -1,11 +1,14 @@
 """Phase 3, transaction boundaries and scheduled jobs (plan 02, Task 12; DP15, DP17).
 
 ``tx_boundaries``: every method whose body holds ``setAutoCommit(false)``, ``.commit(`` or ``.rollback(`` (read on the
-masked text, so a comment or a string makes none), with the tables it reads and writes and the stored routines it
-calls, taken from the ``READS`` / ``WRITES`` / ``CALLS`` edges of the method and of everything it reaches with strong
-edges (>= 0.6): the connection is handed down to the DAOs, so their SQL runs in the transaction. The code after the
-commit (a notification, say) is counted too: the extractor does not order statements. ``single_transaction`` is true when the transaction is opened in the method and there is
-exactly one commit, after the opening (no intermediate commit). A commit inside a loop is one line, so it counts once.
+masked text, so a comment or a string makes none). The footprint (``writes``, ``reads``, ``calls``) is that of the TRANSACTION
+WINDOW: the SQL and the call sites of the method between the opening (else the start of the method) and the last commit (else the
+last rollback, else the end of the method), plus everything a call site of the window reaches with strong edges (>= 0.6), whole:
+the connection is handed to the DAOs, so their SQL runs in the transaction. What the method does after its last commit (a
+notification, say) is outside. A callee that opens or commits a transaction itself is a NESTED boundary: listed in
+``nested_boundaries`` (method ids) and not followed. ``single_transaction`` is true when the transaction is opened in the method,
+there is exactly one commit, after the opening, that commit is not in a loop (the commit-every-N idiom) and there is no nested
+boundary. A rollback-only helper is not a nested boundary (it opens and commits nothing): it is followed like any callee.
 
 ``scheduled_jobs``: a job per live line of a ``crontab`` file (five schedule fields and a command; an environment line
 or a comment makes none). The script is the file of the repo that the command names by the two-segment suffix rule of
@@ -51,42 +54,113 @@ class JobsResult:
 
 # -- transactions -----------------------------------------------------------------------------------
 
+_LOOP_HEAD = re.compile(r"\b(?:for|while)\s*\Z")
+_DO_HEAD = re.compile(r"\bdo\s*\Z")
+_LOOP_STATEMENT = re.compile(r"\s*(?:for|while)\s*\(")
 
-def _usage(edges: list[Edge]):
-    """``uses(method id)``: the tables read, the tables written and the stored routines called by the method AND by
-    everything it calls with strong edges (>= 0.6): the connection is handed down to the DAOs, so their SQL runs
-    inside the transaction the method opens."""
+
+def _evidence_line(edge: Edge) -> int:
+    return int(edge.evidence.rsplit("#L", 1)[1])
+
+
+def _matching_open(text: str, close_at: int) -> int:
+    """Offset of the ``(`` that matches the ``)`` at ``close_at`` (``-1`` when the parentheses do not balance)."""
+    depth = 0
+    for at in range(close_at, -1, -1):
+        if text[at] == ")":
+            depth += 1
+        elif text[at] == "(":
+            depth -= 1
+            if depth == 0:
+                return at
+    return -1
+
+
+def _opens_loop(masked: str, start: int, brace: int) -> bool:
+    """Whether the ``{`` at ``brace`` opens the body of a ``for``, a ``while`` or a ``do``."""
+    before = masked[max(start, brace - 2000) : brace].rstrip()
+    if before.endswith(")"):
+        opening = _matching_open(before, len(before) - 1)
+        return opening >= 0 and bool(_LOOP_HEAD.search(before[:opening]))
+    return bool(_DO_HEAD.search(before))
+
+
+def _in_loop(masked: str, start: int, offset: int) -> bool:
+    """Whether ``masked[offset]`` sits in the body of a loop that begins after ``start``: a braced body, or the one
+    statement of a ``for`` / ``while`` without braces."""
+    stack: list[bool] = []
+    depth, statement = 0, start
+    for at in range(start, offset):
+        char = masked[at]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "{":
+            stack.append(_opens_loop(masked, start, at))
+        elif char == "}" and stack:
+            stack.pop()
+        if depth <= 0 and char in ";{}":
+            statement = at + 1  # a statement starts here (a ``;`` inside a ``for (..)`` header is at depth > 0)
+    if any(stack):
+        return True
+    prefix = masked[statement:offset]
+    head = _LOOP_STATEMENT.match(prefix)
+    if head is None:
+        return False
+    open_parens, at = 1, head.end()
+    while at < len(prefix) and open_parens:
+        open_parens += {"(": 1, ")": -1}.get(prefix[at], 0)
+        at += 1
+    return open_parens == 0  # the header is closed and the call belongs to the one statement it governs
+
+
+def _footprint(edges: list[Edge], boundaries: dict[str, dict]):
+    """``footprint(method, first, last)``: the tables read, the tables written, the stored routines called and the nested
+    boundaries of the transaction a method runs between the lines ``first`` and ``last`` (its own call sites and SQL outside
+    that window are not counted). Callees are followed with strong edges (>= 0.6) and counted whole: the connection is handed
+    to the DAOs, so their SQL runs inside. A callee that opens or commits a transaction itself is a nested boundary: it is
+    listed, not followed. ``edges`` are the edges BEFORE the per-key deduplication, which would drop the evidence lines."""
     strong: dict[str, list[Edge]] = defaultdict(list)
     for edge in edges:
         if float(edge.confidence) >= _STRONG:
             strong[edge.src].append(edge)
 
-    def uses(method: str) -> dict[str, set[str]]:
-        found: dict[str, set[str]] = {"reads": set(), "writes": set(), "calls": set()}
-        seen: set[str] = set()
-        pending = [method]
+    def footprint(method: str, first: int, last: int) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {"reads": set(), "writes": set(), "calls": set(), "nested": set()}
+        seen = {method}
+        pending = [(method, True)]
         while pending:
-            node = pending.pop()
-            if node in seen:
-                continue
-            seen.add(node)
+            node, root = pending.pop()
             for edge in strong.get(node, ()):
+                if root and not first <= _evidence_line(edge) <= last:
+                    continue
                 if edge.rel in ("READS", "WRITES") and edge.dst.startswith("TBL:"):
                     found[edge.rel.lower()].add(edge.dst[len("TBL:"):])
-                elif edge.rel == "CALLS" and edge.dst.startswith("M:"):
-                    if "#" in edge.dst:
-                        pending.append(edge.dst)
+                elif edge.rel == "CALLS" and edge.dst.startswith("M:") and "#" not in edge.dst:
+                    found["calls"].add(edge.dst[len("M:"):])  # a stored routine stub has no arity
+                elif edge.rel == "CALLS" and edge.dst.startswith("M:") and edge.dst not in seen:
+                    seen.add(edge.dst)
+                    own = boundaries.get(edge.dst)
+                    if own is not None and (own["begin_line"] is not None or own["commit_lines"]):
+                        found["nested"].add(edge.dst)
                     else:
-                        found["calls"].add(edge.dst[len("M:"):])  # a stored routine stub has no arity
+                        pending.append((edge.dst, False))
         return found
 
-    return uses
+    return footprint
+
+
+def _window(row: dict, line_start: int, line_end: int) -> tuple[int, int]:
+    """Lines of the transaction: from the opening (else the method) to the last commit (else the last rollback, else the method)."""
+    ends = row["commit_lines"] or row["rollback_lines"]
+    return (row["begin_line"] or line_start), (max(ends) if ends else line_end)
 
 
 def tx_boundaries(repo: str, files: list[JavaFile], edges: list[Edge]) -> list[dict]:
-    """The transaction boundaries of ``files``, ordered by method id; ``edges`` are the final edges of the repo."""
-    uses = _usage(edges)
+    """The transaction boundaries of ``files``, ordered by method id; ``edges`` are the edges of the repo before deduplication."""
     found: dict[str, dict] = {}
+    span: dict[str, tuple[int, int]] = {}
     for file in files:
         lines = LineMap(file.text)
         for method in file.methods:
@@ -100,13 +174,27 @@ def tx_boundaries(repo: str, files: list[JavaFile], edges: list[Edge]) -> list[d
             )
             if not (begin or commits or rollbacks):
                 continue
-            used = uses(key)
+            looped = any(
+                _in_loop(file.masked, start, hit.start()) for hit in _COMMIT.finditer(file.masked, start, end)
+            )
             found[key] = {
                 "method": key, "path": repo_source(repo, file.path),
                 "begin_line": begin[0] if begin else None, "commit_lines": commits, "rollback_lines": rollbacks,
-                "writes": sorted(used["writes"]), "reads": sorted(used["reads"]), "calls": sorted(used["calls"]),
-                "single_transaction": bool(begin) and len(commits) == 1 and commits[0] >= begin[0],
+                "writes": [], "reads": [], "calls": [], "nested_boundaries": [], "single_transaction": False,
             }
+            span[key] = (method.line_start, method.line_end, looped)
+    footprint = _footprint(edges, found)
+    for key, row in found.items():
+        line_start, line_end, looped = span[key]
+        used = footprint(key, *_window(row, line_start, line_end))
+        row.update(
+            writes=sorted(used["writes"]), reads=sorted(used["reads"]), calls=sorted(used["calls"]),
+            nested_boundaries=sorted(used["nested"]),
+            single_transaction=(
+                row["begin_line"] is not None and len(row["commit_lines"]) == 1 and row["commit_lines"][0] >= row["begin_line"]
+                and not looped and not used["nested"]
+            ),
+        )
     return sorted(found.values(), key=lambda row: (row["method"], row["path"]))
 
 
