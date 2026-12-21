@@ -1,5 +1,6 @@
 {
   "project_repo": ".",
   "project_name": "ordini-fatturazione",
-  "asis_repos": "of-legacy"
+  "asis_repos": "of-legacy",
+  "asis_checkouts_dir": ".."
 }

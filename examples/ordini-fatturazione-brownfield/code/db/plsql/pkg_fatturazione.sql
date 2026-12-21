@@ -12,8 +12,8 @@
 --   2015-06  ritoccata la soglia (M.Ferri)
 --   2019-02  finestra mobile al posto dell'anno solare (R.Villa)
 --
---  ATTENZIONE: CALCOLA_SCONTO scrive (audit), quindi non si puo' chiamare da una
---  SELECT (ORA-14551). Dal programma si chiama come funzione PL/SQL.
+--  NB: CALCOLA_SCONTO scrive l'audit in una transazione autonoma, quindi si puo'
+--  chiamare anche da una SELECT. Dal programma si chiama come funzione PL/SQL.
 -- ============================================================================
 
 CREATE OR REPLACE PACKAGE PKG_FATTURAZIONE AS

@@ -13,7 +13,7 @@ perimeter:
       access: granted
       probe_allowed: false
       access_evidence: "f#d209a361"
-      commit_pin: "d2b1f6bedce9c4dd421e19a21ce175440e2e132b"
+      commit_pin: "11c42e5c51b73770ab26d39bc08ffcb94642c618"
   databases:
     - id: OF_ORA
       engine: oracle

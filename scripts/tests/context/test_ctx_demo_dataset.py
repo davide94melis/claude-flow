@@ -835,3 +835,19 @@ def test_every_gap_claim_is_the_literal_outcome_anchored_on_an_unanswered_questi
             span = text.split("\n")[first - 1:last]
             assert len(span) == 1 and span[0].startswith("| Q-"), claim["id"]
             assert span[0].rstrip().endswith("| asked-no-answer |"), (claim["id"], span)
+
+
+# --- Debiti della revisione finale del piano 01 (Task 1 del piano 02) -----------------------
+
+
+def test_plsql_header_does_not_claim_ora_14551():
+    text = (DATASET / "code/db/plsql/pkg_fatturazione.sql").read_text(encoding="utf-8")
+    assert "ORA-14551" not in text
+    assert "transazione autonoma" in text.split("CREATE OR REPLACE PACKAGE")[0]
+
+
+def test_built_specs_point_checkouts_at_the_build_root(built):
+    out, _ = built
+    cfg = json.loads((out / "of-specs/.sdlc-local.json").read_text(encoding="utf-8"))
+    assert cfg["asis_checkouts_dir"] == ".."
+    assert ((out / "of-specs") / cfg["asis_checkouts_dir"] / "of-legacy" / ".git").exists()
