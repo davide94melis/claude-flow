@@ -610,4 +610,75 @@ def test_lines_are_counted_on_the_normalized_text():
 
     edges = _memory_graph(files)
 
-    assert [(edge.dst, edge.evidence) for edge in edges] == [(F("q/B.java"), "@r/p/A.java#L3")]  # BOM, CRLF and a lone CR: line 3
+    # BOM, CRLF and a lone CR: the import is on line 3
+    assert [(edge.dst, edge.evidence) for edge in edges] == [(F("q/B.java"), "@r/p/A.java#L3")]
+
+
+_INLINE_TARGET = (
+    "package p;\n"
+    "public class Target {\n"
+    "    public static void go() { }\n"
+    "    public static class Inner { }\n"
+    "}\n"
+)
+
+
+def test_inline_fqcn_without_import_is_a_strong_edge():
+    files = {
+        "p/Target.java": _INLINE_TARGET,
+        "q/Uses.java": (
+            "package q;\n"                                               # 1
+            "\n"                                                         # 2
+            "class Uses {\n"                                             # 3
+            "    p.Target field;\n"                                      # 4
+            "    void f() {\n"                                           # 5
+            "        new p.Target(); p.Target.go(); p.Target.Inner i;\n"  # 6
+            "    }\n"
+            "}\n"
+        ),
+        "q/Annotated.java": "package q;\nclass Annotated {\n    @p.Target void g() { }\n}\n",
+    }
+
+    edges = _memory_graph(files)
+
+    assert [(e.src, e.dst, e.rel, e.confidence, e.evidence) for e in edges] == [
+        (F("q/Annotated.java"), F("p/Target.java"), "IMPORTS", "1.0", "@r/q/Annotated.java#L3"),
+        (F("q/Uses.java"), F("p/Target.java"), "IMPORTS", "1.0", "@r/q/Uses.java#L4"),  # one edge, the first line
+    ]
+
+
+def test_inline_fqcn_in_a_comment_or_a_string_makes_no_edge():
+    files = {
+        "p/Target.java": _INLINE_TARGET,
+        "q/Quiet.java": (
+            "package q;\n"
+            "// new p.Target()\n"
+            "/* p.Target.go(); */\n"
+            "class Quiet {\n"
+            '    String s = "p.Target";\n'
+            '    String t = """\n        p.Target.Inner\n    """;\n'
+            "}\n"
+        ),
+        "q/Chain.java": (
+            "package q;\nclass Chain {\n    Object o = this.p.Target;\n    Object n = holder.p.Target.go();\n}\n"
+        ),
+        "q/NotAType.java": "package q;\nclass NotAType {\n    Object o = p.Missing.go();\n    Object v = p.go();\n}\n",
+    }
+
+    assert _memory_graph(files) == []  # a name in a comment or a string, a member chain, a name that is no repo type
+
+
+def test_inline_fqcn_and_import_of_the_same_type_make_one_edge():
+    files = {
+        "p/Target.java": _INLINE_TARGET,
+        "q/Both.java": "package q;\nimport p.Target;\nclass Both {\n    void f() { p.Target.go(); }\n}\n",
+        "p/Peer.java": "package p;\nclass Peer {\n    Target t;\n    void f() { p.Target.go(); }\n}\n",
+    }
+
+    edges = _memory_graph(files)
+
+    assert [(e.src, e.dst, e.confidence, e.evidence) for e in edges] == [
+        # same package: 0.9 by name on line 3, 1.0 inline on line 4; the strongest confidence gives the evidence
+        (F("p/Peer.java"), F("p/Target.java"), "1.0", "@r/p/Peer.java#L4"),
+        (F("q/Both.java"), F("p/Target.java"), "1.0", "@r/q/Both.java#L2"),  # the import line, the earliest
+    ]

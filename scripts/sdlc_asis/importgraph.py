@@ -6,7 +6,9 @@ edge carries its ``confidence`` and an evidence pointer (``graph.evidence_ref``)
 SOURCE file that holds the import or the mention. Rules, strongest first:
 
 * ``1.0``: ``import a.b.C;`` and ``import static a.b.C.m;`` resolved to the Java file that declares
-  ``C`` in package ``a.b`` (a nested type resolves to the file of its top-level type); a JSP
+  ``C`` in package ``a.b`` (a nested type resolves to the file of its top-level type); the
+  fully qualified name of a type of the repo used inline in Java code (``new a.b.C()``,
+  ``a.b.C.m()``, a field type), a compile-time dependency as strong as an import (ruling R31); a JSP
   ``<%@ page import="..." %>`` class (several, separated by commas); a JSP ``<%@ include file %>``,
   ``<jsp:include page>`` or ``<script src>`` that resolves, relative to the folder of the JSP, to a
   file of the repo.
@@ -26,9 +28,9 @@ the signal). A type that two files declare (two source roots of a monorepo) link
 No edge points at the file it leaves or at a type outside the repo. A file that is not valid UTF-8 is
 read as ISO-8859-1, which keeps its edges (the ASCII it is written in decodes the same way).
 
-Known gaps, all of the same kind (a missing edge, never a wrong one): a fully qualified name used
-inline in Java source without an import; a JSP path that starts with ``/`` (relative to the web
-root, which the repo does not name); a type that only another repo declares.
+Known gaps, all of the same kind (a missing edge, never a wrong one): a JSP include or script path
+that starts with ``/`` (relative to the web root, a deployment convention the repo does not name and
+that cannot be resolved without configuration); a type that only another repo declares.
 
 The reading is two passes (the type index needs every Java file before any edge can be resolved) and
 nothing is kept between them but names, so a repo of millions of lines does not sit in memory.
@@ -120,6 +122,7 @@ class _TypeIndex:
     types_of: dict[str, tuple[str, ...]]  # Java file -> its top-level type names
     by_fqcn: dict[str, tuple[str, ...]]  # "a.b.C" -> the files that declare it (packaged types only)
     by_package: dict[str, dict[str, tuple[str, ...]]]  # package -> simple name -> the files that declare it
+    roots: frozenset[str]  # the first segment of every qualified type name: a cheap filter for dotted names
 
     def resolve_type(self, name: str) -> tuple[str, ...]:
         """The files of the longest prefix of ``name`` that is a type name (``a.b.C.Inner.m`` -> ``a.b.C``)."""
@@ -205,6 +208,7 @@ def _build_type_index(snapshot: RepoSnapshot, rows: list[dict]) -> _TypeIndex:
         by_package={
             package: {name: tuple(paths) for name, paths in names.items()} for package, names in by_package.items()
         },
+        roots=frozenset(fqcn.split(".", 1)[0] for fqcn in by_fqcn),
     )
 
 
@@ -236,6 +240,20 @@ def _import_hits(name: str, wildcard: bool, line: int, index: _TypeIndex, idents
     return [_Hit(target, _EXACT, line) for target in index.resolve_type(name)]
 
 
+def _inline_hits(body: str, lines: _Lines, index: _TypeIndex) -> list[_Hit]:
+    """Qualified names of repo types in the code itself (``new a.b.C()``, ``a.b.C.m()``): as strong as an import.
+
+    ``body`` is masked Java without its ``package`` and ``import`` statements. A name that starts in
+    the middle of a chain (``this.a.b.C``) is not read from its middle: the regex starts at the head.
+    """
+    return [
+        _Hit(target, _EXACT, lines.at(match.start()))
+        for match in _DOTTED_RE.finditer(body)
+        if match.group().split(".", 1)[0] in index.roots
+        for target in index.resolve_type(match.group())
+    ]
+
+
 def _java_hits(path: str, text: str, repo: _Repo) -> list[_Hit]:
     index = repo.types
     masked = mask(text, "java")
@@ -250,6 +268,7 @@ def _java_hits(path: str, text: str, repo: _Repo) -> list[_Hit]:
         hits.extend(_import_hits(name, wildcard, lines.at(match.start()), index, idents))
         if not wildcard and match.group("static") is None:
             single_imports.add(name.rsplit(".", 1)[-1])
+    hits.extend(_inline_hits(body, lines, index))
     peers = index.by_package.get(index.package_of[path], {})
     shadowed = set(index.types_of[path]) | single_imports
     for simple in sorted((peers.keys() & idents) - shadowed):
