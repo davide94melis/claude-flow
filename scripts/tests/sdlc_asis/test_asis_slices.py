@@ -310,11 +310,32 @@ def test_session_contamination_never_raises_on_a_bad_transcript(asis_dir):
     assert areas is None and SESSION in reason
 
 
-def test_session_contamination_explains_the_unquoted_star(asis_dir):
-    _transcript(asis_dir, SESSION, "contaminated: [*]")  # the spec's own spelling: a YAML alias, not a list
-    areas, reason = session_contamination(asis_dir, _claim("AS-ARCH-001", ["ordini"], 3))
-    assert areas is None
-    assert '["*"]' in reason
+@pytest.mark.parametrize("spelling", ["[*]", "[ * ]", "[*]  ", '["*"]', "['*']"])
+def test_session_contamination_reads_the_star_as_the_spec_writes_it(asis_dir, spelling):
+    # `[*]` is the spelling of spec 4.2b but not YAML (an alias): ruling R33 reads that exact line as ["*"]
+    _transcript(asis_dir, SESSION, f"role: solution-architect\ncontaminated: {spelling}\ndate: 2026-11-20")
+    areas, where = session_contamination(asis_dir, _claim("AS-ARCH-001", ["ordini"], 3))
+    assert areas == ["*"]
+    assert where == f"as-is/discovery/interviews/{SESSION}.md"
+
+
+def test_only_the_whole_star_line_is_rewritten_the_rest_stays_yaml(asis_dir):
+    # the text is inside a value, not a `contaminated:` line of its own: no rewrite, no star
+    _transcript(asis_dir, SESSION, 'role: solution-architect\nnote: "contaminated: [*]"')
+    assert session_contamination(asis_dir, _claim("AS-ARCH-001", ["ordini"], 3))[0] == []
+    malformed = (
+        "contaminated: [*, ordini]", "contaminated: [*] # all", "  contaminated: [*]", "note: x\ncontaminated: *",
+    )
+    for front_matter in malformed:
+        _transcript(asis_dir, SESSION, front_matter)
+        areas, reason = session_contamination(asis_dir, _claim("AS-ARCH-001", ["ordini"], 3))
+        assert areas is None, front_matter  # still malformed: the claim is excluded, with a reason
+        assert "front matter" in reason and SESSION in reason
+    _transcript(asis_dir, SESSION, "contaminated: [*, ordini]")
+    assert '["*"]' in session_contamination(asis_dir, _claim("AS-ARCH-001", ["ordini"], 3))[1]  # the hint stays
+    result = slice_criticality(SLICES, {"AS-ARCH-001": _claim("AS-ARCH-001", ["ordini"], 3)}, asis_dir)
+    assert result.status == "ok"  # excluded, but not for `*`
+    assert [claim_id for claim_id, _ in result.excluded] == ["AS-ARCH-001"]
 
 
 def test_session_contamination_has_nothing_to_read_for_a_claim_without_a_session(asis_dir):
@@ -377,8 +398,9 @@ def test_criticality_is_the_max_over_any_status(asis_dir):
     )
 
 
-def test_contaminated_star_makes_b_equal_a(asis_dir):
-    _transcript(asis_dir, SESSION, 'contaminated: ["*"]')
+@pytest.mark.parametrize("spelling", ["[*]", "[ * ]", '["*"]'])  # the spec's `[*]` and the quoted form
+def test_contaminated_star_makes_b_equal_a(asis_dir, spelling):
+    _transcript(asis_dir, SESSION, f"contaminated: {spelling}")
     claims = {
         "AS-ARCH-001": _claim("AS-ARCH-001", ["ordini"], 3),
         "AS-ARCH-002": _claim("AS-ARCH-002", ["fatturazione"], 3),

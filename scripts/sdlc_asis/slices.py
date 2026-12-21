@@ -43,6 +43,7 @@ _VERDICT_CRITICALITY = 3
 _STAR = "*"
 _SEGMENT_SPLIT = re.compile(r"[./]")
 _UNQUOTED_STAR = re.compile(r"contaminated:\s*\[\s*\*")
+_LITERAL_STAR = re.compile(r"^contaminated:\s*\[\s*\*\s*\]\s*$")  # the spec's own spelling, a YAML alias error
 _INTERVIEWS_LABEL = "as-is/discovery/interviews"
 _DISCOVERY_LABEL = "as-is/discovery"
 
@@ -287,6 +288,13 @@ def _plain_session(session: str) -> bool:
     )
 
 
+def _quote_literal_star(line: str) -> str:
+    """The spec writes ``contaminated: [*]`` (4.2b), which is not YAML (``*`` starts an alias): read that exact
+    line as ``contaminated: ["*"]`` (ruling R33). Every other line is returned unchanged.
+    """
+    return _LITERAL_STAR.sub('contaminated: ["*"]', line)
+
+
 def _front_matter_areas(text: str, session: str, label: str) -> tuple[list[str] | None, str]:
     """``(areas, label)`` from the YAML front matter of ``text``; ``(None, reason)`` when it is malformed.
 
@@ -298,7 +306,7 @@ def _front_matter_areas(text: str, session: str, label: str) -> tuple[list[str] 
     closing = next((index for index, line in enumerate(lines[1:], start=1) if line.rstrip() == "---"), None)
     if closing is None:
         return None, f"session {session}: front matter of {label} is not closed by a second '---' line"
-    body = "\n".join(lines[1:closing])
+    body = "\n".join(_quote_literal_star(line) for line in lines[1:closing])
     try:
         data = yaml.safe_load(body)
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
@@ -350,6 +358,11 @@ def session_contamination(asis_dir: Path, claim: Mapping[str, Any]) -> tuple[lis
 
 
 def _claim_areas(scope: Any) -> set[str]:
+    """The areas of a claim a contaminated session can name, lower-cased: its ``scope.modules`` and ``scope.repos``.
+
+    DP13 names the modules; the repos are added on purpose (ruling R34): a person shown the measure of a
+    whole repo cannot then be blind on a claim about it. Tables, endpoints and the like do not count.
+    """
     if not isinstance(scope, Mapping):
         return set()
     return {entry.casefold() for key in ("repos", "modules") for entry in _strings(scope, key)}
