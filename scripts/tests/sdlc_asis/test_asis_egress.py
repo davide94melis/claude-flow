@@ -6,8 +6,11 @@ and a payload that still matches after redaction does not leave. Pure unit tests
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -224,10 +227,15 @@ def test_numbering_object_carries_the_numbers_across_calls():
 
 
 def test_large_inputs_are_scanned_in_linear_time():
-    redact("1 " * 40_000 + "\n" + "x" * 200_000 + "\n" + "IT60 " * 20_000)
+    # The bound is generous on purpose (the test takes about a second): a quadratic detector takes minutes.
+    started = time.perf_counter()
+    hostile = "1 " * 40_000 + "\n" + "x" * 200_000 + "\n" + "IT60 " * 20_000 + "\n" + "token" * 30_000 + "\n"
+    redact(hostile)
+    redact(hostile, language="java")
     many = "INSERT INTO t (a) VALUES\n" + ",\n".join(f"  ({n}, 'v{n}')" for n in range(20_000)) + ";\n"
     r = redact(many, language="sql")
     assert r.counts == {"VALUES": 20_000} and r.text.count("\n") == many.count("\n")
+    assert time.perf_counter() - started < 15
 
 
 # ---------------------------------------------------------------------------
@@ -261,10 +269,11 @@ def test_sql_insert_values_lose_their_values():
     assert findings(r.text) == {}
 
 
-def test_sql_values_are_only_redacted_for_the_sql_language():
-    r = redact(SQL, language="java")
-    assert "Mario Rossi" in r.text and "‹EMAIL#1›" in r.text and "VALUES" in r.text.replace("‹VALUES›", "")
-    assert "VALUES" not in r.counts
+def test_sql_shapes_every_tuple_and_other_languages_only_those_with_data():
+    text = "INSERT INTO t (a, b) VALUES (?, 'BZ'), (SEQ.NEXTVAL, NULL);\n"
+    assert redact(text, language="sql").text == "INSERT INTO t (a, b) VALUES ‹VALUES›, ‹VALUES›;\n"
+    assert redact(text, language="java") == Redaction(text, {})
+    assert redact(text) == Redaction(text, {})
 
 
 def test_sql_every_statement_and_multi_table_insert_is_covered():
@@ -293,10 +302,11 @@ def test_sql_unterminated_tuple_is_redacted_to_the_end_of_the_text():
     assert r.text == "INSERT INTO t VALUES ‹VALUES›\n\n\n" and r.text.count("\n") == text.count("\n")
 
 
-def test_sql_ddl_and_commented_inserts_are_left_alone():
-    text = "CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p VALUES LESS THAN (10));\n-- INSERT INTO t VALUES (1);\n"
-    r = redact(text, language="sql")
-    assert r.text == text and r.counts == {}
+def test_sql_ddl_is_left_alone_and_commented_seed_data_is_shaped():
+    ddl = "CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p VALUES LESS THAN (10));\n"
+    assert redact(ddl, language="sql") == Redaction(ddl, {})
+    r = redact("-- INSERT INTO t VALUES (1, 'Mario');\n", language="sql")
+    assert r.text == "-- INSERT INTO t VALUES ‹VALUES›;\n"
 
 
 # ---------------------------------------------------------------------------
@@ -310,10 +320,13 @@ def test_findings_counts_what_redact_would_redact():
     assert findings("nothing here\n") == {}
 
 
-def test_paths_and_annotations_are_not_emails():
-    text = "=== @of-legacy/x.java ===\n1| @Override\n2| public void a() {}\n=== @app/img@2x.png ===\n"
+def test_paths_and_annotations_are_not_emails(tmp_path):
+    text = "=== @of-legacy/x.java ===\n1| @Override\n2| public void a() {}\n"
     assert findings(text) == {}
     assert findings("@Override\n") == {} and redact("@Override\n").counts == {}
+    # a path may hold an `@`: a file name is checked with every detector but EMAIL
+    payload, _ = _build(tmp_path, [PayloadSource("@app/img@2x.png", "x\n", "doc", None)])
+    assert payload.text.startswith("=== @app/img@2x.png ===\n")
 
 
 def test_findings_ignore_placeholders():
@@ -344,6 +357,27 @@ def test_data_role_is_refused(tmp_path):
     assert not (tmp_path / "as-is").exists()  # nothing was built, nothing was logged
     with pytest.raises(EgressRefused):
         _build(tmp_path, [PayloadSource("@app/x.csv", "a,b\n", " Data ", None)])
+
+
+@pytest.mark.parametrize("role", ["data", "binary", "link", "submodule", "unknown", "", "Code", " code", "DATA"])
+def test_only_code_config_build_and_doc_may_enter_a_payload(tmp_path, role):
+    with pytest.raises(EgressRefused, match=re.escape("@app/f.bin")) as refused:
+        _build(tmp_path, [PayloadSource("@app/f.bin", "text\n", role, None)])
+    assert refused.value.source_file == "@app/f.bin" and refused.value.role == role
+    assert not (tmp_path / "as-is").exists()
+
+
+@pytest.mark.parametrize("role", ["code", "config", "build", "doc"])
+def test_the_four_readable_roles_are_admitted(tmp_path, role):
+    payload, _ = _build(tmp_path, [PayloadSource("@app/f.txt", "text\n", role, None)])
+    assert payload.text == "=== @app/f.txt ===\n1| text\n"
+
+
+def test_a_line_break_in_a_file_name_is_a_value_error_and_logs_nothing(tmp_path):
+    for name in ("@app/a\n=== evil@example.com", "@app/a\rb"):
+        with pytest.raises(ValueError, match="line break"):
+            _build(tmp_path, [PayloadSource(name, "x\n", "code", None)])
+    assert not (tmp_path / "as-is").exists()
 
 
 def test_payload_keeps_original_line_numbers(tmp_path):
@@ -395,15 +429,13 @@ def test_sql_sources_lose_their_values_and_are_counted(tmp_path):
 
 
 def test_payload_sha256_is_the_hash_of_its_text(tmp_path):
-    import hashlib
-
     payload, _ = _build(tmp_path, [PayloadSource("@app/A.java", JAVA, "code", "java")])
     assert payload.sha256 == hashlib.sha256(payload.text.encode("utf-8")).hexdigest()
     assert payload.redactions == {"EMAIL": 1, "IBAN": 1, "CF": 1, "CARD": 1}
 
 
 def test_log_line_has_no_content(tmp_path):
-    key = "p.password=Segreto123\n"
+    key = 'String p = "x"; String password = "Segreto123";\n'
     sources = [
         PayloadSource("@app/A.java", JAVA + key, "code", "java"),
         PayloadSource("@app/db/p.sql", SQL, "code", "sql"),
@@ -482,3 +514,242 @@ def test_build_payload_without_sources_is_an_empty_logged_payload(tmp_path):
     payload, log = _build(tmp_path, [])
     assert payload.text == "" and payload.sources == () and payload.redactions == {}
     assert json.loads(log.read_text("utf-8"))["sources"] == []
+
+
+# ---------------------------------------------------------------------------
+# R40: secrets under their usual spellings
+# ---------------------------------------------------------------------------
+
+_SPELLINGS = [
+    ("java", 'String dbPassword = "Segreto123";', 'String dbPassword = "‹SECRET#1›";'),
+    ("shell", "export DB_PASSWORD=Segreto123", "export DB_PASSWORD=‹SECRET#1›"),
+    ("properties", "clientSecret=Segreto123", "clientSecret=‹SECRET#1›"),
+    ("java", 'String auth_token = "Segreto123";', 'String auth_token = "‹SECRET#1›";'),
+    ("json", '{"password": "Segreto123"}', '{"password": "‹SECRET#1›"}'),
+    ("java", 'props.setProperty("db.password", "Segreto123");', 'props.setProperty("db.password", "‹SECRET#1›");'),
+    ("xml", "<password>Segreto123</password>", "<password>‹SECRET#1›</password>"),
+    ("java", r'String j = "{\"password\": \"Segreto123\"}";', r'String j = "{\"password\": \"‹SECRET#1›\"}";'),
+    (
+        "xml",
+        '<property name="hibernate.connection.password" value="Segreto123"/>',
+        '<property name="hibernate.connection.password" value="‹SECRET#1›"/>',
+    ),
+    ("yaml", "spring:\n  datasource:\n    password: Segreto123\n", "spring:\n  datasource:\n    password: ‹SECRET#1›\n"),
+    ("javascript", "map.put('api_key', 'Segreto123');", "map.put('api_key', '‹SECRET#1›');"),
+    (None, "DB_PASSWORD=Segreto123", "DB_PASSWORD=‹SECRET#1›"),
+]
+
+
+@pytest.mark.parametrize(("language", "source", "expected"), _SPELLINGS)
+def test_secrets_under_their_usual_spellings_are_redacted_and_flagged(language, source, expected):
+    r = redact(source, language=language)
+    assert r.text == expected and r.counts == {"SECRET": 1}
+    assert findings(source, language=language) == {"SECRET": 1}  # the detector and the redactor agree
+    assert findings(r.text, language=language) == {}
+
+
+def test_a_multi_word_quoted_password_is_redacted_whole():
+    r = redact('String password = "correct horse battery staple";\npwd=\'my secret phrase\'\n')
+    assert r.text == 'String password = "‹SECRET#1›";\npwd=\'‹SECRET#2›\'\n'
+    assert not any(word in r.text for word in ("correct", "horse", "staple", "phrase"))
+
+
+def test_a_java_assignment_that_is_not_a_literal_is_code_not_a_secret(tmp_path):
+    code = (
+        "String password = System.getenv(n);\nString token = fetch();\npassword = Segreto123;\n"
+        "if (token == null) { return; }\n"
+    )
+    assert redact(code, language="java") == Redaction(code, {})
+    assert findings(code, language="java") == {}
+    payload, _ = _build(tmp_path, [PayloadSource("@app/A.java", code, "code", "java")])  # and it is not blocked
+    assert payload.text.endswith("3| password = Segreto123;\n4| if (token == null) { return; }\n")
+
+
+@pytest.mark.parametrize("language", ["properties", "yaml", "shell", "crontab", "env", None, "PROPERTIES"])
+def test_an_unquoted_value_is_a_secret_in_the_languages_that_write_one(language):
+    assert redact("db.password=Segreto123", language=language).text == "db.password=‹SECRET#1›"
+
+
+@pytest.mark.parametrize("language", ["java", "javascript", "typescript", "sql", "xml", "json", "csharp", "jsp"])
+def test_an_unquoted_value_is_code_in_the_other_languages(language):
+    text = "db.password=Segreto123"
+    assert redact(text, language=language) == Redaction(text, {}) and findings(text, language=language) == {}
+
+
+def test_a_key_inside_a_string_literal_does_not_take_the_next_quote_as_its_value():
+    text = 'String url = "jdbc:x;password=" + pwd + "suffix";\n'
+    assert redact(text, language="java") == Redaction(text, {})
+
+
+def test_a_comma_after_a_bare_keyword_is_prose():
+    text = 'the password, "see the manual", is rotated; token, abcd1234 and so on\n'
+    assert redact(text).counts == {}
+    assert redact('m.put("token", "abcd1234");').text == 'm.put("token", "‹SECRET#1›");'  # a closed key literal is a pair
+
+
+def test_secret_keywords_in_the_middle_of_an_identifier_are_not_scanned_twice():
+    assert redact("db.password.token=Segreto123").text == "db.password.token=‹SECRET#1›"
+
+
+# ---------------------------------------------------------------------------
+# R41: data blocks written in code enter only as shape
+# ---------------------------------------------------------------------------
+
+
+def test_a_tuple_with_data_is_shaped_in_a_java_string():
+    text = 'stmt.execute("INSERT INTO c VALUES (\'Mario\', \'Rossi\')");\n'
+    r = redact(text, language="java")
+    assert r.text == 'stmt.execute("INSERT INTO c VALUES ‹VALUES›");\n' and r.counts == {"VALUES": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\"INSERT INTO ORDINI (ID, STATO) VALUES (?, 'BZ')\"",
+        'String q = "INSERT INTO t VALUES (:id, NULL, SYSDATE, CURRENT_TIMESTAMP, SEQ_ORDINI.NEXTVAL, \'Y\', 12, 1234)";',
+        'String q = "INSERT INTO t (a) VALUES (" + a + ", " + b + ")";',
+        "INSERT INTO t VALUES (CURRENT_DATE, 'abc', 0.5, 7)",
+    ],
+)
+def test_a_tuple_of_markers_short_codes_and_short_numbers_is_kept_verbatim(text):
+    assert redact(text, language="java") == Redaction(text, {})
+    assert redact(text, language=None) == Redaction(text, {})
+
+
+@pytest.mark.parametrize(
+    "values",
+    ["(12345678, ?)", "(?, 'OPEN')", "(100.00, 1)", "('it''s ok', ?)", "(TO_DATE('2020-01-01', 'YYYY-MM-DD'), 1)"],
+)
+def test_a_string_of_four_characters_or_a_number_of_five_digits_is_data(values):
+    r = redact(f'q = "INSERT INTO t VALUES {values}";\n', language="java")
+    assert r.text == 'q = "INSERT INTO t VALUES ‹VALUES›";\n' and r.counts == {"VALUES": 1}
+
+
+def test_the_rows_of_a_concatenated_insert_are_all_shaped_and_the_lines_kept():
+    text = (
+        'String q = "INSERT INTO c VALUES (\'Mario\', \'Rossi\'), "\n'
+        '    + "(\'Anna\', \'Bianchi\'), (?, \'BZ\')";\n'
+    )
+    r = redact(text, language="java")
+    assert r.text == 'String q = "INSERT INTO c VALUES ‹VALUES›, "\n    + "‹VALUES›, (?, \'BZ\')";\n'
+    assert r.counts == {"VALUES": 2} and r.text.count("\n") == text.count("\n")
+
+
+def test_a_multi_line_tuple_in_java_keeps_its_line_count():
+    text = 'q = "INSERT INTO c VALUES (\'Mario\',\n  \'Rossi\')";\nint x;\n'
+    r = redact(text, language="java")
+    assert r.text == 'q = "INSERT INTO c VALUES ‹VALUES›\n";\nint x;\n'
+
+
+def test_a_backslash_escaped_quote_does_not_end_the_string_of_a_tuple():
+    text = "INSERT INTO t VALUES ('a\\'b)', 'c'), ('Mario Rossi', 'Via Roma 1');\n"
+    r = redact(text, language="sql")
+    assert r.text == "INSERT INTO t VALUES ‹VALUES›, ‹VALUES›;\n" and r.counts == {"VALUES": 2}
+    assert not any(leak in r.text for leak in ("Mario", "Rossi", "Via", "Roma", "a\\'b"))
+    java = 'q = "INSERT INTO t VALUES (\'it\\\'s\', \'Mario\')";\n'
+    assert redact(java, language="java").text == 'q = "INSERT INTO t VALUES ‹VALUES›";\n'
+
+
+def test_a_string_that_ends_with_a_backslash_does_not_swallow_the_rest_of_the_file():
+    text = "INSERT INTO t VALUES ('C:\\dir\\', 'x'); SELECT 'Mario';\n"
+    assert redact(text, language="sql").text == "INSERT INTO t VALUES ‹VALUES›; SELECT 'Mario';\n"
+
+
+def test_an_unclosed_tuple_is_shaped_to_the_end_in_any_language():
+    text = 'x = "INSERT INTO t VALUES (\'Mario\', \'Rossi\'\nmore\n'
+    r = redact(text, language="java")
+    assert r.text == 'x = "INSERT INTO t VALUES ‹VALUES›\n\n' and r.text.count("\n") == text.count("\n")
+
+
+# ---------------------------------------------------------------------------
+# R42: file names, overlaps, placeholders, languages per source
+# ---------------------------------------------------------------------------
+
+
+def test_a_file_name_that_matches_a_detector_blocks_the_payload_and_is_logged_redacted(tmp_path):
+    log = tmp_path / "as-is" / "egress-log.jsonl"
+    source = PayloadSource("@app/RSSMRA85T10A562S.txt", "fine\n", "doc", None)
+    with pytest.raises(EgressBlocked) as blocked:
+        build_payload([source], prompt="p", prompt_version="1", log_path=log, now=_now)
+    assert blocked.value.findings == {"CF": 1}
+    raw = log.read_text("utf-8")
+    entry = json.loads(raw)
+    assert entry["blocked"] is True and entry["sources"] == ["@app/‹CF#1›.txt"]
+    assert "RSSMRA" not in raw
+
+
+def test_a_file_name_with_an_iban_or_a_phone_is_blocked_but_an_at_sign_is_not(tmp_path):
+    for name, kind in (("@app/IT60X0542811101000000123456.csv", "IBAN"), ("@app/export-333-1234567.txt", "PHONE")):
+        with pytest.raises(EgressBlocked) as blocked:
+            _build(tmp_path, [PayloadSource(name, "fine\n", "doc", None)], name=f"{kind}.jsonl")
+        assert blocked.value.findings == {kind: 1}
+    payload, _ = _build(tmp_path, [PayloadSource("@app/logo@2x.png", "fine\n", "doc", None)], name="ok.jsonl")
+    assert payload.sources == ("@app/logo@2x.png",)
+
+
+def test_each_source_is_checked_in_its_own_language(tmp_path, monkeypatch):
+    monkeypatch.setattr(egress, "redact", lambda text, **kwargs: Redaction(text, {}))
+    code = "password = Segreto123;\n"
+    payload, _ = _build(tmp_path, [PayloadSource("@app/A.java", code, "code", "java")])
+    assert payload.text.endswith("1| password = Segreto123;\n")
+    with pytest.raises(EgressBlocked) as blocked:
+        _build(tmp_path, [PayloadSource("@app/a.properties", code, "config", "properties")], name="p.jsonl")
+    assert blocked.value.findings == {"SECRET": 1}
+
+
+def test_a_match_that_overhangs_a_private_key_block_extends_it_instead_of_leaving_a_tail():
+    text = _PEM + "bob@x.org\n"
+    r = redact(text)
+    assert r.text == "‹SECRET#1›\n\n\n" and r.counts == {"SECRET": 1}
+    assert findings(r.text) == {} and "bob" not in r.text
+
+
+def test_a_phone_number_that_begins_inside_a_secret_does_not_leave_a_tail():
+    r = redact("secret=a0039 333 1234567;")
+    assert r.text == "secret=‹SECRET#1›;" and r.counts == {"SECRET": 1}
+    assert findings(r.text) == {}
+
+
+def test_a_fake_placeholder_inside_a_private_key_block_does_not_hide_the_block():
+    text = "-----BEGIN PRIVATE KEY-----\n‹EMAIL#1›\nAAAA\n-----END PRIVATE KEY-----\n"
+    assert findings(text) == {"SECRET": 1}
+    r = redact(text)
+    assert r.text == "‹SECRET#1›\n\n\n\n" and r.counts == {"SECRET": 1}
+
+
+def test_a_match_entirely_inside_a_placeholder_is_left_alone():
+    assert findings("1| ‹SECRET#1› ‹CARD#12› ‹VALUES›\n") == {}
+
+
+# ---------------------------------------------------------------------------
+# redaction is a fixed point: its output has no finding, and redacting it again changes nothing
+# ---------------------------------------------------------------------------
+
+
+def test_redaction_goes_on_until_nothing_is_left_to_match():
+    # the placeholder of the phone number is the word boundary the codice fiscale behind it was missing
+    r = redact("+39 333 1234567RSSMRA85T10A562S AKIAIOSFODNN7EXAMPLE")
+    assert r.text == "‹PHONE#1›‹CF#1› ‹SECRET#1›" and r.counts == {"CF": 1, "PHONE": 1, "SECRET": 1}
+    assert findings(r.text) == {} and redact(r.text).text == r.text
+
+
+_FRAGMENTS = (
+    "password=Segreto123", 'dbPassword = "abc def ghi"', "token: 'tok_live_77'", "INSERT INTO t VALUES (1, 'Mario')",
+    "INSERT INTO t (a) VALUES (?, 'BZ')", "(12345678, 'x'), ('Anna Bianchi', 2)", "mario.rossi@example.com",
+    "IT60X0542811101000000123456", "RSSMRA85T10A562S", "4111 1111 1111 1111", "+39 333 1234567",
+    "-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----", "<password>abcd1234</password>",
+    '<property name="password" value="abcd1234"/>', "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc",
+    "AKIAIOSFODNN7EXAMPLE", "'it''s'", "'a\'b'", '"', "'", "(", ")", ";", ",", "\n", " ", "-- c", "/* x */",
+    "q'[a(b]'", "VALUES", "INSERT", "‹EMAIL#1›", "‹VALUES›", "x", "7", "abc",
+)
+
+
+def test_redaction_of_mixed_fragments_keeps_lines_and_leaves_nothing_to_find():
+    generator = random.Random(2026)
+    for _ in range(400):
+        text = "".join(generator.choice(_FRAGMENTS) + generator.choice(["", " ", "\n"]) for _ in range(generator.randint(1, 12)))
+        language = generator.choice([None, "java", "sql", "properties", "xml", "javascript", "shell"])
+        r = redact(text, language=language)
+        assert r.text.count("\n") == text.count("\n"), text
+        assert findings(r.text, language=language) == {}, text
+        assert redact(r.text, language=language).text == r.text, text

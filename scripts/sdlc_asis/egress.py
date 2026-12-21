@@ -1,7 +1,7 @@
 """``egress_guard``: the deterministic filter every LLM payload of the as-is phases goes through.
 
-Invariant 3 and decision D12 of the as-is spec, plan decision DP16. Only code and metadata derived
-from it may reach the model, and never a personal datum or a secret written in that code:
+Invariant 3 and decision D12 of the as-is spec, plan decision DP16 and rulings R40-R42. Only code and
+metadata derived from it may reach the model, and never a personal datum or a secret written in that code:
 
 * :func:`redact` replaces every personal literal and secret of a text with a typed placeholder
   ``‹TYPE#n›`` (U+2039 and U+203A). ``n`` numbers the DISTINCT values of a type in order of first
@@ -10,31 +10,55 @@ from it may reach the model, and never a personal datum or a secret written in t
 * Redaction PRESERVES THE NUMBER OF LINES and never puts a line break inside a placeholder: a match
   that spans lines (a private key block, an ``INSERT`` tuple) becomes its placeholder on its first
   line and as many empty lines as it had breaks, so a citation ``L<a>-L<b>`` of the model maps back
-  onto the original source by line number.
-* :func:`build_payload` refuses files of role ``data``, renders the redacted sources with the
-  original line numbers, runs :func:`findings` on the result, and appends ONE line per payload to
-  the egress log: the hash, the source names and the redaction counts, never any content. A payload
-  that still matches after redaction is logged with ``"blocked": true`` and raises
-  :class:`EgressBlocked`: it does not leave. A payload that cannot be logged does not leave either.
+  onto the original source by line number. Redaction goes on until a pass finds nothing (a placeholder
+  can be the word boundary a neighbouring literal was missing), so its output has no finding and
+  redacting it again changes nothing.
+* :func:`build_payload` admits only files of role ``code``, ``config``, ``build`` and ``doc`` (any other
+  role, ``data`` first, is refused), renders the redacted sources with the original line numbers, checks
+  every redacted source AND every file name with the detectors, and appends ONE line per payload to the
+  egress log: the hash, the source names and the redaction counts, never any content. A payload that
+  still matches after redaction is logged with ``"blocked": true`` and raises :class:`EgressBlocked`: it
+  does not leave. A payload that cannot be logged does not leave either.
 
-Detectors (DP16, a closed set; the regexes are the plan's, verbatim, except for the left anchor of
-``EMAIL`` that only makes it linear): ``EMAIL``, ``IBAN`` (shape, no checksum), ``CF`` (codice
-fiscale, any case), ``CARD`` (13-19 digits, single spaces or hyphens between groups, passing Luhn),
-``PHONE``, ``SECRET`` (AWS access keys, private key blocks, JWTs, and the VALUE of an assignment to
-``password|passwd|pwd|secret|token|api_key``). The shapes are deliberately loose: a false positive
-costs a placeholder, a false negative costs a leak.
+Detectors (DP16, a closed set): ``EMAIL``, ``IBAN`` (shape, no checksum), ``CF`` (codice fiscale, any
+case), ``CARD`` (13-19 digits, single spaces or hyphens between groups, passing Luhn), ``PHONE``,
+``SECRET`` and ``VALUES``. The shapes are deliberately loose: a false positive costs a placeholder, a
+false negative costs a leak. The regexes of the plan are verbatim, except for the left anchor of
+``EMAIL`` (it only makes it linear) and for the assignment of a secret (R40, below).
 
-When two detectors match overlapping text, the first of ``VALUES, SECRET, EMAIL, IBAN, CF, CARD,
-PHONE`` keeps it (the digits of a card inside an IBAN are an IBAN, the email in a password is a
-secret). With ``language="sql"`` every tuple of an ``INSERT ... VALUES`` list becomes ``‹VALUES›``,
-whatever it holds (so counts of the other types do not include what was inside a tuple).
+``SECRET`` (R40) is: an AWS access key, a private key block, a JWT, and the VALUE (only the value) of
+
+* ``<key> <:|=> <value>``, where the key is an identifier (letters, digits, ``_``, ``.``, ``-``) that
+  CONTAINS ``password``, ``passwd``, ``pwd``, ``secret``, ``token`` or ``api_key`` in any case
+  (``dbPassword``, ``DB_PASSWORD``, ``auth_token``), optionally closed by a quote (JSON keys). The value
+  is a quoted literal taken to its closing quote, spaces included, of at least 4 characters; or, only
+  for the languages ``properties``, ``yaml``, ``shell``, ``crontab``, ``env`` and an unknown one, an
+  unquoted token of at least 4 characters. In Java, ``String password = System.getenv(n);`` is code,
+  not a secret;
+* ``"<key>", "<value>"`` and ``"<key>": "<value>"``: ``setProperty("db.password", "x")``, JSON;
+* ``<tag-with-keyword>value</tag-with-keyword>`` and ``<... name="<key>" value="<value>"/>`` (XML).
+
+``VALUES`` (R41, invariant 3 point c): a data block written in code enters only as shape. An ``INSERT ...
+VALUES (...)`` tuple, in ANY language, becomes ``‹VALUES›`` when it holds a quoted string of at least 4
+characters or a number of at least 5 digits; bind markers, ``NULL``, ``SYSDATE``, ``<seq>.NEXTVAL``,
+short codes (``'BZ'``) and short numbers are kept. In ``sql`` every tuple is shaped. The tuple is read
+under both quoting conventions (``''`` only, and also backslash-escaped quotes); when they disagree the
+longer reading is shaped, and a tuple that is never closed is shaped to the end of the text.
+
+When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
+in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
+email in a password is a secret, and a phone number that begins inside a secret does not leave a tail).
+A match is left alone only when it lies entirely inside a placeholder already in the text, so
+:func:`redact` is idempotent and a fake placeholder cannot hide a real match around it.
 
 Timestamps of the log: ISO 8601 UTC to the second with a ``Z`` suffix (``2026-12-21T10:30:45Z``);
 a naive ``datetime`` from ``now`` is taken as UTC. Standard library only; it reads no git.
 
-Known limits, on purpose: the names in a payload header (``=== <source_file> ===``) are metadata and
-are not redacted, since the citations map back through them; a ``-----BEGIN ... PRIVATE KEY-----``
-with no closing line is not a match of the DP16 regex.
+Known limits, on purpose: the names in a payload header (``=== <source_file> ===``) are not redacted
+(the citations map back through them) but are checked, ``EMAIL`` excluded since a path may hold ``@``
+(``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
+with no closing line is not a match. An unquoted secret of a language outside the list above
+(markdown, text) is not a match.
 """
 from __future__ import annotations
 
@@ -43,22 +67,25 @@ import json
 import re
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-
-from .lexing import mask
 
 TYPES = ("EMAIL", "IBAN", "CF", "CARD", "PHONE", "SECRET", "VALUES")
 EGRESS_LOG = "as-is/egress-log.jsonl"
 
 _PRIORITY = ("VALUES", "SECRET", "EMAIL", "IBAN", "CF", "CARD", "PHONE")
-_DATA_ROLE = "data"
-_HEADER_PREFIX = "=== "
+_ALLOWED_ROLES = frozenset({"code", "config", "build", "doc"})
+_UNQUOTED_SECRET_LANGUAGES = frozenset({"properties", "yaml", "shell", "crontab", "env"})
+_NAME_SKIPPED_KINDS = frozenset({"EMAIL"})  # a path may hold an `@` (`img@2x.png`)
 _VALUES_PLACEHOLDER = "‹VALUES›"
 _MIN_CARD_DIGITS = 13
 _MAX_CARD_DIGITS = 19
+_MIN_SECRET_LENGTH = 4
+_MIN_DATA_STRING = 4
+_MIN_DATA_DIGITS = 5
+_MAX_PASSES = 5
 
 # `EMAIL` is the DP16 regex behind a lookbehind: a match then always starts where its run of local-part
 # characters starts (it could not start anywhere else and still reach the `@`), so a long run of such
@@ -74,8 +101,21 @@ _SECRET_TOKEN = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
     r"|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+"
 )
-_SECRET_ASSIGNMENT = re.compile(
-    r"""\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*["']?([^"'\s;]{4,})""", re.IGNORECASE
+_KEYWORDS = r"password|passwd|pwd|secret|token|api[_-]?key"
+_SECRET_KEYWORD = re.compile(_KEYWORDS, re.IGNORECASE)
+_KEY_TAIL = re.compile(r"[\w.-]*")
+_KEY_SEPARATOR = re.compile(r"""(?P<closing>(?:\\?["'])?)\s*(?P<separator>[:=,])\s*""")
+_QUOTED_VALUE = re.compile(r"""(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
+_ESCAPED_VALUE = re.compile(r"""\\(?P<q>["'])(?P<v>(?:(?!\\(?P=q))[^\n])*)\\(?P=q)""")
+_UNQUOTED_VALUE = re.compile(r"""[^"'\s;]{%d,}""" % _MIN_SECRET_LENGTH)
+_XML_ELEMENT = re.compile(
+    rf"<(?P<tag>[\w:.-]*(?:{_KEYWORDS})[\w:.-]*)(?:\s[^<>]*)?>(?P<v>[^<]{{{_MIN_SECRET_LENGTH},}})</(?P=tag)\s*>",
+    re.IGNORECASE,
+)
+_XML_ATTRIBUTE = re.compile(
+    rf"""\b(?:name|key)\s*=\s*(?P<k>["'])[^"'<>\n]*?(?:{_KEYWORDS})[^"'<>\n]*(?P=k)"""
+    rf"""\s+value\s*=\s*(?P<q>["'])(?P<v>[^"'<>\n]{{{_MIN_SECRET_LENGTH},}})(?P=q)""",
+    re.IGNORECASE,
 )
 # A run of digits with at most one space or hyphen between two digits: the candidates of CARD.
 _DIGIT_RUN = re.compile(r"(?<![0-9])[0-9](?:[ -]?[0-9])*(?![0-9])")
@@ -86,9 +126,22 @@ _PLACEHOLDER = re.compile(
 )
 
 _INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
-_VALUES_KEYWORD = re.compile(r"\bVALUES\b\s*(?=\()", re.IGNORECASE)
-_NEXT_TUPLE = re.compile(r"\s*,\s*(?=\()")
-_PAREN = re.compile(r"[()]")
+_VALUES_OPEN = re.compile(r"\bVALUES\b\s*\(", re.IGNORECASE)
+# Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it.
+_GAP = r'(?:\s|--[^\n]*|/\*.*?\*/|"\s*\+\s*")*'
+_NEXT_TUPLE = re.compile(_GAP + "," + _GAP + r"(?=\()", re.DOTALL)
+_SQL_STRING = r"'(?:''|[^'])*(?:'|\Z)"
+_SQL_STRING_ESCAPED = r"'(?:''|\\.|[^'\\])*(?:'|\Z)"
+_SQL_TOKENS = tuple(
+    re.compile(
+        rf"--[^\n]*|/\*.*?(?:\*/|\Z)|(?<![\w$#])[nN]?[qQ]'(?P<delimiter>[^\s'])|{string}|(?P<paren>[()])",
+        re.DOTALL,
+    )
+    for string in (_SQL_STRING, _SQL_STRING_ESCAPED)
+)
+_Q_CLOSERS = {"[": "]", "(": ")", "{": "}", "<": ">"}
+_STRING_LITERAL = re.compile(r"'((?:''|\\.|[^'\\])*)'", re.DOTALL)
+_NUMBER = re.compile(r"(?<![\w.])[0-9][0-9.]*")
 
 
 class EgressBlocked(Exception):
@@ -104,11 +157,14 @@ class EgressBlocked(Exception):
 
 
 class EgressRefused(Exception):
-    """A source may not enter any payload (role ``data``); ``source_file`` names it."""
+    """A source may not enter any payload (its role is not code, config, build or doc); names the file."""
 
-    def __init__(self, source_file: str) -> None:
+    def __init__(self, source_file: str, role: str) -> None:
         self.source_file = source_file
-        super().__init__(f"refused: {source_file} is a data file and data files never reach the model")
+        self.role = role
+        super().__init__(
+            f"refused: {source_file} has role {role!r}; only code, config, build and doc files reach the model"
+        )
 
 
 @dataclass(frozen=True)
@@ -161,25 +217,6 @@ class _Hit:
     end: int
     kind: str
     key: str
-
-
-class _Intervals:
-    """Disjoint half-open intervals kept sorted by start, with an overlap test in O(log n)."""
-
-    def __init__(self) -> None:
-        self._starts: list[int] = []
-        self._ends: list[int] = []
-
-    def overlaps(self, start: int, end: int) -> bool:
-        index = bisect_right(self._starts, start)
-        if index and self._ends[index - 1] > start:
-            return True
-        return index < len(self._starts) and self._starts[index] < end
-
-    def add(self, start: int, end: int) -> None:
-        index = bisect_right(self._starts, start)
-        self._starts.insert(index, start)
-        self._ends.insert(index, end)
 
 
 # ---------------------------------------------------------------------------
@@ -237,71 +274,173 @@ def _card_hits(text: str) -> Iterable[_Hit]:
             index = best + 1
 
 
-def _closing_paren(masked: str, start: int) -> int:
-    """End offset (exclusive) of the parenthesis group opening at ``start``; the end of the text if unclosed."""
-    depth = 0
-    for found in _PAREN.finditer(masked, start):
-        depth += 1 if found.group() == "(" else -1
-        if depth == 0:
-            return found.end()
-    return len(masked)
+def _inside_literal(text: str, position: int, quote: str) -> bool:
+    """Whether ``position`` sits inside a ``quote`` literal of its line (an odd number of them before it)."""
+    line_start = text.rfind("\n", 0, position) + 1
+    return text.count(quote, line_start, position) % 2 == 1
 
 
-def _values_hits(text: str) -> Iterable[_Hit]:
-    """Every tuple of every ``INSERT ... VALUES (...), (...)`` of an SQL text, however many lines it spans.
-
-    The structure is read on the text with comments and literals blanked (same offsets), so a parenthesis
-    or a semicolon inside a string ends nothing. An unclosed tuple runs to the end of the text.
-    """
-    masked = mask(text, "sql")
-    resume = 0
-    for insert in _INSERT.finditer(masked):
-        if insert.start() < resume:
+def _secret_value_span(text: str, key_start: int, after_key: re.Match[str], unquoted_allowed: bool) -> tuple[int, int] | None:
+    """The span of the value that follows a key containing a secret keyword, or ``None`` if there is none."""
+    closing = after_key.group("closing")
+    comma = after_key.group("separator") == ","
+    if comma and not closing:
+        return None  # `password, x` is prose; `"password", "x"` is a call or a JSON pair
+    at = after_key.end()
+    for pattern in (_QUOTED_VALUE, _ESCAPED_VALUE):
+        value = pattern.match(text, at)
+        if value is None:
             continue
-        statement_end = masked.find(";", insert.end())
-        if statement_end < 0:
-            statement_end = len(masked)
-        scan = insert.end()
-        resume = statement_end
-        while (values := _VALUES_KEYWORD.search(masked, scan, statement_end)) is not None:
-            start = values.end()
-            while True:
-                end = _closing_paren(masked, start)
-                yield _Hit(start, end, "VALUES", "")
-                following = _NEXT_TUPLE.match(masked, end)
-                if following is None:
-                    break
-                start = following.end()
-            scan = end
-            resume = max(resume, end)
+        # `"jdbc:x;password=" + pwd`: the quote after `=` closes the literal the key is in, it opens nothing.
+        key_in_literal = pattern is _QUOTED_VALUE and not closing and _inside_literal(text, key_start, value.group("q"))
+        if len(value.group("v")) < _MIN_SECRET_LENGTH or key_in_literal:
+            return None
+        return value.span("v")
+    if unquoted_allowed and not comma:
+        unquoted = _UNQUOTED_VALUE.match(text, at)
+        if unquoted is not None:
+            return unquoted.span()
+    return None
 
 
-def _regex_hits(text: str) -> Iterable[_Hit]:
+def _secret_hits(text: str, unquoted_allowed: bool) -> Iterator[_Hit]:
     for found in _SECRET_TOKEN.finditer(text):
         yield _Hit(found.start(), found.end(), "SECRET", found.group())
-    for found in _SECRET_ASSIGNMENT.finditer(text):
-        yield _Hit(found.start(2), found.end(2), "SECRET", found.group(2))
+    resume = 0
+    for keyword in _SECRET_KEYWORD.finditer(text):
+        if keyword.start() < resume:
+            continue  # a second keyword of the identifier already examined
+        key_end = _KEY_TAIL.match(text, keyword.end()).end()
+        resume = key_end
+        after_key = _KEY_SEPARATOR.match(text, key_end)
+        span = _secret_value_span(text, keyword.start(), after_key, unquoted_allowed) if after_key else None
+        if span is not None:
+            yield _Hit(span[0], span[1], "SECRET", text[span[0]:span[1]])
+    for pattern in (_XML_ELEMENT, _XML_ATTRIBUTE):
+        for found in pattern.finditer(text):
+            yield _Hit(found.start("v"), found.end("v"), "SECRET", found.group("v"))
+
+
+def _regex_hits(text: str, unquoted_allowed: bool, skip: frozenset[str]) -> Iterator[_Hit]:
+    yield from _secret_hits(text, unquoted_allowed)
     for kind, pattern in (("EMAIL", _EMAIL), ("IBAN", _IBAN), ("CF", _CF), ("PHONE", _PHONE)):
+        if kind in skip:
+            continue
         for found in pattern.finditer(text):
             yield _Hit(found.start(), found.end(), kind, _key(kind, found.group()))
+    if "CARD" not in skip:
+        yield from _card_hits(text)
 
 
-def _detect(text: str, language: str | None) -> list[_Hit]:
-    """The hits to redact, sorted by position and disjoint. Placeholders already in ``text`` are not matched again."""
-    hits = list(_regex_hits(text))
-    hits.extend(_card_hits(text))
-    if language is not None and language.lower() == "sql":
-        hits.extend(_values_hits(text))
-    taken = _Intervals()
-    for placeholder in _PLACEHOLDER.finditer(text):
-        taken.add(placeholder.start(), placeholder.end())
+def _paren_end(text: str, start: int, tokens: re.Pattern[str]) -> int | None:
+    """End offset of the parenthesis group that opens at ``start``, reading strings, comments and ``q'[..]'``."""
+    depth = 0
+    position = start
+    while (token := tokens.search(text, position)) is not None:
+        position = token.end()
+        delimiter = token.group("delimiter")
+        if delimiter is not None:
+            found = text.find(_Q_CLOSERS.get(delimiter, delimiter) + "'", position)
+            position = len(text) if found < 0 else found + 2
+        elif token.group("paren") is not None:
+            depth += 1 if token.group("paren") == "(" else -1
+            if depth == 0:
+                return position
+    return None
+
+
+def _tuple_end(text: str, start: int) -> tuple[int, bool]:
+    """``(end, closed)`` of the tuple that opens at ``start``.
+
+    A backslash may or may not escape a quote (MySQL, PostgreSQL ``E''`` against standard SQL), and the
+    text does not say which. Both readings are tried; a reading that never closes the tuple is the wrong
+    one, and when both close it the longer one wins, so a wrong guess can only shape more, never less.
+    """
+    ends = [end for end in (_paren_end(text, start, tokens) for tokens in _SQL_TOKENS) if end is not None]
+    return (max(ends), True) if ends else (len(text), False)
+
+
+def _has_data(tuple_text: str) -> bool:
+    """Whether a tuple holds a data literal: a quoted string of 4+ characters or a number of 5+ digits."""
+    if any(len(literal.group(1)) >= _MIN_DATA_STRING for literal in _STRING_LITERAL.finditer(tuple_text)):
+        return True
+    bare = _STRING_LITERAL.sub(" ", tuple_text)
+    return any(len(re.sub(r"[^0-9]", "", number.group())) >= _MIN_DATA_DIGITS for number in _NUMBER.finditer(bare))
+
+
+def _tuples(text: str, start: int, shape_all: bool) -> Iterator[_Hit]:
+    """The tuples to shape of the list that opens at ``start``; returns the offset where the list ends."""
+    while True:
+        end, closed = _tuple_end(text, start)
+        if shape_all or not closed or _has_data(text[start:end]):
+            yield _Hit(start, end, "VALUES", "")
+        following = _NEXT_TUPLE.match(text, end)
+        if following is None or not closed:
+            return end
+        start = following.end()
+
+
+def _values_hits(text: str, shape_all: bool) -> Iterator[_Hit]:
+    """Every tuple of every ``INSERT ... VALUES (...), (...)`` that holds data (all of them if ``shape_all``).
+
+    Works on the raw text, so it finds the statement in an SQL file and in a string literal of any other
+    language alike; a statement runs to the next ``;``.
+    """
+    resume = 0
+    for insert in _INSERT.finditer(text):
+        if insert.start() < resume:
+            continue
+        position = insert.end()
+        resume = position
+        while True:
+            limit = text.find(";", position)
+            values = _VALUES_OPEN.search(text, position, len(text) if limit < 0 else limit)
+            if values is None:
+                break
+            position = yield from _tuples(text, values.end() - 1, shape_all)
+            resume = position
+
+
+def _resolve(hits: list[_Hit], placeholders: list[tuple[int, int]]) -> list[_Hit]:
+    """Disjoint hits sorted by position: overlapping ones are merged into one span of the first type in priority.
+
+    A hit lying entirely inside a placeholder that is already in the text is not a hit.
+    """
+    starts = [start for start, _ in placeholders]
+
+    def in_placeholder(hit: _Hit) -> bool:
+        index = bisect_right(starts, hit.start) - 1
+        return index >= 0 and placeholders[index][1] >= hit.end
+
     kept: list[_Hit] = []
+    kept_starts: list[int] = []
     for hit in sorted(hits, key=lambda h: (_PRIORITY.index(h.kind), h.start, h.start - h.end)):
-        if not taken.overlaps(hit.start, hit.end):
-            taken.add(hit.start, hit.end)
-            kept.append(hit)
-    # `taken` also holds the placeholders of the text, which are not hits: `kept` has only the new ones.
-    return sorted(kept, key=lambda h: h.start)
+        if in_placeholder(hit):
+            continue
+        first = bisect_right(kept_starts, hit.start)
+        if first and kept[first - 1].end > hit.start:
+            first -= 1
+        last = first
+        while last < len(kept) and kept[last].start < hit.end:
+            last += 1
+        overlapped = kept[first:last]
+        if overlapped:
+            lead = min(overlapped, key=lambda h: _PRIORITY.index(h.kind))
+            hit = _Hit(min(hit.start, overlapped[0].start), max(hit.end, overlapped[-1].end), lead.kind, lead.key)
+        kept[first:last] = [hit]
+        kept_starts[first:last] = [hit.start]
+    return kept
+
+
+def _detect(text: str, language: str | None, *, values: bool, skip: frozenset[str] = frozenset()) -> list[_Hit]:
+    """The hits to redact, sorted by position and disjoint. Placeholders already in ``text`` stay as they are."""
+    name = language.lower() if language is not None else None
+    unquoted_allowed = name is None or name in _UNQUOTED_SECRET_LANGUAGES
+    hits = list(_regex_hits(text, unquoted_allowed, skip))
+    if values:
+        hits.extend(_values_hits(text, shape_all=name == "sql"))
+    placeholders = [(found.start(), found.end()) for found in _PLACEHOLDER.finditer(text)]
+    return _resolve(hits, placeholders)
 
 
 def _counts(kinds: Iterable[str]) -> dict[str, int]:
@@ -309,15 +448,7 @@ def _counts(kinds: Iterable[str]) -> dict[str, int]:
     return {kind: tally[kind] for kind in TYPES if tally[kind]}
 
 
-def redact(text: str, *, language: str | None = None, numbering: ValueNumbering | None = None) -> Redaction:
-    """``text`` with every personal literal and secret replaced by ``‹TYPE#n›``, line count preserved.
-
-    ``language == "sql"`` also replaces every tuple of an ``INSERT ... VALUES`` by ``‹VALUES›`` (first
-    line of the tuple; its other lines become empty). ``numbering`` carries the numbers of the values
-    across the sources of one payload; without it the numbers are those of this text alone.
-    """
-    numbering = numbering if numbering is not None else ValueNumbering()
-    hits = _detect(text, language)
+def _substitute(text: str, hits: list[_Hit], numbering: ValueNumbering) -> Redaction:
     pieces: list[str] = []
     position = 0
     for hit in hits:
@@ -332,16 +463,37 @@ def redact(text: str, *, language: str | None = None, numbering: ValueNumbering 
     return Redaction("".join(pieces), _counts(hit.kind for hit in hits))
 
 
-def findings(text: str) -> dict[str, int]:
-    """The number of matches of each detector in ``text``, placeholders and payload block headers excluded.
+def redact(text: str, *, language: str | None = None, numbering: ValueNumbering | None = None) -> Redaction:
+    """``text`` with every personal literal and secret replaced by ``‹TYPE#n›``, line count preserved.
 
-    A block header is a line that starts with ``=== `` (``=== <source_file> ===``): paths carry ``@`` and
-    ``.`` and would look like emails. In a payload no content line can pass for one, since every content
-    line starts with ``<n>| ``; do not use this on raw source text and count on those lines being checked.
-    ``VALUES`` is never reported: an ``INSERT`` tuple is a structure of SQL, not a detector.
+    ``VALUES`` tuples of an ``INSERT`` become ``‹VALUES›`` (first line of the tuple; its other lines
+    become empty): all of them for ``language == "sql"``, those that hold data for any other language.
+    ``numbering`` carries the numbers of the values across the sources of one payload; without it the
+    numbers are those of this text alone.
     """
-    scanned = "\n".join("" if line.startswith(_HEADER_PREFIX) else line for line in text.split("\n"))
-    return _counts(hit.kind for hit in _detect(scanned, None))
+    numbering = numbering if numbering is not None else ValueNumbering()
+    counts: Counter[str] = Counter()
+    # A placeholder is a word boundary the text did not have: `…1234567RSSMRA85T10A562S` has no CF until the
+    # phone number in front of it is gone. So go on until a pass finds nothing (each pass shrinks the text
+    # that is not a placeholder, and in practice the second one is empty).
+    for _ in range(_MAX_PASSES):
+        hits = _detect(text, language, values=True)
+        if not hits:
+            break
+        done = _substitute(text, hits, numbering)
+        text = done.text
+        counts.update(done.counts)
+    return Redaction(text, _counts(counts.elements()))
+
+
+def findings(text: str, *, language: str | None = None) -> dict[str, int]:
+    """The number of matches of each detector in ``text``, placeholders excluded.
+
+    ``language`` is the one of the source, as for :func:`redact`: it decides whether an unquoted value
+    after ``password=`` is a secret, so the detector and the redactor agree. ``VALUES`` is never
+    reported: an ``INSERT`` tuple is a structure of SQL, not a detector.
+    """
+    return _counts(hit.kind for hit in _detect(text, language, values=False))
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +510,7 @@ def _lines(text: str) -> list[str]:
 
 def _render(source_file: str, text: str) -> str:
     numbered = "".join(f"{number}| {line}\n" for number, line in enumerate(_lines(text), start=1))
-    return f"{_HEADER_PREFIX}{source_file} ===\n{numbered}"
+    return f"=== {source_file} ===\n{numbered}"
 
 
 def _utc_stamp(moment: datetime) -> str:
@@ -375,6 +527,10 @@ def _append_log(log_path: Path, entry: dict[str, object]) -> None:
         handle.write(line.encode("utf-8"))
 
 
+def _name_hits(source_file: str) -> list[_Hit]:
+    return _detect(source_file, None, values=False, skip=_NAME_SKIPPED_KINDS)
+
+
 def build_payload(
     sources: list[PayloadSource],
     *,
@@ -386,31 +542,37 @@ def build_payload(
     """The payload of ``sources``: redacted, rendered as ``=== <file> ===`` blocks of ``<n>| <line>``, logged.
 
     ``<n>`` is the line number in the source, which redaction preserves. The log line (see the module
-    docstring) is appended BEFORE the payload is returned and never holds content.
+    docstring) is appended BEFORE the payload is returned and never holds content: a file name that
+    matches a detector is written redacted.
 
     Raises:
-        EgressRefused: a source has role ``data``; nothing is built or logged.
+        EgressRefused: a source has a role other than ``code``, ``config``, ``build``, ``doc``; nothing is
+            built or logged.
         ValueError: a ``source_file`` holds a line break (it would forge a block header).
-        EgressBlocked: the redacted payload still matches a detector; the log line has ``blocked: true``.
+        EgressBlocked: a redacted source, or a file name (``EMAIL`` aside), still matches a detector; the
+            log line has ``blocked: true``.
         OSError: the log cannot be written.
     """
     for source in sources:
-        if source.role.strip().lower() == _DATA_ROLE:
-            raise EgressRefused(source.source_file)
+        if source.role not in _ALLOWED_ROLES:
+            raise EgressRefused(source.source_file, source.role)
         if "\n" in source.source_file or "\r" in source.source_file:
             raise ValueError(f"source_file must not contain a line break: {source.source_file!r}")
     numbering = ValueNumbering()
     blocks: list[str] = []
     redacted: Counter[str] = Counter()
+    left: Counter[str] = Counter()
     for source in sources:
         redaction = redact(source.text, language=source.language, numbering=numbering)
         blocks.append(_render(source.source_file, redaction.text))
         redacted.update(redaction.counts)
+        left.update(findings(redaction.text, language=source.language))
+        left.update(hit.kind for hit in _name_hits(source.source_file))
     text = "".join(blocks)
     sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     names = tuple(source.source_file for source in sources)
-    redactions = {kind: redacted[kind] for kind in TYPES if redacted[kind]}
-    left = findings(text)
+    logged_names = [_substitute(name, _name_hits(name), ValueNumbering()).text for name in names]
+    blocked = _counts(left.elements())
     _append_log(
         log_path,
         {
@@ -418,11 +580,11 @@ def build_payload(
             "prompt": prompt,
             "prompt_version": prompt_version,
             "payload_sha256": sha256,
-            "sources": list(names),
-            "redactions": redactions,
-            "blocked": bool(left),
+            "sources": logged_names,
+            "redactions": _counts(redacted.elements()),
+            "blocked": bool(blocked),
         },
     )
-    if left:
-        raise EgressBlocked(left)
-    return Payload(text, sha256, names, redactions)
+    if blocked:
+        raise EgressBlocked(blocked)
+    return Payload(text, sha256, names, _counts(redacted.elements()))
