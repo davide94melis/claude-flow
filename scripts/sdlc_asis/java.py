@@ -36,7 +36,9 @@ Conventions, fixed here because Phase 3 builds on them:
   ``static a.b.C.*``.
 * **``string_value``** of a field is the value of an initializer made ONLY of string literals joined by
   ``+`` (comments between the parts are allowed); anything else, a constant reference or a call included,
-  gives ``None``. Standard escapes are resolved. Text blocks are not constants here.
+  gives ``None``. Valid escapes are resolved (the same goes for an annotation's string argument); an
+  invalid one (``\\8``, ``\\u12``) is kept as written; a surrogate pair is one character and a lone surrogate
+  is U+FFFD, so a value can always be encoded as UTF-8. Text blocks are not constants here.
 * **Not members**: initializer blocks (``static { }``, ``{ }``), enum constants and their bodies, the
   members of anonymous classes, and local classes (declared inside a method body, which is skipped
   whole), so none of them appears in ``types``, ``methods`` or ``fields``. A record is a ``class``; its
@@ -86,7 +88,9 @@ _PARENS = re.compile(r"[()]")
 _ANGLES = re.compile(r"[<>]")
 _HEAD_STOP = re.compile(r"[<>(={};,]")
 _SEMICOLON_OR_BRACE = re.compile(r"[;{]")
-_INITIALIZER_STOP = re.compile(r"[({\[)\]};,]")
+_INITIALIZER_STOP = re.compile(r"[({\[)\]};,<]")
+# What a generic argument list can hold; a `<` followed by anything else (`a < b ? 1 : 2`) is a comparison.
+_GENERIC_CHARACTER = re.compile(r"[\w$.\s,?\[\]@]")
 _ENUM_STOP = re.compile(r"[(){;]")
 _AFTER_PARAMETERS = re.compile(r"(?:\s|\[\s*\])*")
 
@@ -106,7 +110,11 @@ _CONSTANT_TOKEN = re.compile(
 _ARGUMENT_TOKEN = re.compile(
     r'//[^\n]*|/\*.*?\*/|\'(?:\\.|[^\'\\\n])*\'|"(?P<text>(?:\\.|[^"\\\n])*)"', re.DOTALL
 )
-_ESCAPE = re.compile(r"\\(u+[0-9a-fA-F]{4}|[0-3][0-7]{0,2}|[4-7][0-7]?|.)", re.DOTALL)
+# Only a VALID escape matches (ASCII digits only, exactly four hex digits after `u`): `\8`, `\u12`, `\x`
+# or a non-ASCII digit are left as written, so decoding a literal can never raise.
+_ESCAPE = re.compile(
+    r"\\(?:(?P<unicode>u+[0-9a-fA-F]{4})|(?P<octal>[0-3][0-7]{0,2}|[4-7][0-7]?)|(?P<simple>[ntrbfs\"'\\]))"
+)
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "s": " ", '"': '"', "'": "'", "\\": "\\"}
 
 
@@ -271,6 +279,14 @@ def _parse_parameters(masked_params: str) -> tuple[tuple[str, str], ...]:
     return tuple(params)
 
 
+def _blank_type_arguments(text: str) -> str:
+    """``text`` with every balanced ``<...>`` group (nested ones included) replaced by spaces."""
+    while True:
+        text, count = _TYPE_ARGUMENTS.subn(lambda found: " " * len(found.group()), text)
+        if count == 0:
+            return text
+
+
 def _type_names(segment: str) -> list[str]:
     names: list[str] = []
     for piece in _split_commas(segment):
@@ -289,7 +305,9 @@ def _supertypes(clause: str, kind: str) -> tuple[str | None, tuple[str, ...]]:
     """``(extends, implements)`` of the header text between the type name and its ``{``."""
     extends: list[str] = []
     implements: list[str] = []
-    marks = list(_CLAUSE_KEYWORD.finditer(clause))
+    # `? extends C` or `? super E` inside a type argument is no clause: look for the keywords with every
+    # balanced `<...>` group blanked (same length, so the offsets are those of ``clause``).
+    marks = list(_CLAUSE_KEYWORD.finditer(_blank_type_arguments(clause)))
     for index, mark in enumerate(marks):
         stop = marks[index + 1].start() if index + 1 < len(marks) else len(clause)
         names = _type_names(clause[mark.end() : stop])
@@ -303,15 +321,20 @@ def _supertypes(clause: str, kind: str) -> tuple[str | None, tuple[str, ...]]:
 
 
 def _unescape(literal: str) -> str:
-    def replace(found: re.Match[str]) -> str:
-        code = found.group(1)
-        if code[0] == "u":
-            return chr(int(code.lstrip("u"), 16))
-        if code[0].isdigit():
-            return chr(int(code, 8))
-        return _SIMPLE_ESCAPES.get(code, code)
+    """``literal`` (the text between the quotes) with its valid escapes resolved; an invalid one stays as written.
 
-    return _ESCAPE.sub(replace, literal)
+    A surrogate pair written as two ``\\u`` escapes becomes one character and a lone surrogate becomes
+    U+FFFD, so that the value can always be encoded as UTF-8.
+    """
+
+    def replace(found: re.Match[str]) -> str:
+        if found.group("unicode") is not None:
+            return chr(int(found.group("unicode").lstrip("u"), 16))
+        if found.group("octal") is not None:
+            return chr(int(found.group("octal"), 8))
+        return _SIMPLE_ESCAPES[found.group("simple")]
+
+    return _ESCAPE.sub(replace, literal).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _string_constant(raw: str) -> str | None:
@@ -679,6 +702,22 @@ class _Parser:
                 return self._skip_member(at, end) if char else end
             name, dims, name_pos, at = nxt.group("name"), nxt.group("dims"), nxt.start("name"), nxt.end()
 
+    def _generic_end(self, open_pos: int, end: int) -> int:
+        """Offset after the ``>`` closing the generic argument list opened at ``open_pos``; 0 for a comparison."""
+        masked = self._masked
+        depth = 0
+        for index in range(open_pos, end):
+            char = masked[index]
+            if char == "<":
+                depth += 1
+            elif char == ">":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            elif _GENERIC_CHARACTER.match(char) is None:
+                return 0
+        return 0
+
     def _initializer_end(self, pos: int, end: int) -> tuple[int, str]:
         """``(offset, char)`` of the ``;`` or declarator-starting ``,`` that ends an initializer."""
         masked = self._masked
@@ -691,6 +730,8 @@ class _Parser:
             pos = found.end()
             if char == "{":  # an array initializer, a lambda or an anonymous class: skipped whole
                 pos = self._close_of(found.start()) + 1
+            elif char == "<":  # `new Triple<A, B, C>()`, `Foo.<A, B, C>make()`: the commas are not declarators
+                pos = self._generic_end(found.start(), end) or pos
             elif char in "([":
                 depth += 1
             elif char in ")]":

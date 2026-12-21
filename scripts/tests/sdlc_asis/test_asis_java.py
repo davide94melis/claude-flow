@@ -232,6 +232,46 @@ def test_string_constant_concatenation():
     assert sql.field_type == "String" and sql.modifiers == ("static", "final") and sql.type_fqn == "Q"
 
 
+# An escape that is not valid Java is kept as written (backslash included): it must never raise.
+# U+00B2 is a superscript two and U+0663 an Arabic-indic three: `str.isdigit()` accepts both.
+_MALFORMED_ESCAPES = [r"\8", r"\9", r"\u12", r"\u", r"\u12g4", "\\²", "\\٣", r"\x"]
+
+
+@pytest.mark.parametrize("escape", _MALFORMED_ESCAPES)
+def test_malformed_string_escape_in_a_field_initializer_does_not_kill_the_file(escape):
+    parsed = parse("class A {", f'    String s = "a{escape}b" + "c";', "    void after() { }", "}")
+    assert parsed.complete is True
+    assert field(parsed, "s").string_value == f"a{escape}bc"
+    assert [m.name for m in parsed.methods] == ["after"]
+
+
+@pytest.mark.parametrize("escape", _MALFORMED_ESCAPES)
+def test_malformed_string_escape_in_an_annotation_argument_does_not_kill_the_file(escape):
+    parsed = parse(f'@Foo("x{escape}y")', "class A {", "    void after() { }", "}")
+    assert parsed.complete is True
+    assert type_(parsed, "A").annotations == (("Foo", f"x{escape}y"),)
+    assert [m.name for m in parsed.methods] == ["after"]
+
+
+def test_valid_escapes_are_still_resolved():
+    parsed = parse(
+        "class E {",
+        r'    String a = "A\uuu0042\101\0\377\n\t\\\"\'\s";',
+        r'    String pair = "😀";',  # a surrogate pair is one character
+        r'    String lone = "\ud83d";',  # a lone surrogate cannot be encoded: replaced
+        '    String literal = "\U0001f600";',  # the character itself is kept as it is
+        r'    String octal = "\400\78";',  # \40 then 0; \7 then 8
+        "}",
+    )
+    assert field(parsed, "octal").string_value == " 0\x078"
+    assert field(parsed, "a").string_value == "ABA\x00ÿ\n\t\\\"' "
+    assert field(parsed, "pair").string_value == "\U0001f600"
+    assert field(parsed, "lone").string_value == "�"
+    assert field(parsed, "literal").string_value == "\U0001f600"
+    for value in (field(parsed, name).string_value for name in ("a", "pair", "lone", "literal")):
+        value.encode("utf-8")  # every value can be written out
+
+
 def test_annotations_with_values():
     parsed = parse(
         "package web;",  # 1
@@ -339,6 +379,23 @@ def test_abstract_methods_and_supertypes_of_classes():
     assert type_(parsed, "Kind").implements == ("Labeled",)
 
 
+def test_extends_and_super_inside_type_arguments_are_not_clause_keywords():
+    parsed = parse(
+        "class A extends B<List<? extends C>> implements D<Map<String, ? super E>>, F { }",
+        "interface I extends J<List<? extends K>>, L { }",
+        "class G<T extends Comparable<T>> extends Base<? super T> implements Cmp<T extends Object> { }",
+        "enum Z implements Y<? extends X> { ONE }",
+    )
+    a = type_(parsed, "A")
+    assert a.extends == "B" and a.implements == ("D", "F")
+    i = type_(parsed, "I")
+    assert i.extends is None and i.implements == ("J", "L")
+    g = type_(parsed, "G")
+    assert g.extends == "Base" and g.implements == ("Cmp",)
+    assert type_(parsed, "Z").implements == ("Y",)
+    assert parsed.complete is True
+
+
 def test_initializers_enum_constants_and_anonymous_classes_are_not_members():
     parsed = parse(
         "package p;",  # 1
@@ -374,6 +431,35 @@ def test_initializers_enum_constants_and_anonymous_classes_are_not_members():
     ]
     assert field(parsed, "M").field_type == "Map<String, Integer>"
     assert parsed.complete is True
+
+
+def test_generic_argument_lists_in_an_initializer_do_not_split_declarators():
+    parsed = parse(
+        "class T {",  # 1
+        "    Triple<A,B,C> t = new Triple<A, B, C>();",  # 2
+        "    Object made = Foo.<A, B, C>make();",  # 3
+        "    Object o = Foo.<A, B, C>make(), p = null;",  # 4
+        "    Map<A, B> m = new HashMap<A, B>(), n = new HashMap<>();",  # 5
+        "    Quad<A, B, C, D> q = new Quad<A, Map<B, C>, D, List<? extends E>>();",  # 6
+        "    int x = a < b ? 1 : 2, y = c > d ? 3 : 4;",  # 7
+        "    boolean lt = a < b, gt = c > d;",  # 8
+        "}",  # 9
+    )
+    assert parsed.complete is True
+    assert [(f.name, f.line) for f in parsed.fields] == [
+        ("t", 2),
+        ("made", 3),
+        ("o", 4),
+        ("p", 4),
+        ("m", 5),
+        ("n", 5),
+        ("q", 6),
+        ("x", 7),
+        ("y", 7),
+        ("lt", 8),
+        ("gt", 8),
+    ]
+    assert field(parsed, "t").field_type == "Triple<A, B, C>"
 
 
 def test_fields_declarators_and_lines():
@@ -518,6 +604,27 @@ def test_every_truncation_of_a_real_file_is_parsed_without_error():
     assert parse_java("InvoiceService.java", text).complete is True
 
 
+_HOSTILE_FRAGMENTS = [
+    r"\8", r"\u", r"\u12", r"\ud83d", "\\²", '"', "'", '"""', "/*", "<", ">", "<<", "<A, B, C>", "{", "}", "(", ")",
+    "@", '@Foo("\\9")', "extends", "<? extends", "class", "enum {", "interface", ",", ";", "=", "= new X<A, B, C>(),",
+]  # fmt: skip
+
+
+def test_hostile_fragments_inserted_into_real_files_never_raise():
+    for rel in ("fatturazione/InvoiceService.java", "ordini/OrderStatus.java", "fatturazione/InvoiceNumbering.java"):
+        text = normalize_text((DEMO_JAVA / "it/demo/of" / rel).read_bytes())
+        for fragment in _HOSTILE_FRAGMENTS:
+            for cut in range(0, len(text), max(len(text) // 9, 1)):
+                parsed = parse_java(rel, text[:cut] + fragment + text[cut:])
+                for f in parsed.fields:
+                    if f.string_value is not None:
+                        f.string_value.encode("utf-8")  # a value can always be written out
+                for t in parsed.types:
+                    for _, value in t.annotations:
+                        if value is not None:
+                            value.encode("utf-8")
+
+
 # ---------------------------------------------------------------------------
 # the demo codebase (legacy Java 8): a test input, read-only
 # ---------------------------------------------------------------------------
@@ -573,7 +680,7 @@ def test_demo_known_facts():
     service = _demo("it/demo/of/fatturazione/InvoiceService.java")
     emetti = method(service, "emettiFattura")
     assert emetti.arity == 3 and emetti.return_type == "Invoice" and emetti.line_start == 40
-    assert emetti.line_end > emetti.line_start
+    assert emetti.line_end == 195  # the closing brace of the method in the demo file
 
     export_formatter = _demo("it/demo/of/export/ExportFormatter.java")
     assert type_(export_formatter, "it.demo.of.export.ExportFormatter").kind == "interface"
