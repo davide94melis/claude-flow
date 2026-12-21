@@ -3,14 +3,14 @@ inject-asis-common.py
 
 Fase CONTEXT, piano 01 (Task 3).
 
-Inietta in modo IDEMPOTENTE il blocco condiviso "## Contesto as-is" in tutte e 12 le
+Inietta in modo IDEMPOTENTE il blocco condiviso "## Contesto as-is" in tutte e 14 le
 SKILL.md SDLC. Il blocco calcola i path della mappa as-is (ASIS_PATH, LANDSCAPE_PATH,
 ASIS_MANIFEST, REFS_PATH) e il flag ASIS_PRESENT. E' AUTONOMO: non dipende da BASE_PATH
 (che debug, merge, verifier, profile-setup e brandkit non hanno), quindi e' identico byte
-per byte in tutte e 12 le skill.
+per byte in tutte e 14 le skill.
 
 Punto di iniezione: subito prima della PRIMA riga che inizia con ANCHOR
-("## Modalita' di orchestrazione", presente in tutte e 12, anche nelle varianti
+("## Modalita' di orchestrazione", presente in tutte e 14, anche nelle varianti
 "(classic | deep)"), seguito da una riga vuota.
 
 Modellato su inject-orchestration.py (stessi stati, stesso exit 1 sugli errori). Se ne
@@ -53,6 +53,8 @@ CLOSING_RULE = "---"
 
 SKILLS: tuple[str, ...] = (
     "sdlc-analyzer",
+    "sdlc-asis-backend",
+    "sdlc-asis-scan",
     "sdlc-brandkit",
     "sdlc-clarify",
     "sdlc-debug",
@@ -191,7 +193,7 @@ def process_skill(path: Path, *, replace: bool, write: bool) -> str:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="inject-asis-common.py",
-        description=f"Inietta il blocco '{ASIS_HEADING}' nelle 12 SKILL.md SDLC.",
+        description=f"Inietta il blocco '{ASIS_HEADING}' nelle 14 SKILL.md SDLC.",
     )
     ap.add_argument(
         "--replace", "--force", dest="replace", action="store_true",

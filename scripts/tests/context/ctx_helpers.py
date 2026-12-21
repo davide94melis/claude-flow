@@ -22,9 +22,11 @@ MARKETPLACE_ROOT: Path | None = (
 # Codebase demo brownfield (ordini e fatturazione): banco di prova delle skill as-is (DP7).
 DATASET: Path = PLUGIN_ROOT / "examples" / "ordini-fatturazione-brownfield"
 
-# Le 12 skill del plugin, in ordine alfabetico.
+# Le 14 skill del plugin, in ordine alfabetico.
 SKILLS: tuple[str, ...] = (
     "sdlc-analyzer",
+    "sdlc-asis-backend",
+    "sdlc-asis-scan",
     "sdlc-brandkit",
     "sdlc-clarify",
     "sdlc-debug",
@@ -37,6 +39,9 @@ SKILLS: tuple[str, ...] = (
     "sdlc-updater",
     "sdlc-verifier",
 )
+
+# Le 2 skill as-is (fase 1 e fase 3): tooling `sdlc-asis.py`, nessuna dualizzazione.
+ASIS_SKILLS: tuple[str, ...] = ("sdlc-asis-backend", "sdlc-asis-scan")
 
 # Le 7 skill con il blocco "Risoluzione Path" duale (standalone | legacy).
 DUALIZED: tuple[str, ...] = (

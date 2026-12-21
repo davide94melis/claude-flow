@@ -1,4 +1,4 @@
-"""Test di `inject-asis-common.py`: blocco "## Contesto as-is" identico nelle 12 skill."""
+"""Test di `inject-asis-common.py`: blocco "## Contesto as-is" identico nelle 14 skill."""
 from __future__ import annotations
 
 import importlib.util
@@ -40,7 +40,7 @@ needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not a
 
 @pytest.fixture
 def stub_skills(tmp_path: Path) -> Path:
-    """12 SKILL.md minimali (CRLF come nel working tree), senza il blocco as-is."""
+    """14 SKILL.md minimali (CRLF come nel working tree), senza il blocco as-is."""
     root = tmp_path / "skills"
     for name in SKILLS:
         (root / name).mkdir(parents=True)

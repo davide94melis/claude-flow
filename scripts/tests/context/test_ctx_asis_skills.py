@@ -1,0 +1,204 @@
+"""Test delle due skill as-is: `sdlc-asis-scan` (fase 1) e `sdlc-asis-backend` (fase 3).
+
+Cosa si verifica: frontmatter con trigger stretti, sezioni nell'ordine voluto, comandi
+citati che esistono davvero nel parser del CLI, workflow che esiste, gate umani
+(`AskUserQuestion`) prima di `apply` e `select`, frasi di regola, 14 blocchi invariati.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+
+from ctx_helpers import ASIS_SKILLS, PLUGIN_ROOT, SCRIPTS, SKILLS
+
+LAUNCHER = SCRIPTS / "sdlc-asis.py"
+INJECT = SCRIPTS / "inject-asis-common.py"
+MAX_LINES = 400
+
+SECTIONS = (
+    "## Risoluzione Path",
+    "## Contesto as-is",
+    "## Modalità di orchestrazione",
+    "## Prerequisiti",
+    "## Passi",
+    "## Gate",
+    "## Regole fondamentali",
+)
+
+RULES = (
+    "mai leggere i sorgenti del cliente nel passo LLM: solo i payload",
+    "mai scrivere nei checkout né nei repo di codice",
+    "il ledger si scrive solo con `apply`",
+    "nessun dato letto da un DB o da un file di dati entra in un prompt",
+)
+
+SLASH = {"sdlc-asis-scan": "/sdlc-asis-scan", "sdlc-asis-backend": "/sdlc-asis-backend"}
+PHASE = {"sdlc-asis-scan": "fase 1 as-is", "sdlc-asis-backend": "fase 3 as-is"}
+
+# Comandi che ogni skill deve usare, nell'ordine dei passi.
+COMMANDS = {
+    "sdlc-asis-scan": ("validate", "repos", "scan", "apply", "select"),
+    "sdlc-asis-backend": ("validate", "backend-extract", "backend-prepare", "backend-ingest", "apply"),
+}
+
+
+def _clean_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for key in ("PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8"):
+        env.pop(key, None)
+    return env
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    assert text.startswith("---\n"), "SKILL.md must start with a frontmatter"
+    end = text.index("\n---\n", 4)
+    fields: dict[str, str] = {}
+    for line in text[4:end].split("\n"):
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def _bash_blocks(text: str) -> list[str]:
+    return re.findall(r"```bash\n(.*?)```", text, re.S)
+
+
+def _cli_choices(tmp_path) -> set[str]:
+    out = subprocess.run(
+        [sys.executable, str(LAUNCHER), "--help"],
+        capture_output=True, text=True, cwd=tmp_path, env=_clean_env(), encoding="utf-8",
+    )
+    assert out.returncode == 0, out.stderr
+    match = re.search(r"\{([a-z\-,]+)\}", out.stdout)
+    assert match, out.stdout
+    return set(match.group(1).split(","))
+
+
+def _passi(text: str) -> str:
+    lines = text.split("\n")
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("## Passi"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    return "\n".join(lines[start:end])
+
+
+def test_asis_skills_are_part_of_the_14():
+    assert len(SKILLS) == 14
+    assert set(ASIS_SKILLS) == {"sdlc-asis-backend", "sdlc-asis-scan"}
+    assert set(ASIS_SKILLS) <= set(SKILLS)
+
+
+@pytest.mark.parametrize("name", ASIS_SKILLS)
+def test_frontmatter_and_narrow_triggers(skill_text, name):
+    text = skill_text(name)
+    fm = _frontmatter(text)
+    assert fm["name"] == name
+    desc = fm["description"]
+    assert SLASH[name] in desc
+    assert PHASE[name] in desc
+    assert "normalmente la invoca `sdlc-conductor`" in desc
+    # trigger stretti: niente frasi generiche che appartengono ad altre skill
+    for broad in ("rivedi il br", "nuovo br", "analizza l'AFU", "lavora il task", "ci sono dei bug"):
+        assert broad not in desc.lower(), broad
+    assert len(text.split("\n")) < MAX_LINES
+
+
+@pytest.mark.parametrize("name", ASIS_SKILLS)
+def test_cited_commands_exist(skill_text, tmp_path, name):
+    text = skill_text(name)
+    choices = _cli_choices(tmp_path)
+    cited: list[str] = []
+    for block in _bash_blocks(text):
+        cited += re.findall(r"sdlc-asis\.py\"?\s+([a-z][a-z\-]*)", block)
+    assert cited, "the skill must cite at least one sdlc-asis.py command"
+    assert set(cited) <= choices, set(cited) - choices
+    assert set(COMMANDS[name]) <= set(cited), set(COMMANDS[name]) - set(cited)
+    # mai `python -I` (R19)
+    assert not re.search(r"python3?\s+-I\b", text)
+
+
+@pytest.mark.parametrize("name", ASIS_SKILLS)
+def test_sections_in_order_and_rules(skill_text, name):
+    text = skill_text(name)
+    lines = [ln for ln in text.split("\n") if ln.startswith("## ")]
+    positions = []
+    for section in SECTIONS:
+        hits = [i for i, ln in enumerate(lines) if ln.startswith(section)]
+        assert len(hits) == 1, section
+        positions.append(hits[0])
+    assert positions == sorted(positions)
+    for rule in RULES:
+        assert rule in text, rule
+
+
+def test_scan_skill_is_deterministic_and_shows_the_plan_sections(skill_text):
+    text = skill_text("sdlc-asis-scan")
+    assert "nessuna: fase deterministica, zero LLM" in text
+    steps = _passi(text)
+    for needle in ("Ranking A", "Ranking B", "Divergence", "Proposed verdicts", "slice-plan.md"):
+        assert needle in steps, needle
+    for needle in ("git clone --no-checkout", "git -C", "fetch", "--unshallow", "as-is/.work/scan/proposals.json"):
+        assert needle in text, needle
+    for status in ("missing", "commit-missing", "shallow", "not-a-repo", "git-missing"):
+        assert status in text, status
+
+
+def test_backend_skill_names_an_existing_workflow(skill_text):
+    text = skill_text("sdlc-asis-backend")
+    path = "${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-backend-rules.js"
+    assert f"scriptPath: {path}" in text
+    assert (PLUGIN_ROOT / "workflows" / "sdlc-asis-backend-rules.js").is_file()
+    for needle in (
+        "as-is/.work/backend/args.json",
+        "as-is/.work/backend/result.json",
+        "as-is/.work/backend/proposals.json",
+        "cost-log.jsonl",
+        "un payload alla volta",
+        "COPERTURA RIDOTTA",
+        "tutto il perimetro",
+    ):
+        assert needle in text, needle
+    assert "classic" in text and "deep" in text
+
+
+def _first_command_line(steps: str, command: str) -> int:
+    pattern = re.compile(rf"sdlc-asis\.py\"?\s+{re.escape(command)}\b")
+    for i, line in enumerate(steps.split("\n")):
+        if pattern.search(line):
+            return i
+    raise AssertionError(f"no `{command}` command in the steps")
+
+
+def _ask_lines(steps: str) -> list[int]:
+    return [i for i, line in enumerate(steps.split("\n")) if "AskUserQuestion" in line]
+
+
+def test_gates_use_askuserquestion_before_apply_and_select(skill_text):
+    scan = _passi(skill_text("sdlc-asis-scan"))
+    ask = _ask_lines(scan)
+    assert len(ask) >= 2
+    apply_at, select_at = _first_command_line(scan, "apply"), _first_command_line(scan, "select")
+    assert any(i < apply_at for i in ask)
+    assert any(apply_at < i < select_at for i in ask)
+
+    backend = _passi(skill_text("sdlc-asis-backend"))
+    ask = _ask_lines(backend)
+    prepare_at = _first_command_line(backend, "backend-prepare")
+    ingest_at = _first_command_line(backend, "backend-ingest")
+    apply_at = _first_command_line(backend, "apply")
+    workflow_at = next(i for i, line in enumerate(backend.splitlines()) if "scriptPath" in line)
+    assert any(prepare_at < i < workflow_at for i in ask), "cost gate between prepare and the LLM step"
+    assert any(ingest_at < i < apply_at for i in ask), "proposals gate between ingest and apply"
+
+
+def test_inject_check_reports_14_unchanged():
+    out = subprocess.run(
+        [sys.executable, "-I", str(INJECT), "--check"], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(re.findall(r"-> INVARIATO$", out.stdout, re.M)) == 14, out.stdout
+    for name in ASIS_SKILLS:
+        assert re.search(rf"^\s*{name}\s+-> INVARIATO$", out.stdout, re.M), name
