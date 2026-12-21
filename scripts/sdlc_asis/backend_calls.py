@@ -234,11 +234,12 @@ def _fan_out(ids: list[str]) -> tuple[tuple[str, ...], str | None]:
 class _Body:
     """The facts a call inside one method needs: its owner type, parameters and local declarations."""
 
-    def __init__(self, index: CodeIndex, file: JavaFile, method: JavaMethod, start: int, end: int) -> None:
-        self.index, self.file, self.owner = index, file, method.type_fqn
-        self.params = {name: type_ for type_, name in method.params if name}
+    def __init__(
+        self, index: CodeIndex, file: JavaFile, masked: str, owner: str, params, start: int, end: int
+    ) -> None:
+        self.index, self.file, self.owner = index, file, owner
+        self.params = {name: type_ for type_, name in params if name}
         self.locals: dict[str, list[tuple[int, str | None]]] = {}
-        masked = file.masked
         for found in _LOCAL.finditer(masked, start, end):
             type_ = found.group("type")
             if type_ == "var":
@@ -362,6 +363,8 @@ def _receiver_of(masked: str, found: re.Match[str], lower: int) -> tuple[bool, l
         if chain is None or before[: chain.start()].rstrip().endswith((".", ")", "]")):
             return True, None
         return True, [part.strip() for part in chain.group(1).split(".")]
+    if before.endswith("@"):
+        return False, None  # an annotation
     word = _WORD_BACK.search(before)
     if word is not None and word.group(1) not in _EXPRESSION_WORDS:
         return False, None
@@ -374,9 +377,20 @@ def resolve_calls(
     """Every call site of the body of ``method``, resolved or not (a method without body has none)."""
     if method.body is None:
         return []
-    start, end = method.body[0] + 1, method.body[1]
-    body = _Body(index, file, method, start, end)
-    src, masked = method_id(method), file.masked
+    return resolve_region(
+        index, file, file.masked, method.type_fqn, method_id(method), method.params,
+        method.body[0] + 1, method.body[1], lines,
+    )
+
+
+def resolve_region(
+    index: CodeIndex, file: JavaFile, masked: str, owner: str, src: str, params, start: int, end: int, lines: LineMap
+) -> list[CallSite]:
+    """Every call site of ``masked[start:end]``, read as code of type ``owner``, from the node ``src``.
+
+    ``masked`` is the masked text of the file, possibly with the stretches that belong to other nodes blanked.
+    """
+    body = _Body(index, file, masked, owner, params, start, end)
     sites: list[CallSite] = []
 
     def add(outcome, offset: int) -> None:
@@ -393,7 +407,7 @@ def resolve_calls(
             continue
         qualified, chain = _receiver_of(masked, found, start)
         if not qualified and chain is None:
-            continue  # a declaration inside an anonymous class, or the constructor of a `new`
+            continue  # a declaration, an annotation, or the constructor of a `new`
         arity = _arity(masked, found.end() - 1, end)
         if qualified and chain is None:  # a receiver that is no plain name: its type is unknown
             add(body.by_name(name, arity), found.start())

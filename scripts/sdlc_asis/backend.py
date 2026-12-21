@@ -4,12 +4,15 @@
 file is dropped for being big, old or odd) and returns the symbols, the graph nodes and edges and the report;
 ``write_backend`` writes them under ``as-is/be/`` and ``as-is/graph/``; ``backend_extract`` is the command.
 
-Graph edges (DP15, DP17): ``CONTAINS`` file -> type -> method (1.0); ``CALLS`` by the tiers of ``backend_calls``;
+Graph edges (DP15, DP17): ``CONTAINS`` file -> type -> method (1.0); ``IMPLEMENTS`` type -> supertype for every
+``extends`` / ``implements`` between types of the repo, interfaces included (R44, R50; 1.0); ``CALLS`` by the tiers of ``backend_calls``;
 ``READS`` / ``WRITES`` method -> table from the SQL literals of the body and from the string constants of the
 type that the body names (0.9); ``CALLS`` method -> stored routine ``M:<PKG>.<ROUTINE>`` for ``{call ..}`` and
 ``BEGIN ? := ..`` (0.9, a stub node with no path); ``EXPOSES`` method -> endpoint from ``@WebServlet`` (the ``do*``
-methods), ``@RequestMapping`` / ``@GetMapping`` .. and JAX-RS ``@Path`` (1.0). A class with no constructor gets an
-implicit ``<init>/0`` symbol, so that ``new T()`` has a node to point to.
+methods), ``@RequestMapping`` / ``@GetMapping`` .. and JAX-RS ``@Path`` (1.0). Code in field initializers and
+initializer blocks belongs to no method: its ``CALLS`` / ``READS`` / ``WRITES`` start from the type node ``T:<fqn>`` (R49;
+the initializer of a string constant is not SQL read there, a method that names the constant reads it). A class with no
+constructor gets an implicit ``<init>/0`` symbol, so that ``new T()`` has a node to point to.
 
 Report: a file that is not text is listed in ``skipped`` with its ``content`` (``non-utf8``, ``binary``, ``link``,
 ``submodule``) and is not read; a file that parsed only in part (``complete`` is false) stays in the extraction
@@ -24,7 +27,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id, resolve_calls
+from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id, resolve_calls, resolve_region
 from .backend_sql import sql_uses, string_groups
 from .graph import CONFIDENCES, Edge, Node, evidence_ref, file_node_id, merge_layers, write_layer
 from .java import JavaFile, JavaMethod, JavaType, parse_java
@@ -50,6 +53,7 @@ _DEFAULT_FIDELITY = "inventory only"
 _DIRECT, _TABLE_READ_WRITE = "1.0", "0.9"
 _NAME = r"[A-Za-z_$][\w$]*"
 _IDENTIFIER = re.compile(_NAME)
+_TYPE_HEADER = re.compile(rf"(?<![\w$.])(?:class|interface|enum|record|@\s*interface)\s+{_NAME}")
 _CHAIN_BACK = re.compile(rf"((?:{_NAME}\s*\.\s*)*{_NAME})\Z")
 _REQUEST_METHOD = re.compile(r"RequestMethod\s*\.\s*(\w+)")
 _MAPPING_VERBS = {
@@ -237,11 +241,8 @@ def _named_constants(index: CodeIndex, constants, file: JavaFile, method: JavaMe
                 break
 
 
-def _sql_edges(repo: str, file: JavaFile, method: JavaMethod, index: CodeIndex, constants, lines: LineMap):
-    start, end = method.body[0] + 1, method.body[1]
-    sources = [(lines.line(offset), value) for offset, value in string_groups(file.text, file.masked, start, end)]
-    sources += list(_named_constants(index, constants, file, method, start, end, lines))
-    src = method_id(method)
+def _sql_edges(repo: str, file: JavaFile, src: str, sources: list[tuple[int, str]]) -> tuple[list[Node], list[Edge]]:
+    """READS / WRITES / stored-routine CALLS of the statements ``sources`` (``(line, text)``), from the node ``src``."""
     nodes: list[Node] = []
     edges: list[Edge] = []
     for line, statement in sources:
@@ -255,6 +256,60 @@ def _sql_edges(repo: str, file: JavaFile, method: JavaMethod, index: CodeIndex, 
             nodes.append(Node(f"M:{routine}", "method", routine))
             edges.append(Edge(src, f"M:{routine}", "CALLS", _TABLE_READ_WRITE, evidence))
     return nodes, edges
+
+
+def _method_sources(index: CodeIndex, constants, file: JavaFile, method: JavaMethod, lines: LineMap):
+    start, end = method.body[0] + 1, method.body[1]
+    sources = [(lines.line(offset), value) for offset, value in string_groups(file.text, file.masked, start, end)]
+    return sources + list(_named_constants(index, constants, file, method, start, end, lines))
+
+
+# -- initializers (R49) ---------------------------------------------------------------------------
+
+_NOT_NEWLINE = re.compile(r"[^\n]")
+_CONSTANT_TARGET = re.compile(r"([\w$]+)\s*=\s*\Z")
+
+
+def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+    """``text`` with ``spans`` replaced by blanks (line breaks kept), so that every offset stays valid."""
+    parts: list[str] = []
+    position = 0
+    for begin, finish in sorted(spans):
+        begin = max(begin, position)
+        if finish > begin:
+            parts += [text[position:begin], _NOT_NEWLINE.sub(" ", text[begin:finish])]
+            position = finish
+    return "".join(parts) + text[position:]
+
+
+def _initializer_region(file: JavaFile, jtype: JavaType, index: CodeIndex, lines: LineMap):
+    """``(masked, text, start, end)`` of the class-level code of ``jtype``: field initializers and initializer
+    blocks. The methods (annotations and signatures included) and the nested types are blanked. ``None`` for an
+    enum or an annotation (the constants of an enum are not initializer code) or a type whose braces are not found."""
+    if jtype.kind in ("enum", "annotation"):
+        return None
+    header = _TYPE_HEADER.search(file.masked, lines.offset(jtype.line_start))
+    if header is None:
+        return None
+    start = file.masked.find("{", header.end()) + 1
+    end = file.masked.rfind("}", 0, lines.offset(jtype.line_end + 1))
+    if start <= 0 or end < start:
+        return None
+    spans = [(lines.offset(m.line_start), lines.offset(m.line_end + 1)) for m in file.methods if m.type_fqn == jtype.fqn]
+    spans += [
+        (lines.offset(t.line_start), lines.offset(t.line_end + 1))
+        for t in file.types if index.parent_of(t.fqn) == jtype.fqn
+    ]
+    return _blank(file.masked, spans), _blank(file.text, spans), start, end
+
+
+def _initializer_sources(constants, owner: str, masked: str, text: str, start: int, end: int, lines: LineMap):
+    """SQL statements of an initializer region; the initializer of a string constant is not one (a constant is read
+    where a method names it)."""
+    for offset, value in string_groups(text, masked, start, end):
+        target = _CONSTANT_TARGET.search(masked, max(start, offset - 200), offset)
+        if target is None or target.group(1) not in constants.get(owner, {}):
+            yield lines.line(offset), value
 
 
 # -- extraction -----------------------------------------------------------------------------------
@@ -312,28 +367,46 @@ def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> B
     constants = _constants(files)
     by_confidence = {confidence: 0 for confidence in CONFIDENCES}
     unresolved = 0
+
+    def take(sites, file: JavaFile) -> None:
+        nonlocal unresolved
+        for site in sites:
+            if site.confidence is None:
+                unresolved += 1
+                continue
+            by_confidence[site.confidence] += 1
+            edges.extend(
+                Edge(site.src, dst, "CALLS", site.confidence, evidence_ref(repo_id, file.path, site.line))
+                for dst in site.dsts
+            )
+
+    def take_sql(src: str, file: JavaFile, sources) -> None:
+        sql_nodes, sql_edges = _sql_edges(repo_id, file, src, list(sources))
+        by_confidence[_TABLE_READ_WRITE] += sum(1 for edge in sql_edges if edge.rel == "CALLS")
+        nodes.extend(sql_nodes)
+        edges.extend(sql_edges)
+
     for file in files:
         lines = LineMap(file.text)
         new_nodes, new_edges = _exposures(repo_id, file, lines, index)
         nodes += new_nodes
         edges += new_edges
+        for jtype in file.types:  # IMPLEMENTS (R50): every extends/implements between types of the repo
+            edges += [
+                Edge(f"T:{jtype.fqn}", f"T:{parent}", "IMPLEMENTS", _DIRECT, evidence_ref(repo_id, file.path, jtype.line_start))
+                for parent in index.supertypes(jtype.fqn) if parent != jtype.fqn and index.file_of[jtype.fqn] is file
+            ]
+            region = _initializer_region(file, jtype, index, lines) if jtype.fqn in index.types else None
+            if region is not None and index.file_of[jtype.fqn] is file:
+                masked, text, start, end = region
+                src = f"T:{jtype.fqn}"
+                take(resolve_region(index, file, masked, jtype.fqn, src, (), start, end, lines), file)
+                take_sql(src, file, _initializer_sources(constants, jtype.fqn, masked, text, start, end, lines))
         for method in file.methods:
             if method.body is None:
                 continue
-            for site in resolve_calls(index, file, method, lines):
-                if site.confidence is None:
-                    unresolved += 1
-                    continue
-                by_confidence[site.confidence] += 1
-                edges += [
-                    Edge(site.src, dst, "CALLS", site.confidence, evidence_ref(repo_id, file.path, site.line))
-                    for dst in site.dsts
-                ]
-            sql_nodes, sql_edges = _sql_edges(repo_id, file, method, index, constants, lines)
-            routine_calls = [edge for edge in sql_edges if edge.rel == "CALLS"]
-            by_confidence[_TABLE_READ_WRITE] += len(routine_calls)
-            nodes += sql_nodes
-            edges += sql_edges
+            take(resolve_calls(index, file, method, lines), file)
+            take_sql(method_id(method), file, _method_sources(index, constants, file, method, lines))
     report = {
         "engine": EXTRACTOR,
         "engine_version": EXTRACTOR_VERSION,

@@ -4,21 +4,38 @@
 statement); ``sql_uses`` reads one statement. Both are regular-expression engines (DP17) tuned for recall:
 
 * ``FROM`` / ``JOIN`` are reads, but only in a text that holds ``SELECT`` (so prose such as ``"read from STDIN"``
-  gives nothing); ``INSERT INTO``, ``UPDATE .. SET``, ``DELETE FROM`` and ``MERGE INTO`` are writes. Keywords may
-  be in any case, a table name must be written in capitals. ``DUAL`` is no table, and a schema prefix is dropped.
-* ``{call PKG.ROUTINE(..)}``, ``{? = call PKG.ROUTINE(..)}`` and ``BEGIN ? := PKG.ROUTINE(..)`` name a stored routine
-  (upper-cased). A routine outside a package has no node id in the grammar (DP15) and is left out.
+  gives nothing); ``INSERT INTO``, ``UPDATE .. SET``, ``DELETE FROM`` and ``MERGE INTO`` are writes. Keywords
+  and table names may be in any case; the table name is upper-cased and loses its schema prefix, and SQL words
+  (``_NOT_TABLES``: ``DUAL``, ``SELECT``, ``WHERE``, ``VALUES``, ...) are never tables.
+* ``{call [PKG.]ROUTINE(..)}``, ``{? = call ..}`` and ``BEGIN ? := [PKG.]ROUTINE(..)`` name a stored routine
+  (upper-cased): ``M:PKG.ROUTINE`` or, outside a package, ``M:ROUTINE`` (R48).
+* Literals of one statement are joined when ADJACENT: by ``+`` (also through plain operands: ``"a" + x + "b"``), by
+  ``.append(..)`` / ``.concat(..)`` chains, by consecutive ``sb.append(..);`` statements and by ``s += ..`` /
+  ``s = s + ..``. A statement spread over unrelated code is not rebuilt.
 """
 from __future__ import annotations
 
 import re
 
 _IDENT = r"[A-Za-z_][\w$#]*"
-_TABLE = r"[A-Z][A-Z0-9_$#]*(?:\.[A-Z][A-Z0-9_$#]*)?"
-_NOT_TABLES = frozenset({"DUAL", "TABLE", "UNNEST", "LATERAL", "SELECT", "ONLY"})
+_TABLE = r"[A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?"
+# SQL words (and a few English ones that follow `from`/`into` in prose) that are never a table name.
+_NOT_TABLES = frozenset(
+    "DUAL TABLE UNNEST LATERAL SELECT ONLY SET VALUES WHERE FROM JOIN ON AND OR NOT NULL AS IN EXISTS UNION ALL "
+    "DISTINCT INTO BY GROUP ORDER HAVING USING WHEN THEN ELSE END CASE WITH LIKE BETWEEN IS LEFT RIGHT INNER OUTER "
+    "CROSS FULL NATURAL DEFAULT CURRENT SYSDATE ROWNUM THE A AN THIS THAT IT".split()
+)
+_NOT_ROUTINES = frozenset(
+    "IF FOR WHILE LOOP SELECT INSERT UPDATE DELETE MERGE DECLARE NULL RETURN CASE EXECUTE RAISE OPEN FETCH CLOSE "
+    "COMMIT ROLLBACK EXIT".split()
+)
 
 _WRITE = re.compile(
-    rf"(?<![\w$])(?i:INSERT\s+(?:INTO|OVERWRITE)|DELETE\s+FROM|MERGE\s+INTO)\s+(?:(?i:ONLY)\s+)?(?P<t>{_TABLE})(?![\w$#.])"
+    rf"(?<![\w$])(?i:DELETE\s+FROM|MERGE\s+INTO)\s+(?:(?i:ONLY)\s+)?(?P<t>{_TABLE})(?![\w$#.])"
+)
+_INSERT = re.compile(  # what follows the table must look like SQL, so that prose ("insert into the list") is not read
+    rf"(?<![\w$])(?i:INSERT\s+(?:INTO|OVERWRITE))\s+(?:(?i:ONLY)\s+)?(?P<t>{_TABLE})(?![\w$#.])"
+    r"(?=\s*(?:\(|;|\Z)|\s+(?i:VALUES|SELECT|DEFAULT|SET|PARTITION)\b)"
 )
 _UPDATE = re.compile(
     rf"(?<![\w$])(?i:UPDATE)\s+(?:(?i:ONLY)\s+)?(?P<t>{_TABLE})(?![\w$#.])(?=\s+(?:[\w$#]+\s+)?(?i:SET)\b)"
@@ -27,16 +44,16 @@ _USING = re.compile(rf"(?<![\w$])(?i:USING)\s+(?P<t>{_TABLE})(?![\w$#.(])")
 _FROM = re.compile(r"(?<![\w$])(?i:FROM)\s+")
 _FROM_STOP = re.compile(
     r"(?<![\w$])(?i:WHERE|GROUP|ORDER|HAVING|UNION|CONNECT|START|FETCH|LIMIT|FOR|MINUS|INTERSECT|SET|ON|USING|JOIN|"
-    r"LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL)(?![\w$])|[;)]"
+    r"LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL|INSERT|UPDATE|DELETE|MERGE)(?![\w$])|[;)]"
 )
 _FROM_ITEM = re.compile(rf"\s*(?P<t>{_TABLE})(?![\w$#.]|\s*\()")
 _BEFORE_FROM = re.compile(r"(?<![\w$])(?i:YEAR|MONTH|DAY|HOUR|MINUTE|SECOND|BOTH|LEADING|TRAILING)\s+\Z")
 _JOIN = re.compile(rf"(?<![\w$])(?i:JOIN)\s+(?P<t>{_TABLE})(?![\w$#.]|\s*\()")
 _SELECT = re.compile(r"(?<![\w$])(?i:SELECT)(?![\w$])")
 _CALL = re.compile(
-    rf"\{{\s*(?:\?\s*=\s*)?(?i:call)\s+(?P<r>{_IDENT}\s*\.\s*{_IDENT})\s*(?:\(|\}})"
+    rf"\{{\s*(?:\?\s*=\s*)?(?i:call)\s+(?P<r>{_IDENT}(?:\s*\.\s*{_IDENT})?)\s*(?:\(|\}})"
 )
-_BEGIN = re.compile(rf"(?<![\w$])(?i:BEGIN)\s+(?:\?\s*:=\s*)?(?P<r>{_IDENT}\.{_IDENT})\s*\(")
+_BEGIN = re.compile(rf"(?<![\w$])(?i:BEGIN)\s+(?:\?\s*:=\s*)?(?P<r>{_IDENT}(?:\.{_IDENT})?)\s*\(")
 
 _TOKEN = re.compile(
     r"""//[^\n]*|/\*.*?\*/|\"\"\"(?P<block>.*?)\"\"\"|"(?P<str>(?:[^"\\\n]|\\.)*)"|'(?:[^'\\\n]|\\.)*'""", re.DOTALL
@@ -44,6 +61,16 @@ _TOKEN = re.compile(
 _ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 _ESCAPED_SPACE = {"n": " ", "t": " ", "r": " "}
 _WHITESPACE = re.compile(r"\s+")
+_OPERAND = r"[\w$.]+(?:\(\s*\))?\s*"
+_APPEND = r"\.\s*(?:append|concat)\s*\("
+_JOINER = re.compile(  # what may stand between two literals of ONE statement (comments are blank in ``masked``)
+    rf"\s*(?:\+\s*(?:{_OPERAND}\+\s*)*"
+    r"|\.\s*concat\s*\(\s*"
+    rf"|\)\s*{_APPEND}\s*(?:{_OPERAND}\)\s*{_APPEND}\s*)*"
+    rf"|\)\s*;\s*[\w$.]+\s*{_APPEND}\s*"
+    r"|;\s*[\w$.]+\s*\+=\s*"
+    r"|;\s*[\w$.]+\s*=\s*[\w$.]+\s*\+\s*)"
+)
 
 
 def _unescape(value: str) -> str:
@@ -64,9 +91,9 @@ def string_groups(text: str, masked: str, start: int, end: int) -> list[tuple[in
         if value is None:
             continue
         value = _unescape(value)
-        if groups and masked[last_end:found.start()].strip() == "+":
+        if groups and _JOINER.fullmatch(masked, last_end, found.start()) is not None:
             offset, joined = groups[-1]
-            groups[-1] = (offset, joined + value)
+            groups[-1] = (offset, joined + " " + value)  # a blank, so that two words never run together
         else:
             groups.append((found.start(), value))
         last_end = found.end()
@@ -75,7 +102,7 @@ def string_groups(text: str, masked: str, start: int, end: int) -> list[tuple[in
 
 def _bare(name: str) -> str | None:
     """The table name without schema; ``None`` for a name that is no table."""
-    table = name.rsplit(".", 1)[-1]
+    table = name.rsplit(".", 1)[-1].upper()
     return None if table in _NOT_TABLES else table
 
 
@@ -84,7 +111,7 @@ def sql_uses(statement: str) -> tuple[list[str], list[str], list[str]]:
     text = _WHITESPACE.sub(" ", statement)
     writes: dict[str, None] = {}
     write_starts: set[int] = set()
-    for pattern in (_WRITE, _UPDATE):
+    for pattern in (_WRITE, _INSERT, _UPDATE):
         for found in pattern.finditer(text):
             table = _bare(found.group("t"))
             write_starts.add(found.start("t"))
@@ -116,5 +143,7 @@ def sql_uses(statement: str) -> tuple[list[str], list[str], list[str]]:
     routines: dict[str, None] = {}
     for pattern in (_CALL, _BEGIN):
         for found in pattern.finditer(text):
-            routines[_WHITESPACE.sub("", found.group("r")).upper()] = None
+            routine = _WHITESPACE.sub("", found.group("r")).upper()
+            if routine not in _NOT_ROUTINES:
+                routines[routine] = None
     return list(reads), list(writes), list(routines)

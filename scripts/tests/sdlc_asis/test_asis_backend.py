@@ -175,9 +175,9 @@ def test_call_resolution_tiers(extracted):
     assert "M:p.Closer#close/0" not in calls  # con is a Connection: an external receiver never falls to a tier
     summary = extracted.report["calls"]
     assert summary["unresolved"] == 1
-    # 0.9: four typed calls of A.run plus the three stored routines of Repo.routines; one site is counted once
-    assert summary["by_confidence"] == {"1.0": 2, "0.9": 7, "0.6": 1, "0.5": 0, "0.2": 1}
-    assert summary["total"] == 12  # resolved sites + unresolved: the sum of by_confidence and unresolved
+    # 0.9: four typed calls of A.run plus the four stored routines of Repo.routines; one site is counted once
+    assert summary["by_confidence"] == {"1.0": 2, "0.9": 8, "0.6": 1, "0.5": 0, "0.2": 1}
+    assert summary["total"] == 13  # resolved sites + unresolved: the sum of by_confidence and unresolved
 
 
 def test_reads_and_writes_from_literals_and_constants(extracted):
@@ -199,7 +199,9 @@ def test_stored_procedure_call_creates_a_stub_routine(extracted):
     calls = _edges(extracted, "M:p.Repo#routines/1", "CALLS")
     assert calls == {
         "M:PKG_FATTURAZIONE.CALCOLA_SCONTO": "0.9", "M:PKG_X.FN": "0.9", "M:PKG_Y.PROC": "0.9",
+        "M:SIMPLE_PROC": "0.9",  # R48: a routine outside a package is M:<ROUTINE>, no arity
     }
+    assert next(n for n in extracted.nodes if n.id == "M:SIMPLE_PROC").path == ""
     stub = next(node for node in extracted.nodes if node.id == "M:PKG_FATTURAZIONE.CALCOLA_SCONTO")
     assert (stub.kind, stub.path, stub.name) == ("method", "", "PKG_FATTURAZIONE.CALCOLA_SCONTO")
 
@@ -309,3 +311,152 @@ def test_duplicate_edges_keep_the_strongest_then_the_earliest_line():
     assert [(e.dst, e.confidence, e.evidence) for e in kept] == [
         ("M:b#n/0", "0.6", "@r/A.java#L9"), ("TBL:T", "0.9", "@r/A.java#L76"),
     ]
+
+
+# -- fix round 1: SQL idioms, inheritance, initializers, IMPLEMENTS ---------------------------------------------
+
+MORE = {
+    "q/sql/Sqls.java": """package q.sql;
+
+public class Sqls {
+    public void lower(java.sql.Connection con) throws Exception {
+        con.prepareStatement("select * from clienti");
+        con.prepareStatement("insert into fatture (a) values (?)");
+        con.prepareStatement("SELECT * FROM Ordini o");
+        con.prepareStatement("SELECT * FROM scott.RIGHE");
+        con.prepareStatement("select a from alfa x, beta y where x.id = y.id");
+        con.prepareStatement("select a from t1 inner join t2 on t1.id = t2.id");
+        con.prepareStatement("Cannot select from the list; insert into the list");
+    }
+
+    public void builder(java.sql.Connection con) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT a ").append("FROM APP_CLIENTI c");
+        sb.append(" WHERE x = ?");
+        StringBuilder up = new StringBuilder();
+        up.append("UPDATE APP_FATTURE");
+        up.append(" SET X = 1");
+        String q = "SELECT * ";
+        q += "FROM APP_PLUS";
+        String c = "DELETE ".concat("FROM APP_CONCAT");
+        String v = "SELECT " + col() + " FROM APP_OPERAND";
+    }
+
+    String col() { return "a"; }
+}
+""",
+    "q/A.java": "package q;\n\npublic class A {\n    protected Dao dao;\n    public void m() { }\n}\n",
+    "q/Dao.java": "package q;\n\npublic class Dao {\n    public void find() { }\n}\n",
+    "q/B.java": """package q;
+
+import static q.lib.Util2.stat2;
+
+public class B extends A implements I {
+    void go(I i) {
+        m();
+        super.m();
+        dao.find();
+        i.jm();
+        stat2();
+        q.lib.Util2.stat3();
+        new Outer.Inner().inner();
+        Outer.Inner.sm();
+        mystery.five();
+        mystery.six();
+    }
+}
+""",
+    "q/J.java": "package q;\n\npublic interface J {\n    void jm();\n}\n",
+    "q/I.java": "package q;\n\npublic interface I extends J {\n    void im();\n}\n",
+    "q/lib/Util2.java": "package q.lib;\n\npublic class Util2 {\n    public static void stat2() { }\n    public static void stat3() { }\n}\n",
+    "q/Outer.java": """package q;
+
+public class Outer {
+    void outerHelper() { }
+
+    public static class Inner {
+        public void inner() { outerHelper(); }
+        public static void sm() { }
+    }
+}
+""",
+    **{f"q/F{n}.java": f"package q;\n\npublic class F{n} {{\n    public void five() {{ }}\n}}\n" for n in range(5)},
+    **{f"q/S{n}.java": f"package q;\n\npublic class S{n} {{\n    public void six() {{ }}\n}}\n" for n in range(6)},
+    "q/Owner.java": """package q;
+
+public class Owner {
+    private Dao dao = new Dao();
+    private static final String Q = "SELECT 1 FROM NOT_FROM_A_CONSTANT";
+    private final String purge = String.valueOf("DELETE FROM INIT_LOG WHERE 1 = 1");
+
+    static {
+        init();
+    }
+
+    static void init() { }
+
+    @Deprecated
+    void later() { }
+}
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def more(tmp_path_factory, git_run) -> BackendResult:
+    repo = tmp_path_factory.mktemp("backend-more")
+    git_run(repo, "init", "-q")
+    for name, text in MORE.items():
+        (repo / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / "src" / name).write_bytes(text.encode("utf-8"))
+    git_run(repo, "add", "-A", date=DATE)
+    git_run(repo, "commit", "-q", "-m", "c1", date=DATE)
+    with RepoSnapshot(repo, git_run(repo, "rev-parse", "HEAD")) as snapshot:
+        return extract_backend(snapshot, REPO, inventory_rows(snapshot, REPO, {}))
+
+
+def _tables(result: BackendResult, src: str, rel: str) -> set[str]:
+    return set(_edges(result, src, rel))
+
+
+def test_tables_in_any_case_with_schema_and_comma_joins(more):
+    reads = _tables(more, "M:q.sql.Sqls#lower/1", "READS")
+    assert reads == {"TBL:CLIENTI", "TBL:ORDINI", "TBL:RIGHE", "TBL:ALFA", "TBL:BETA", "TBL:T1", "TBL:T2"}
+    assert _tables(more, "M:q.sql.Sqls#lower/1", "WRITES") == {"TBL:FATTURE"}  # prose ("insert into the list") is not SQL
+    assert {n.name for n in more.nodes if n.kind == "table"} >= {"CLIENTI", "FATTURE", "RIGHE"}  # upper-cased, no schema
+
+
+def test_sql_built_across_append_plus_equals_and_concat(more):
+    src = "M:q.sql.Sqls#builder/1"
+    assert _tables(more, src, "READS") == {"TBL:APP_CLIENTI", "TBL:APP_PLUS", "TBL:APP_OPERAND"}
+    assert _tables(more, src, "WRITES") == {"TBL:APP_FATTURE", "TBL:APP_CONCAT"}  # UPDATE .. then SET in another append
+
+
+def test_inheritance_interfaces_statics_nested_and_the_five_candidates_boundary(more):
+    calls = _edges(more, "M:q.B#go/1", "CALLS")
+    assert calls["M:q.A#m/0"] == "0.9"  # inherited m() and super.m()
+    assert calls["M:q.Dao#find/0"] == "0.9"  # the field dao is declared in the superclass A
+    assert calls["M:q.J#jm/0"] == "0.9"  # i.jm(): I extends J, the supertype of an interface is [extends] + implements
+    assert calls["M:q.lib.Util2#stat2/0"] == "1.0"  # static import
+    assert calls["M:q.lib.Util2#stat3/0"] == "1.0"  # pkg.Type.m() without an import
+    assert calls["M:q.Outer.Inner#<init>/0"] == "1.0" and calls["M:q.Outer.Inner#inner/0"] == "0.6"
+    assert calls["M:q.Outer.Inner#sm/0"] == "1.0"  # Outer.Inner.sm(): a nested type, qualified
+    assert {dst: c for dst, c in calls.items() if "#five/" in dst} == {f"M:q.F{n}#five/0": "0.2" for n in range(5)}
+    assert not [dst for dst in calls if "#six/" in dst]  # exactly 6: no edge
+    assert _edges(more, "M:q.Outer.Inner#inner/0", "CALLS") == {"M:q.Outer#outerHelper/0": "0.9"}  # enclosing type
+
+
+def test_implements_edges_between_types_of_the_repo(more):
+    implements = {(e.src, e.dst): (e.confidence, e.evidence) for e in more.edges if e.rel == "IMPLEMENTS"}
+    assert implements[("T:q.B", "T:q.A")] == ("1.0", "@r/src/q/B.java#L5")  # evidence on the declaration line
+    assert ("T:q.B", "T:q.I") in implements and ("T:q.I", "T:q.J") in implements  # an interface extends an interface
+    assert all(dst.startswith("T:q.") for _src, dst in implements)  # only types of the repo
+
+
+def test_initializers_belong_to_the_type_node(more):
+    owner = "T:q.Owner"
+    assert _edges(more, owner, "CALLS") == {"M:q.Dao#<init>/0": "1.0", "M:q.Owner#init/0": "0.9"}
+    assert _tables(more, owner, "WRITES") == {"TBL:INIT_LOG"}  # a literal in an initializer; the constant Q is not read
+    assert not [e for e in more.edges if e.dst == "TBL:NOT_FROM_A_CONSTANT"]
+    assert not [e for e in more.edges if e.src == owner and e.rel == "CALLS" and e.dst == "M:q.Owner#later/0"]  # annotations are no calls
+    assert ("F:@r/src/q/Owner.java", owner) in {(e.src, e.dst) for e in more.edges if e.rel == "CONTAINS"}
