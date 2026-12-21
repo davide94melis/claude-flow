@@ -6,6 +6,7 @@ reader of the flat keys of ``.sdlc-local.json``.
 """
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from sdlc_asis.config import (
     read_sdlc_local,
     usd_per_mtok,
 )
+from sdlc_asis import repos as repos_module
 from sdlc_asis.repos import RepoError, RepoSnapshot, TreeEntry, _isolated_env, snapshot_for
 
 PIN = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -387,8 +389,58 @@ def test_missing_git_executable_raises_repo_error(git_repo_factory, tmp_path, mo
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
 
-    with pytest.raises(RepoError, match="executable"):
+    with pytest.raises(RepoError, match="executable") as refused:
         RepoSnapshot(repo, shas[0])
+    assert refused.value.kind == "git-missing"
+
+
+# ---------------------------------------------------------------------------
+# RepoError.kind (ruling R39): what a caller acts on, never read from the message
+# ---------------------------------------------------------------------------
+
+
+def test_repo_errors_carry_a_machine_readable_kind(tmp_path, git_repo_factory, git_run):
+    repo, shas = git_repo_factory([(_when(2), {"a.txt": b"1\n"}), (_when(1), {"a.txt": b"2\n"})])
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    inside_a_repo = repo / "not-a-checkout"
+    inside_a_repo.mkdir()
+    shallow = tmp_path / "shallow-clone"
+    git_run(repo, "clone", "-q", "--no-local", "--depth", "1", str(repo), str(shallow))
+
+    def kind_of(checkout: Path, pin: str) -> str:
+        with pytest.raises(RepoError) as refused:
+            RepoSnapshot(checkout, pin)
+        return refused.value.kind
+
+    assert kind_of(tmp_path / "nowhere", shas[0]) == "missing"
+    assert kind_of(plain, shas[0]) == "not-a-repo"
+    assert kind_of(inside_a_repo, shas[0]) == "not-a-repo"  # git must not climb into the repo around it
+    assert kind_of(repo, FULL_SHA) == "commit-missing"
+    assert kind_of(repo, "abcdef0") == "commit-missing"
+    assert kind_of(shallow, shas[0]) == "shallow"
+    assert kind_of(repo, "main") == "other"  # not a hex commit id: nothing a clone would cure
+    abbreviation = shas[0][:7]
+    git_run(repo, "branch", abbreviation, shas[1])
+    assert kind_of(repo, abbreviation) == "other"  # a ref shadows the pin
+
+
+def test_repo_error_kind_defaults_to_other_and_is_validated():
+    assert RepoError("something").kind == "other"
+    assert RepoError("something", kind="shallow").kind == "shallow"
+    assert str(RepoError("the text stays as it is", kind="missing")) == "the text stays as it is"
+    with pytest.raises(ValueError, match="kind"):
+        RepoError("something", kind="not-a-kind")
+
+
+def test_every_raise_site_of_repo_error_names_its_kind():
+    tree = ast.parse(Path(repos_module.__file__).read_text(encoding="utf-8"))
+    raises = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "RepoError"
+    ]
+    assert raises  # the walk finds the sites it is meant to guard
+    assert [node.lineno for node in raises if all(keyword.arg != "kind" for keyword in node.exc.keywords)] == []
 
 
 # ---------------------------------------------------------------------------

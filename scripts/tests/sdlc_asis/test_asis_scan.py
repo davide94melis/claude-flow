@@ -21,11 +21,12 @@ import pytest
 
 from sdlc_asis import scan as scan_module
 from sdlc_asis.__main__ import main
-from sdlc_asis.render_slices import APPLY_COMMAND, PerimeterRepo, render_slice_plan
+from sdlc_asis.render_slices import APPLY_COMMAND, PerimeterRepo, UnscannedRepo, render_slice_plan
 from sdlc_asis.rules import check_project_report
 from sdlc_asis.scan import ScanEnvironmentError, ScanRefused, ScanResult, repo_status, scan, select
 from sdlc_asis.slices import Criticality, Estimate, Ranked, SliceMetrics
-from sdlc_asis.repos import RepoError
+from sdlc_asis.repos import REPO_ERROR_KINDS, RepoError
+from sdlc_asis.spans import file_sha256
 from sdlc_asis.writer import apply_proposals, ledger_sha256, load_proposals
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "sdlc-asis.py"
@@ -43,6 +44,7 @@ SLICE_B = "ba-back-end:it.demo.b"
 SLICE_APP = "app:it.demo.app"
 SLICE_DOCS = "app:src"
 NO_CRITICALITY = "Not computable — no declared criticality."
+SHIFTS_NOT_COMPUTABLE = "Not computable — see Ranking B."
 HEADINGS = [
     "# Slice plan",
     "## Perimeter",
@@ -289,6 +291,8 @@ def test_slice_plan_sections_and_divergence(scanned):
     perimeter = _section(plan, "## Perimeter")
     assert _header(perimeter) == ["Repo", "Pin", "Commit date"]
     assert [(cells[0], cells[2]) for cells in _cells(perimeter)] == [(BACK_END, "2026-11-10"), ("app", "2026-11-01")]
+    assert perimeter.split("\n")[-1] == "All declared repos were scanned."
+    assert len(_tables(perimeter)) == 1
 
     ranking_a = _section(plan, "## Ranking A — measured")
     assert _header(ranking_a) == [
@@ -370,10 +374,69 @@ def test_slice_plan_says_why_b_is_missing(scanned_copy, capsys):
     assert "0 proposal(s)" in output.out
     warnings = [line for line in output.err.splitlines() if line.startswith("warning: ")]
     assert warnings and all(line.startswith("warning: DECLARED_COUNT_MISMATCH ") for line in warnings)
-    ranking_b = _section(_text(root, PLAN), "## Ranking B — weighted by declared criticality")
+    plan = _text(root, PLAN)
+    ranking_b = _section(plan, "## Ranking B — weighted by declared criticality")
     assert NO_CRITICALITY in ranking_b.split("\n")
     assert "|" not in ranking_b
+    assert _section(plan, "### Largest rank shifts") == SHIFTS_NOT_COMPUTABLE
     assert check_project_report(root).violations == []  # the scan refreshed the manifest
+
+
+def test_slice_plan_declares_the_repos_it_did_not_read(scanned_copy, capsys):
+    root = scanned_copy
+    before = _tree(root)
+    perimeter_before = _tables(_section(_text(root, PLAN), "## Perimeter"))[0]
+    landscape = _text(root, LANDSCAPE) + (
+        "    - id: pending-repo\n"
+        "      url: https://git.example.com/ba/pending.git\n"
+        "      access: pending\n"
+        "      blocker: waiting for the VPN of the client\n"
+        "    - id: denied-repo\n"
+        "      url: https://git.example.com/ba/denied.git\n"
+        "      commit_pin: abc1234\n"
+        "      access: denied\n"
+    )
+    (root / LANDSCAPE).write_bytes(landscape.encode("utf-8"))
+    manifest = json.loads(_text(root, "as-is/manifest.json"))
+    manifest["discovery"]["landscape_sha"] = file_sha256(root / LANDSCAPE)
+    (root / "as-is/manifest.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+
+    assert main(["scan", str(root)]) == 0
+
+    output = capsys.readouterr()
+    plan = _text(root, PLAN)
+    assert [line for line in plan.split("\n") if line.startswith("#")] == HEADINGS  # no new heading
+    perimeter = _section(plan, "## Perimeter")
+    scanned_repos, gap = _tables(perimeter)
+    assert scanned_repos == perimeter_before  # the repos that were read are exactly what they were
+    assert _header(perimeter) == ["Repo", "Pin", "Commit date"]
+    assert gap == [
+        [
+            "pending-repo", "pending", "waiting for the VPN of the client",
+            "access is pending: only granted repos are read; no commit_pin: the landscape pins no commit to read",
+        ],
+        ["denied-repo", "denied", "-", "access is denied: only granted repos are read"],
+    ]
+    assert "All declared repos were scanned." not in perimeter
+    assert "NOT read" in perimeter
+    # the stderr warning stays, now with the blocker
+    warnings = [line for line in output.err.splitlines() if line.startswith("warning: ")]
+    assert warnings == [
+        "warning: repo pending-repo: not scanned (access is pending: only granted repos are read; "
+        "no commit_pin: the landscape pins no commit to read); blocker: waiting for the VPN of the client",
+        "warning: repo denied-repo: not scanned (access is denied: only granted repos are read)",
+    ]
+    # what was measured is untouched: same inventory, graph, measurement files and proposals, same rankings
+    after = _tree(root)
+    untouched = [
+        rel for rel in before
+        if rel.startswith(("as-is/scan/", "as-is/graph/")) or rel in (INVENTORY, PROPOSALS)
+    ]
+    assert untouched and all(after[rel] == before[rel] for rel in untouched)
+    plan_before = before[PLAN].decode("utf-8")
+    for heading in ("## Ranking A — measured", "## Ranking B — weighted by declared criticality"):
+        assert _section(plan, heading) == _section(plan_before, heading)
+    assert check_project_report(root).violations == []
 
 
 def test_the_slice_plan_text_for_a_contaminated_interview():
@@ -401,6 +464,8 @@ def test_the_slice_plan_text_for_a_contaminated_interview():
     ) in section.split("\n")
     assert "- AS-CRIT-001: session 2026-11-20-architetto-neri is contaminated" in section
     assert "|" not in section
+    # B is A here: "None." would read as "computed, and nothing moved"
+    assert _section(plan, "### Largest rank shifts") == SHIFTS_NOT_COMPUTABLE
 
 
 def test_the_slice_plan_lists_the_five_largest_rank_shifts_and_skips_the_zero_ones():
@@ -448,9 +513,12 @@ def _metrics(repo: str, module: str, *, churn: int) -> SliceMetrics:
     )
 
 
-def _render(metrics, ranked_a, ranked_b, criticality, *, claims=None, estimates=None, proposals=()) -> str:
+def _render(
+    metrics, ranked_a, ranked_b, criticality, *, claims=None, estimates=None, proposals=(), unscanned=()
+) -> str:
     return render_slice_plan(
         perimeter=[PerimeterRepo("r", "abc1234", "2026-11-01")],
+        unscanned=list(unscanned),
         metrics=metrics,
         ranked_a=ranked_a,
         ranked_b=ranked_b,
@@ -484,17 +552,20 @@ def test_repos_reports_status(make_scan_project, tmp_path, monkeypatch):
     assert Path(back_end[3]) == root / "as-is/.checkouts/ba-back-end"
     assert all(len(row) == 5 for row in rows)
     assert scan_module._targets(root)[1] == [
-        "repo pending-repo: access is 'pending' or it has no commit_pin: not scanned"
+        UnscannedRepo(
+            "pending-repo", "pending", "",
+            "access is pending: only granted repos are read; no commit_pin: the landscape pins no commit to read",
+        )
     ]
 
-    # a missing checkout, a commit the clone does not hold, an empty folder that is no repo
+    # a missing checkout, a commit the clone does not hold, an empty folder that is no repo, a shallow clone
     other = tmp_path / "other"
     shutil.copytree(root / "as-is/.checkouts/ba-back-end", other / BACK_END)
     (other / "app").mkdir()
     (root / LANDSCAPE).write_bytes(_text(root, LANDSCAPE).replace(_pin(root, BACK_END), "deadbee").encode("utf-8"))
     assert [(row[0], row[2], row[4]) for row in repo_status(root, checkouts_dir=other)] == [
         (BACK_END, "deadbee", "commit-missing"),
-        ("app", _pin(root, "app"), "missing"),
+        ("app", _pin(root, "app"), "not-a-repo"),  # the folder is there: not a place to clone into blindly
     ]
     assert [row[4] for row in repo_status(root, checkouts_dir=tmp_path / "nowhere")] == ["missing", "missing"]
 
@@ -502,12 +573,55 @@ def test_repos_reports_status(make_scan_project, tmp_path, monkeypatch):
     assert [row[4] for row in repo_status(root)] == ["git-missing", "git-missing"]
 
 
-def test_a_missing_git_is_not_cured_by_a_clone():
+def test_repos_reports_a_shallow_clone(make_scan_project, scan_repo_template, git_run, tmp_path):
+    root = make_scan_project
+    shallow = tmp_path / "shallow-checkouts"
+    git_run(scan_repo_template[0], "clone", "-q", "--no-local", "--depth", "1", str(scan_repo_template[0]), str(shallow / BACK_END))
+    assert git_run(shallow / BACK_END, "rev-parse", "--is-shallow-repository") == "true"  # the fixture is what it claims
+
+    rows = repo_status(root, checkouts_dir=shallow)
+
+    assert [(row[0], row[4]) for row in rows] == [(BACK_END, "shallow"), ("app", "missing")]
+
+
+@pytest.mark.parametrize("kind", REPO_ERROR_KINDS)
+def test_repo_status_follows_the_kind_of_the_error_never_its_message(make_scan_project, monkeypatch, kind):
+    expected = {
+        "git-missing": "git-missing", "missing": "missing", "not-a-repo": "not-a-repo",
+        "commit-missing": "commit-missing", "shallow": "shallow", "other": "error",
+    }
+
+    def refuse(_checkout, _pin):
+        raise RepoError("a message that says nothing about its kind: missing, not found, shallow, git", kind=kind)
+
+    monkeypatch.setattr(scan_module, "RepoSnapshot", refuse)
+    root = make_scan_project  # the checkouts exist, so the probe really reaches the snapshot
+
+    assert {row[4] for row in repo_status(root)} == {expected[kind]}
+    assert set(expected) == set(REPO_ERROR_KINDS)  # a new kind must be mapped on purpose
+
+
+def test_only_the_kinds_that_a_clone_cures_get_the_clone_command():
     target = scan_module._Target("r", "https://example.invalid/r.git", "abc1234")
-    missing = scan_module._environment_message(target, Path("/x/r"), RepoError("git executable not found: install git"))
-    absent = scan_module._environment_message(target, Path("/x/r"), RepoError("checkout /x/r is not a folder"))
-    assert "git clone" not in missing and "install git" in missing
-    assert "git clone --no-checkout https://example.invalid/r.git" in absent
+
+    def message(kind: str) -> str:
+        return scan_module._environment_message(target, Path("/x/r"), RepoError("whatever it says", kind=kind))
+
+    for kind in ("missing", "not-a-repo", "commit-missing", "shallow"):
+        assert "git clone --no-checkout https://example.invalid/r.git" in message(kind), kind
+    for kind in ("git-missing", "other"):
+        assert "git clone" not in message(kind), kind
+    assert "whatever it says" in message("git-missing")
+
+
+def test_a_repo_is_unscanned_for_its_access_and_for_its_pin_separately():
+    reason = scan_module._unscanned_reason
+    assert reason("granted", "abc1234") == ""
+    assert reason("granted", None) == "no commit_pin: the landscape pins no commit to read"
+    assert reason("pending", "abc1234") == "access is pending: only granted repos are read"
+    assert reason("denied", "") == (
+        "access is denied: only granted repos are read; no commit_pin: the landscape pins no commit to read"
+    )
 
 
 def test_repos_cli_prints_one_tsv_line_per_repo_and_exits_zero(make_scan_project, tmp_path):

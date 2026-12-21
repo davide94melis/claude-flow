@@ -45,8 +45,30 @@ _COMMIT_ID_RE = re.compile(r"[0-9a-fA-F]{4,64}")
 _REPO_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
+# What a RepoError is about, for the caller that has to act on it (the ``repos`` command maps them to statuses).
+KIND_GIT_MISSING = "git-missing"  # the git executable is not installed
+KIND_MISSING = "missing"  # the checkout folder does not exist
+KIND_NOT_A_REPO = "not-a-repo"  # the folder exists but is not a git repo of its own
+KIND_COMMIT_MISSING = "commit-missing"  # the repo does not hold the pinned commit
+KIND_SHALLOW = "shallow"  # the repo is a shallow clone, which is refused
+KIND_OTHER = "other"  # anything else: a git failure, an unexpected answer, a bad argument
+REPO_ERROR_KINDS = (
+    KIND_GIT_MISSING, KIND_MISSING, KIND_NOT_A_REPO, KIND_COMMIT_MISSING, KIND_SHALLOW, KIND_OTHER,
+)
+
+
 class RepoError(Exception):
-    """A code repo cannot be read: git is missing, the folder is not a repo, the commit is unknown..."""
+    """A code repo cannot be read: git is missing, the folder is not a repo, the commit is unknown...
+
+    ``kind`` says which, in machine-readable form (one of ``REPO_ERROR_KINDS``; ``KIND_OTHER`` when none of the
+    specific ones applies), so that nobody has to read the message to decide what to do. The message is for people.
+    """
+
+    def __init__(self, message: str, *, kind: str = KIND_OTHER) -> None:
+        super().__init__(message)
+        if kind not in REPO_ERROR_KINDS:
+            raise ValueError(f"unknown RepoError kind {kind!r}: expected one of {', '.join(REPO_ERROR_KINDS)}")
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -77,7 +99,7 @@ def _decode_path(raw: bytes) -> str:
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise RepoError(f"path name is not valid UTF-8: {raw!r}") from exc
+        raise RepoError(f"path name is not valid UTF-8: {raw!r}", kind=KIND_OTHER) from exc
 
 
 def _stop(proc: subprocess.Popen[bytes], *, graceful: bool) -> None:
@@ -128,9 +150,9 @@ class RepoSnapshot:
     def __init__(self, checkout: Path, commit: str) -> None:
         self.checkout = Path(checkout)
         if not self.checkout.is_dir():
-            raise RepoError(f"checkout {self.checkout} is not a folder")
+            raise RepoError(f"checkout {self.checkout} is not a folder", kind=KIND_MISSING)
         if not _COMMIT_ID_RE.fullmatch(commit):
-            raise RepoError(f"commit pin {commit!r} is not a hex commit id (4 to 64 hex digits)")
+            raise RepoError(f"commit pin {commit!r} is not a hex commit id (4 to 64 hex digits)", kind=KIND_OTHER)
         # Git never climbs above the parent of the checkout: a folder that is not a repo of its
         # own (an empty or failed clone) must not resolve into the project repo around it.
         self._env = _isolated_env(self.checkout.resolve().parent)
@@ -145,22 +167,29 @@ class RepoSnapshot:
         done = self._run("rev-parse", "--is-shallow-repository", "--verify", "--quiet", f"{commit}^{{commit}}", check=False)
         answer = done.stdout.decode("ascii", errors="replace").split()
         if done.returncode not in (0, 1):
-            raise RepoError(self._failure("rev-parse", done))
+            # git's own words (LC_ALL=C), read once, here, where the answer is: a repo that git refuses for any
+            # other reason (ownership, corruption) stays KIND_OTHER and is not mistaken for a folder to re-clone.
+            not_a_repo = b"not a git repository" in done.stderr
+            raise RepoError(self._failure("rev-parse", done), kind=KIND_NOT_A_REPO if not_a_repo else KIND_OTHER)
         if answer[:1] == ["true"]:
             raise RepoError(
                 f"{self.checkout} is a shallow clone: a full clone is required "
                 "(the boundary commit of a shallow clone looks like a root commit that touches every file, "
-                "and would inflate every churn figure)"
+                "and would inflate every churn figure)",
+                kind=KIND_SHALLOW,
             )
         if done.returncode == 1:
-            raise RepoError(f"commit {commit} not found in {self.checkout}")
+            raise RepoError(f"commit {commit} not found in {self.checkout}", kind=KIND_COMMIT_MISSING)
         if len(answer) != 2:
-            raise RepoError(f"unexpected output of git rev-parse in {self.checkout}: {done.stdout[:80]!r}")
+            raise RepoError(
+                f"unexpected output of git rev-parse in {self.checkout}: {done.stdout[:80]!r}", kind=KIND_OTHER
+            )
         self.commit = answer[1]
         if not self.commit.startswith(commit.lower()):
             raise RepoError(
                 f"commit pin {commit!r} resolved to {self.commit} in {self.checkout}, which does not start with it: "
-                "a branch or tag named like the pin shadows the commit"
+                "a branch or tag named like the pin shadows the commit",
+                kind=KIND_OTHER,
             )
         stamp = self._run("log", "-1", "--format=%ct", self.commit, "--").stdout.decode("ascii").strip()
         self.commit_time = int(stamp)
@@ -193,9 +222,11 @@ class RepoSnapshot:
                 check=False,
             )
         except FileNotFoundError as exc:
-            raise RepoError("git executable not found: install git and put it on PATH") from exc
+            raise RepoError(
+                "git executable not found: install git and put it on PATH", kind=KIND_GIT_MISSING
+            ) from exc
         if check and done.returncode != 0:
-            raise RepoError(self._failure(args[0], done))
+            raise RepoError(self._failure(args[0], done), kind=KIND_OTHER)
         return done
 
     def _failure(self, command: str, done: subprocess.CompletedProcess[bytes]) -> str:
@@ -235,7 +266,7 @@ class RepoSnapshot:
 
     def _cat_file(self) -> subprocess.Popen[bytes]:
         if self._closed:
-            raise RepoError("the snapshot is closed")
+            raise RepoError("the snapshot is closed", kind=KIND_OTHER)
         if self._proc is None:
             try:
                 self._proc = subprocess.Popen(
@@ -247,7 +278,9 @@ class RepoSnapshot:
                     stderr=subprocess.DEVNULL,
                 )
             except FileNotFoundError as exc:
-                raise RepoError("git executable not found: install git and put it on PATH") from exc
+                raise RepoError(
+                    "git executable not found: install git and put it on PATH", kind=KIND_GIT_MISSING
+                ) from exc
         return self._proc
 
     def _discard_cat_file(self) -> None:
@@ -265,18 +298,22 @@ class RepoSnapshot:
             stdin.flush()
             header = stdout.readline().split()
             if len(header) == 2 and header[1] == b"missing":
-                raise RepoError(f"object {sha} is missing from {self.checkout}")
+                raise RepoError(f"object {sha} is missing from {self.checkout}", kind=KIND_OTHER)
             if len(header) != 3 or header[1] != b"blob":
-                raise RepoError(f"unexpected answer of git cat-file for {sha}: {b' '.join(header)!r}")
+                raise RepoError(
+                    f"unexpected answer of git cat-file for {sha}: {b' '.join(header)!r}", kind=KIND_OTHER
+                )
             size = int(header[2])
             data = stdout.read(size)
             terminator = stdout.read(1)
             if len(data) != size or terminator != b"\n":
-                raise RepoError(f"git cat-file ended in the middle of object {sha}")
+                raise RepoError(f"git cat-file ended in the middle of object {sha}", kind=KIND_OTHER)
             return data
         except (OSError, ValueError) as exc:
             self._discard_cat_file()
-            raise RepoError(f"git cat-file failed on object {sha} in {self.checkout}: {exc}") from exc
+            raise RepoError(
+                f"git cat-file failed on object {sha} in {self.checkout}: {exc}", kind=KIND_OTHER
+            ) from exc
         except RepoError:
             self._discard_cat_file()
             raise
@@ -290,7 +327,7 @@ class RepoSnapshot:
         """
         entry = self._entry(path)
         if entry.mode == _MODE_SUBMODULE:
-            raise RepoError(f"{path!r} is a submodule: its content is not in this repo")
+            raise RepoError(f"{path!r} is a submodule: its content is not in this repo", kind=KIND_OTHER)
         return self._read_blob(entry.blob_sha)
 
     def read_classified(self, path: str) -> tuple[str, bytes | None]:
@@ -381,12 +418,14 @@ def _log_records(output: bytes) -> list[tuple[str, int, list[str]]]:
             position += 1
             continue
         if not head.startswith(_RECORD_MARK) or position + 1 >= len(tokens):
-            raise RepoError(f"unexpected output of git log: {head[:80]!r}")
+            raise RepoError(f"unexpected output of git log: {head[:80]!r}", kind=KIND_OTHER)
         sha = head[1:].decode("ascii")
         try:
             stamp = int(tokens[position + 1])
         except ValueError as exc:
-            raise RepoError(f"unexpected committer time in the output of git log: {tokens[position + 1]!r}") from exc
+            raise RepoError(
+                f"unexpected committer time in the output of git log: {tokens[position + 1]!r}", kind=KIND_OTHER
+            ) from exc
         position += 2
         names: list[str] = []
         while position < len(tokens) and not tokens[position].startswith(_RECORD_MARK):
@@ -409,5 +448,5 @@ def snapshot_for(project_root: Path, repo_id: str, commit_pin: str, cfg: dict[st
         ValueError: ``asis_checkouts_dir`` is blank (see ``config.checkouts_dir``).
     """
     if not _REPO_ID_RE.fullmatch(repo_id):
-        raise RepoError(f"repo id {repo_id!r} is not a plain folder name")
+        raise RepoError(f"repo id {repo_id!r} is not a plain folder name", kind=KIND_OTHER)
     return RepoSnapshot(checkouts_dir(project_root, cfg) / repo_id, commit_pin)

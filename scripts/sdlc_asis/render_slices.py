@@ -4,10 +4,13 @@ A pure function of its arguments, so the same scan gives the same bytes: English
 timestamp, no float (scores and prices are ``Fraction`` rounded half up). The headings and the fixed lines
 below are part of the contract with the skill that quotes them to the person who decides.
 
+``## Perimeter`` also declares the repos of the landscape that this scan did NOT read (access not granted, no pin),
+with their access and blocker: the gap in the skeleton's coverage is stated in the artifact, not only on stderr.
 ``## Ranking B`` is a table, or one of two exact lines that say why it cannot be computed; the excluded
 claims are listed under it. ``## Divergence`` is the point of the document: the declared claims that the
 measure has already refuted (a query on the CURRENT ledger), the slices that climb or fall most between
-the two rankings, and the verdicts this scan proposes (``apply`` is the only way they enter the ledger).
+the two rankings (``Not computable`` when B is), and the verdicts this scan proposes (``apply`` is the only
+way they enter the ledger).
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ from .slices import (
     PASSES,
     STATUS_CONTAMINATED,
     STATUS_NONE_DECLARED,
+    STATUS_OK,
     Criticality,
     Estimate,
     Ranked,
@@ -34,6 +38,9 @@ APPLY_COMMAND = "sdlc-asis.py apply <root> --proposals as-is/.work/scan/proposal
 NO_CRITICALITY_LINE = "Not computable — no declared criticality."
 LARGEST_SHIFTS = 5
 _NONE = "None."
+SHIFTS_NOT_COMPUTABLE = "Not computable — see Ranking B."
+ALL_SCANNED = "All declared repos were scanned."
+_NO_BLOCKER = "-"
 _CONTAMINATED_PREFIX = "Not computable — the interview is contaminated (contaminated: [*]): "
 _SCORE_PLACES = 4
 _USD_PLACES = 2
@@ -47,6 +54,16 @@ class PerimeterRepo:
     repo: str
     pin: str
     commit_date: str
+
+
+@dataclass(frozen=True)
+class UnscannedRepo:
+    """A repo of the landscape that the scan did not read: ``blocker`` is ``""`` when the landscape names none."""
+
+    repo: str
+    access: str
+    blocker: str
+    reason: str
 
 
 # ---------------------------------------------------------------------------
@@ -101,9 +118,19 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], *, right: Sequ
 # ---------------------------------------------------------------------------
 
 
-def _perimeter_section(perimeter: Sequence[PerimeterRepo]) -> str:
+def _perimeter_section(perimeter: Sequence[PerimeterRepo], unscanned: Sequence[UnscannedRepo]) -> str:
     table = _table(["Repo", "Pin", "Commit date"], [(item.repo, item.pin, item.commit_date) for item in perimeter])
-    return f"## Perimeter\n\n{table}"
+    if not unscanned:
+        return f"## Perimeter\n\n{table}\n\n{ALL_SCANNED}"
+    gap = _table(
+        ["Repo", "Access", "Blocker", "Not scanned because"],
+        [(item.repo, item.access, item.blocker or _NO_BLOCKER, item.reason) for item in unscanned],
+    )
+    return (
+        f"## Perimeter\n\n{table}\n\n"
+        "These repos of the landscape were NOT read: the skeleton, the metrics and the rankings below do not "
+        f"cover them.\n\n{gap}"
+    )
 
 
 def _ranking_a_section(
@@ -203,7 +230,9 @@ def _refuted_claims(claims: Mapping[str, Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _rank_shifts(ranked_a: Sequence[Ranked], ranked_b: Sequence[Ranked]) -> str:
+def _rank_shifts(ranked_a: Sequence[Ranked], ranked_b: Sequence[Ranked], criticality: Criticality) -> str:
+    if criticality.status != STATUS_OK:  # B is A: "None." would read as "computed, and nothing moved"
+        return SHIFTS_NOT_COMPUTABLE
     deltas = delta_ranks(ranked_a, ranked_b)
     rank_a = {item.slice_id: item.rank for item in ranked_a}
     rank_b = {item.slice_id: item.rank for item in ranked_b}
@@ -231,13 +260,14 @@ def _proposed_verdicts(proposals: Sequence[Proposal]) -> str:
 def _divergence_section(
     ranked_a: Sequence[Ranked],
     ranked_b: Sequence[Ranked],
+    criticality: Criticality,
     claims: Mapping[str, Mapping[str, Any]],
     proposals: Sequence[Proposal],
 ) -> str:
     return "\n\n".join((
         "## Divergence — declared vs measured",
         f"### Refuted declared claims\n\n{_refuted_claims(claims)}",
-        f"### Largest rank shifts\n\n{_rank_shifts(ranked_a, ranked_b)}",
+        f"### Largest rank shifts\n\n{_rank_shifts(ranked_a, ranked_b, criticality)}",
         f"### Proposed verdicts\n\n{_proposed_verdicts(proposals)}",
     ))
 
@@ -280,6 +310,7 @@ def _coverage_section(rows: Sequence[Mapping[str, Any]], dangling: int) -> str:
 def render_slice_plan(
     *,
     perimeter: Sequence[PerimeterRepo],
+    unscanned: Sequence[UnscannedRepo],
     metrics: Sequence[SliceMetrics],
     ranked_a: Sequence[Ranked],
     ranked_b: Sequence[Ranked],
@@ -294,6 +325,7 @@ def render_slice_plan(
 ) -> str:
     """The text of ``as-is/slice-plan.md``.
 
+    ``perimeter`` are the repos the scan read and ``unscanned`` the ones it did not (declared under ``## Perimeter``).
     ``ranked_a`` and ``ranked_b`` list the same purchasable slices; ``estimates`` has one entry for each of
     them. ``claims`` are the last revisions of the ledger (the refuted ones are listed; the sessions of the
     excluded criticality claims are named from them). ``rows`` are the inventory rows (the roles and
@@ -303,10 +335,10 @@ def render_slice_plan(
         "# Slice plan\n\n"
         "Phase 1 of the as-is map: the measured skeleton of the perimeter and the two rankings on which a person "
         "chooses the slices to buy. Written by `sdlc-asis.py scan`; do not edit.",
-        _perimeter_section(perimeter),
+        _perimeter_section(perimeter, unscanned),
         _ranking_a_section(metrics, ranked_a, estimates, usd_per_mtok),
         _ranking_b_section(metrics, ranked_a, ranked_b, criticality, claims, weight),
-        _divergence_section(ranked_a, ranked_b, claims, proposals),
+        _divergence_section(ranked_a, ranked_b, criticality, claims, proposals),
         _not_purchasable_section(metrics, rows),
         _coverage_section(rows, dangling),
     )

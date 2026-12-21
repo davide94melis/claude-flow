@@ -23,9 +23,11 @@ success it prints ``applied N proposal(s): ids`` and ``rejected M proposal(s): i
 exits 0. Exit status 1 means the apply was refused or undone, with ``error: <reason>`` on stderr and
 the project untouched; 2 means wrong arguments or a ``project_root`` that is not a directory.
 
-``repos`` prints one TSV line per repo to clone, ``id  url  commit_pin  checkout path  status`` (``ok``,
-``missing``, ``commit-missing`` or ``git-missing``), and exits 0 whatever the statuses are (2 only for a
-``project_root`` that is not a directory). The clone itself is made by the skill.
+``repos`` prints one TSV line per repo to clone, ``id  url  commit_pin  checkout path  status``, and exits 0
+whatever the statuses are (2 only for a ``project_root`` that is not a directory). The status is ``ok``,
+``missing`` (no folder: clone it), ``not-a-repo`` (a folder that is no git repo: do not clone over it),
+``commit-missing`` (fetch), ``shallow`` (fetch the full history), ``git-missing`` (install git) or ``error``
+(git refused the repo for another reason: ``scan`` shows why). The clone itself is made by the skill.
 
 ``scan`` runs phase 1 (see ``scan``): it prints ``scanned N slice(s), K proposal(s)`` and one
 ``wrote <path>`` line per file on stdout, and each warning as ``warning: <text>`` on stderr. Exit status: 0 done;

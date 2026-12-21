@@ -44,8 +44,18 @@ from .inventory import (
     write_inventory,
 )
 from .ledger import project_last_rev, read_jsonl
-from .render_slices import PerimeterRepo, render_slice_plan
-from .repos import RepoError, RepoSnapshot, snapshot_for
+from .render_slices import PerimeterRepo, UnscannedRepo, render_slice_plan
+from .repos import (
+    KIND_COMMIT_MISSING,
+    KIND_GIT_MISSING,
+    KIND_MISSING,
+    KIND_NOT_A_REPO,
+    KIND_OTHER,
+    KIND_SHALLOW,
+    RepoError,
+    RepoSnapshot,
+    snapshot_for,
+)
 from .rules import (
     CLAIMS_PATH,
     LANDSCAPE_PATH,
@@ -95,9 +105,22 @@ CHURN_WINDOW_DAYS = 90
 RANKINGS = ("A", "B")
 
 STATUS_OK = "ok"
-STATUS_MISSING = "missing"
-STATUS_COMMIT_MISSING = "commit-missing"
-STATUS_GIT_MISSING = "git-missing"
+STATUS_MISSING = "missing"  # no checkout folder: clone it
+STATUS_NOT_A_REPO = "not-a-repo"  # a folder is there but it is no git repo: not a place to clone into blindly
+STATUS_COMMIT_MISSING = "commit-missing"  # the clone lacks the pinned commit: fetch
+STATUS_SHALLOW = "shallow"  # a shallow clone, which is refused: fetch the full history
+STATUS_GIT_MISSING = "git-missing"  # git is not installed
+STATUS_ERROR = "error"  # git refused the repo for another reason: `scan` or `validate` give the message
+_STATUS_OF_KIND = {
+    KIND_MISSING: STATUS_MISSING,
+    KIND_NOT_A_REPO: STATUS_NOT_A_REPO,
+    KIND_COMMIT_MISSING: STATUS_COMMIT_MISSING,
+    KIND_SHALLOW: STATUS_SHALLOW,
+    KIND_GIT_MISSING: STATUS_GIT_MISSING,
+    KIND_OTHER: STATUS_ERROR,
+}
+# A fresh clone is the way out for these; for git-missing and for an unclassified failure it is not.
+_KINDS_CURED_BY_A_CLONE = frozenset({KIND_MISSING, KIND_NOT_A_REPO, KIND_COMMIT_MISSING, KIND_SHALLOW})
 
 _PLACEHOLDER_SHA = "0" * 64
 _ACCESS_GRANTED = "granted"
@@ -197,28 +220,47 @@ def _scan_settings(cfg: dict[str, str]) -> tuple[Fraction, tuple[Fraction, Fract
         raise ScanRefused(f"invalid setting: {exc}") from exc
 
 
-def _targets(project_root: Path) -> tuple[list[_Target], list[str]]:
-    """The repos of ``perimeter.repos`` that can be read, in landscape order, and a note for each one that cannot.
+def _unscanned_reason(access: object, pin: object) -> str:
+    """Why a repo of the landscape is not read: its access is not ``granted``, and/or it has no ``commit_pin``."""
+    reasons = []
+    if access != _ACCESS_GRANTED:
+        reasons.append(f"access is {access}: only granted repos are read")
+    if not isinstance(pin, str) or not pin:
+        reasons.append("no commit_pin: the landscape pins no commit to read")
+    return "; ".join(reasons)
+
+
+def _unscanned_warning(item: UnscannedRepo) -> str:
+    blocker = f"; blocker: {_one_line(item.blocker)}" if item.blocker else ""
+    return f"repo {item.repo}: not scanned ({item.reason}){blocker}"
+
+
+def _targets(project_root: Path) -> tuple[list[_Target], list[UnscannedRepo]]:
+    """The repos of ``perimeter.repos`` that can be read, in landscape order, and the ones that cannot.
 
     A repo is read only when its access is ``granted`` and it has a ``commit_pin``: nothing is cloned or
-    scanned without the authorization, whatever else the landscape says about it.
+    scanned without the authorization, whatever else the landscape says about it. The others come back
+    with their access, their blocker and the reason, so that the slice plan can declare the gap.
     """
     landscape, problems = _load_landscape(_Layout.of(project_root))
     if landscape is _UNREADABLE:
         raise ScanRefused("; ".join(_format_violation(violation) for violation in problems))
-    targets, notes = [], []
+    targets: list[_Target] = []
+    unscanned: list[UnscannedRepo] = []
     for item in _items(_perimeter(landscape), "repos"):
         repo_id, pin = item.get("id"), item.get("commit_pin")
         if not isinstance(repo_id, str):
             continue
-        if item.get("access") != _ACCESS_GRANTED or not isinstance(pin, str) or not pin:
-            notes.append(
-                f"repo {repo_id}: access is {item.get('access')!r} or it has no commit_pin: not scanned"
-            )
+        reason = _unscanned_reason(item.get("access"), pin)
+        if reason:
+            blocker = item.get("blocker")
+            unscanned.append(UnscannedRepo(
+                repo_id, str(item.get("access")), blocker if isinstance(blocker, str) else "", reason
+            ))
             continue
         url = item.get("url") if isinstance(item.get("url"), str) else ""
         targets.append(_Target(repo_id, url, pin))
-    return targets, notes
+    return targets, unscanned
 
 
 def _checkout_of(project_root: Path, cfg: dict[str, str], target: _Target) -> Path:
@@ -230,31 +272,23 @@ def _checkout_of(project_root: Path, cfg: dict[str, str], target: _Target) -> Pa
 # ---------------------------------------------------------------------------
 
 
-def _status_of_error(error: RepoError) -> str:
-    """Map the refusal of ``RepoSnapshot`` onto a status (the wording is tied to ``repos.py`` and tested)."""
-    text = str(error)
-    if "git executable not found" in text:
-        return STATUS_GIT_MISSING
-    if "not found in" in text or "shallow clone" in text or "is not a hex commit id" in text:
-        return STATUS_COMMIT_MISSING
-    return STATUS_MISSING  # not a folder, or a folder that is not a git repo of its own
-
-
 def repo_status(
     project_root: Path | str, *, sdlc_local: Path | None = None, checkouts_dir: Path | None = None
 ) -> list[tuple[str, str, str, str, str]]:
     """``(id, url, commit_pin, checkout path, status)`` for each repo to clone, in landscape order.
 
-    ``status`` is ``ok`` (the checkout holds the pinned commit and is not shallow), ``missing`` (no folder, or a
-    folder that is not a repo), ``commit-missing`` (the pin is not in the clone, or the clone is shallow) or
-    ``git-missing`` (git is not installed). A repo that is not ``granted`` or has no pin is not listed.
+    ``status`` is ``ok`` (the checkout holds the pinned commit and is not shallow), ``missing`` (no folder),
+    ``not-a-repo`` (a folder that is no git repo of its own), ``commit-missing`` (the pin is not in the clone),
+    ``shallow`` (a shallow clone, which is refused), ``git-missing`` (git is not installed) or ``error`` (git
+    refused the repo for another reason; ``scan`` gives the message). The status comes from the ``kind`` of the
+    ``RepoError``, never from its message. A repo that is not ``granted`` or has no pin is not listed.
 
     Raises:
         ScanRefused: the landscape or ``.sdlc-local.json`` cannot be read.
     """
     root = Path(project_root)
     cfg = _settings(root, sdlc_local, checkouts_dir)
-    targets, _notes = _targets(root)
+    targets, _unscanned = _targets(root)
     git_installed = shutil.which("git") is not None
     rows = []
     for target in targets:
@@ -274,7 +308,7 @@ def _probe(target: _Target, checkout: Path, git_installed: bool) -> str:
         with RepoSnapshot(checkout, target.pin):
             return STATUS_OK
     except RepoError as exc:
-        return _status_of_error(exc)
+        return _STATUS_OF_KIND.get(exc.kind, STATUS_ERROR)
 
 
 # ---------------------------------------------------------------------------
@@ -284,8 +318,8 @@ def _probe(target: _Target, checkout: Path, git_installed: bool) -> str:
 
 def _environment_message(target: _Target, checkout: Path, error: Exception) -> str:
     reason = f"repo {target.id}: {_one_line(str(error))}"
-    if isinstance(error, RepoError) and _status_of_error(error) == STATUS_GIT_MISSING:
-        return reason  # cloning is no use without git: the message already says to install it
+    if not isinstance(error, RepoError) or error.kind not in _KINDS_CURED_BY_A_CLONE:
+        return reason  # a clone would not help (git is missing, or the failure is of another kind)
     return (
         f"{reason}. To get it, clone it with its full history: "
         f"git clone --no-checkout {target.url} {checkout.absolute().as_posix()}"
@@ -435,7 +469,12 @@ class _Analysis:
 
 
 def _analyse(
-    claims: dict[str, dict], measured: _Measured, pins: dict[str, str], cfg: dict[str, str], asis_dir: Path
+    claims: dict[str, dict],
+    measured: _Measured,
+    unscanned: list[UnscannedRepo],
+    pins: dict[str, str],
+    cfg: dict[str, str],
+    asis_dir: Path,
 ) -> _Analysis:
     """Metrics, the two rankings, the verdicts, the cost estimate and the slice plan: all in memory."""
     weight, (usd_in, usd_out) = _scan_settings(cfg)
@@ -456,6 +495,7 @@ def _analyse(
         raise ScanRefused(str(exc)) from exc
     plan = render_slice_plan(
         perimeter=measured.perimeter,
+        unscanned=unscanned,
         metrics=metrics,
         ranked_a=ranked_a,
         ranked_b=ranked_b,
@@ -519,14 +559,14 @@ def scan(
     warnings = _gate(root, sdlc_local, checkouts_dir)
     cfg = _settings(root, sdlc_local, checkouts_dir)
     _scan_settings(cfg)  # a bad weight or tariff stops the scan before the code is read
-    targets, notes = _targets(root)
+    targets, unscanned = _targets(root)
     if not targets:
         raise ScanRefused(f"no repo of perimeter.repos in {LANDSCAPE_PATH} is granted and pinned: nothing to scan")
     pins = {target.id: target.pin for target in targets}
     _preflight_manifest(root, pins)
     claims = _claims_last_rev(root)
 
-    analysis = _analyse(claims, _measure(root, cfg, targets), pins, cfg, root / "as-is")
+    analysis = _analyse(claims, _measure(root, cfg, targets), unscanned, pins, cfg, root / "as-is")
     changed = _changed_measurements(root, analysis.measurement_files)
     if changed:
         raise ScanRefused("measurement file changed for the same pin and extractor version: " + ", ".join(changed))
@@ -534,7 +574,7 @@ def scan(
     # Everything is known and checked: from here on the scan only writes.
     written = _write_artifacts(root, analysis, pins)
     return ScanResult(
-        written=written, slices=analysis.slices, proposals=len(analysis.proposals), warnings=[*warnings, *notes]
+        written=written, slices=analysis.slices, proposals=len(analysis.proposals), warnings=[*warnings, *map(_unscanned_warning, unscanned)]
     )
 
 
@@ -546,7 +586,7 @@ def scan(
 def _measured_slices(project_root: Path) -> dict[str, tuple[bool, str]]:
     """Slice id -> ``(purchasable, path of its measurement file)``, read from the files of the landscape pins."""
     try:
-        targets, _notes = _targets(project_root)
+        targets, _unscanned = _targets(project_root)
     except ScanRefused as exc:
         raise ValueError(str(exc)) from exc
     found: dict[str, tuple[bool, str]] = {}
