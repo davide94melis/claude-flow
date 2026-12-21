@@ -188,6 +188,30 @@ def test_merge_prefers_the_most_specific_layer_and_max_confidence(tmp_path):
     assert ((tmp_path / "graph" / "nodes.csv").read_bytes(), (tmp_path / "graph" / "edges.csv").read_bytes()) == before
 
 
+def test_merge_ranks_edges_by_confidence_first_and_breaks_a_tie_on_the_smallest_evidence(tmp_path):
+    # Each pair below separates a ranking that is only "max confidence, then min evidence" from its look-alikes:
+    #   a) the stronger edge wins although its evidence sorts AFTER the weaker one's (rank by evidence first: wrong);
+    #   b) on a tie, the smaller evidence wins although it comes from the LATER layer (first seen wins: wrong).
+    x = "T:a.A"
+    write_layer(tmp_path, "scan", [], [Edge(x, "T:a.B", "CALLS", "0.9", "a0")])  # a) weaker, smaller evidence
+    write_layer(tmp_path, "db", [], [Edge(x, "T:a.C", "CALLS", "1.0", "z9")])  # b) first seen of the tie
+    write_layer(
+        tmp_path, "backend", [],
+        [
+            Edge(x, "T:a.B", "CALLS", "1.0", "z9"),  # a) stronger, larger evidence
+            Edge(x, "T:a.C", "CALLS", "1.0", "a1"),  # b) same confidence, smaller evidence, later layer
+        ],
+    )
+
+    assert merge_layers(tmp_path) == (0, 2)
+
+    assert (tmp_path / "graph" / "edges.csv").read_text("utf-8") == (
+        "src,dst,rel,confidence,evidence\n"
+        "T:a.A,T:a.B,CALLS,1.0,z9\n"
+        "T:a.A,T:a.C,CALLS,1.0,a1\n"
+    )
+
+
 def test_merge_keeps_a_zero_loc_and_an_empty_graph_is_just_headers(tmp_path):
     assert merge_layers(tmp_path) == (0, 0)
     assert (tmp_path / "graph" / "nodes.csv").read_text("utf-8") == "id,kind,name,repo,path,line,loc\n"
@@ -424,11 +448,15 @@ def test_shell_script_path_suffix_and_fqcn(built):
     assert built.edges_from("batch/run.sh") == {
         "conf/app.properties": _imports("batch/run.sh", 3, "0.6"),  # `$HOME/conf/app.properties` ends with 2 segments
         "src/b/B.java": _imports("batch/run.sh", 4, "0.5"),  # `java -cp ... b.B`
-    }  # `# see conf/beans.xml` is a comment line; `run.sh` and `app.properties` alone are one segment
+        "conf/beans.xml": _imports("batch/run.sh", 2, "0.5"),  # `# see conf/beans.xml ...`: a comment line is a mention
+    }  # `run.sh` and `app.properties` alone are one segment
 
 
 def test_crontab_path_suffix_needs_two_segments(built):
-    assert built.edges_from("batch/crontab") == {"batch/run.sh": _imports("batch/crontab", 2, "0.6")}
+    assert built.edges_from("batch/crontab") == {
+        "batch/run.sh": _imports("batch/crontab", 2, "0.6"),
+        "conf/app.properties": _imports("batch/crontab", 3, "0.5"),  # a disabled job (a comment line): a mention
+    }
     # `/opt/x/batch/run.sh` ends with `batch/run.sh`; a bare `run.sh` and `/opt/x/run.sh` (`x/run.sh`) match nothing
     assert built.edges_from("ops/crontab") == {}
 
@@ -443,7 +471,7 @@ def test_jsp_page_import_include_and_script(built):
         "web/common/head.jspf": _imports(jsp, 4, "1.0"),  # `<%@ include file="../common/head.jspf" %>`
         "web/pages/part.jsp": _imports(jsp, 5, "1.0"),  # `<jsp:include page="part.jsp"/>`
         "web/pages/js/x.js": _imports(jsp, 6, "1.0"),  # `<script src="js/x.js">`
-        "src/b/Util.java": _imports(jsp, 12, "0.5"),  # `b.Util.helper()` in a scriptlet: a mention, not a page import
+        "src/b/Util.java": _imports(jsp, 12, "1.0"),  # `b.Util.helper()` in a scriptlet: compiled Java
     }
     # not edges: `../../../../escape.js` leaves the repo, `http://...` is not a file, `/abs/y.js` is relative to the
     # web root, `js/commented.js` is in a JSP comment and `js/html-commented.js` in an HTML comment
@@ -682,3 +710,51 @@ def test_inline_fqcn_and_import_of_the_same_type_make_one_edge():
         (F("p/Peer.java"), F("p/Target.java"), "1.0", "@r/p/Peer.java#L4"),
         (F("q/Both.java"), F("p/Target.java"), "1.0", "@r/q/Both.java#L2"),  # the import line, the earliest
     ]
+
+
+def test_a_commented_path_is_a_weak_mention_never_a_strong_edge():
+    files = {
+        "conf/app.properties": "a=1\n",
+        "ops/only-comment.sh": "#!/bin/sh\n# old: cp /opt/x/conf/app.properties /tmp\n",
+        "ops/live-and-comment.sh": "# see /opt/x/conf/app.properties\ncp /opt/x/conf/app.properties /tmp\n",
+        "ops/crontab": "# 0 1 * * * /opt/x/conf/app.properties\n",
+    }
+
+    edges = _memory_graph(files)
+
+    found = {(e.src, e.dst): (e.confidence, e.evidence) for e in edges}
+    assert found == {
+        (F("ops/only-comment.sh"), F("conf/app.properties")): ("0.5", "@r/ops/only-comment.sh#L2"),
+        (F("ops/live-and-comment.sh"), F("conf/app.properties")): ("0.6", "@r/ops/live-and-comment.sh#L2"),  # code wins
+        (F("ops/crontab"), F("conf/app.properties")): ("0.5", "@r/ops/crontab#L1"),
+    }
+    commented_only = [e for e in edges if e.src in (F("ops/only-comment.sh"), F("ops/crontab"))]
+    assert commented_only and all(float(e.confidence) < 0.6 for e in commented_only)  # never evidence of >= 0.6
+
+
+def test_jsp_scriptlet_fqcn_is_a_strong_edge_and_the_html_text_a_weak_one():
+    types = ("Scr", "Expr", "Decl", "Txt", "Cmt", "Str")
+    files = {f"p/{name}.java": f"package p;\npublic class {name} {{ }}\n" for name in types}
+    files["web/a.jsp"] = (
+        '<%@ page contentType="text/html" %>\n'  # 1
+        "<html>\n"  # 2
+        "<p>see p.Txt in the text</p>\n"  # 3
+        "<% new p.Scr(); %>\n"  # 4
+        "<%= p.Expr.NAME %>\n"  # 5
+        "<%! p.Decl keep; %>\n"  # 6
+        "<% // p.Cmt in a comment\n"  # 7
+        '   String s = "p.Str"; %>\n'  # 8
+        "</html>\n"
+    )
+
+    edges = _memory_graph(files)
+
+    found = {e.dst: (e.confidence, e.evidence) for e in edges if e.src == F("web/a.jsp")}
+    assert found == {
+        F("p/Scr.java"): ("1.0", "@r/web/a.jsp#L4"),  # <% ... %>
+        F("p/Expr.java"): ("1.0", "@r/web/a.jsp#L5"),  # <%= ... %>
+        F("p/Decl.java"): ("1.0", "@r/web/a.jsp#L6"),  # <%! ... %>
+        F("p/Txt.java"): ("0.5", "@r/web/a.jsp#L3"),  # HTML text outside the scriptlets: a mention
+        F("p/Cmt.java"): ("0.5", "@r/web/a.jsp#L7"),  # a Java comment or string inside a scriptlet is not code:
+        F("p/Str.java"): ("0.5", "@r/web/a.jsp#L8"),  # a mention at most, never the strong tier
+    }

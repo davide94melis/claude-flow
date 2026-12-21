@@ -8,7 +8,8 @@ SOURCE file that holds the import or the mention. Rules, strongest first:
 * ``1.0``: ``import a.b.C;`` and ``import static a.b.C.m;`` resolved to the Java file that declares
   ``C`` in package ``a.b`` (a nested type resolves to the file of its top-level type); the
   fully qualified name of a type of the repo used inline in Java code (``new a.b.C()``,
-  ``a.b.C.m()``, a field type), a compile-time dependency as strong as an import (ruling R31); a JSP
+  ``a.b.C.m()``, a field type), a compile-time dependency as strong as an import (ruling R31), also
+  inside a JSP scriptlet (``<% %>``, ``<%= %>``, ``<%! %>``: it is compiled Java; ruling R32b); a JSP
   ``<%@ page import="..." %>`` class (several, separated by commas); a JSP ``<%@ include file %>``,
   ``<jsp:include page>`` or ``<script src>`` that resolves, relative to the folder of the JSP, to a
   file of the repo.
@@ -17,13 +18,17 @@ SOURCE file that holds the import or the mention. Rules, strongest first:
   file of the SAME package (the default package included), unless the file declares that name itself or
   imports another type of that name.
 * ``0.6``: in a ``shell`` or ``crontab`` file, a path whose last segments are the last segments, at
-  least two, of a file of the repo (the longest match wins; full-line comments do not count).
+  least two, of a file of the repo (the longest match wins).
 * ``0.5``: the fully qualified name of a type of the repo in a non-Java file (``properties``,
-  ``xml``, ``yaml``, ``shell``, ``crontab``, a JSP outside its ``page import``); ``a.b.C$Inner`` and
-  ``a.b.C.member`` name ``a.b.C``.
+  ``xml``, ``yaml``, ``shell``, ``crontab``, the text of a JSP outside its ``page import`` and its
+  scriptlets, a comment or a string of a scriptlet); ``a.b.C$Inner`` and ``a.b.C.member`` name
+  ``a.b.C``. A path of the 0.6 rule on a full-line ``#`` comment of a ``shell`` or ``crontab`` file
+  (ruling R32a): a commented line is a mention, never a strong edge; a comment after code on the
+  same line is not told apart.
 
-Java names are read on MASKED text (``lexing.mask``): a name in a comment or in a string makes no
-edge. Mentions in non-Java files are read on the raw text (a class name in a ``.properties`` value IS
+Java names, those of a JSP scriptlet included, are read on MASKED text (``lexing.mask``): a name in
+a comment or in a string makes no edge in a Java file, and no strong one in a scriptlet (there it
+is still a 0.5 mention, like any text of a JSP). Mentions in non-Java files are read on the raw text (a class name in a ``.properties`` value IS
 the signal). A type that two files declare (two source roots of a monorepo) links every one of them.
 No edge points at the file it leaves or at a type outside the repo. A file that is not valid UTF-8 is
 read as ISO-8859-1, which keeps its edges (the ASCII it is written in decodes the same way).
@@ -81,6 +86,8 @@ _NOT_A_BREAK = re.compile(r"[^\r\n]")
 _JSP_COMMENT = re.compile(r"<%--.*?(?:--%>|\Z)", re.DOTALL)
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _PAGE_DIRECTIVE = re.compile(r"<%@\s*page\b(?P<attrs>.*?)%>", re.DOTALL)
+# `<% code %>`, `<%= expression %>`, `<%! declaration %>`; not a `<%@ directive %>` or a `<%-- comment --%>`.
+_SCRIPTLET = re.compile(r"<%(?![@-])[=!]?(?P<code>.*?)%>", re.DOTALL)
 _IMPORT_ATTRIBUTE = re.compile(r"""\bimport\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _REFERENCE_PATTERNS = tuple(
     re.compile(rf"""{tag}[^>]*?\b{attribute}\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.DOTALL | re.IGNORECASE)
@@ -240,14 +247,16 @@ def _import_hits(name: str, wildcard: bool, line: int, index: _TypeIndex, idents
     return [_Hit(target, _EXACT, line) for target in index.resolve_type(name)]
 
 
-def _inline_hits(body: str, lines: _Lines, index: _TypeIndex) -> list[_Hit]:
+def _inline_hits(body: str, offset: int, lines: _Lines, index: _TypeIndex) -> list[_Hit]:
     """Qualified names of repo types in the code itself (``new a.b.C()``, ``a.b.C.m()``): as strong as an import.
 
-    ``body`` is masked Java without its ``package`` and ``import`` statements. A name that starts in
-    the middle of a chain (``this.a.b.C``) is not read from its middle: the regex starts at the head.
+    ``body`` is masked Java without its ``package`` and ``import`` statements, found at ``offset`` of
+    the text ``lines`` numbers (0 for a Java file, the start of a scriptlet in a JSP). A name that
+    starts in the middle of a chain (``this.a.b.C``) is not read from its middle: the regex starts at
+    the head.
     """
     return [
-        _Hit(target, _EXACT, lines.at(match.start()))
+        _Hit(target, _EXACT, lines.at(offset + match.start()))
         for match in _DOTTED_RE.finditer(body)
         if match.group().split(".", 1)[0] in index.roots
         for target in index.resolve_type(match.group())
@@ -268,7 +277,7 @@ def _java_hits(path: str, text: str, repo: _Repo) -> list[_Hit]:
         hits.extend(_import_hits(name, wildcard, lines.at(match.start()), index, idents))
         if not wildcard and match.group("static") is None:
             single_imports.add(name.rsplit(".", 1)[-1])
-    hits.extend(_inline_hits(body, lines, index))
+    hits.extend(_inline_hits(body, 0, lines, index))
     peers = index.by_package.get(index.package_of[path], {})
     shadowed = set(index.types_of[path]) | single_imports
     for simple in sorted((peers.keys() & idents) - shadowed):
@@ -304,6 +313,9 @@ def _jsp_hits(path: str, text: str, repo: _Repo) -> list[_Hit]:
                 if name:
                     wildcard = name.endswith(".*")
                     hits.extend(_import_hits(name[:-2] if wildcard else name, wildcard, line, index, idents))
+    for scriptlet in _SCRIPTLET.finditer(live):  # compiled Java: its qualified names are read like Java code
+        code = scriptlet.group("code")
+        hits.extend(_inline_hits(mask(code, "java"), scriptlet.start("code"), lines, index))
     directory = posixpath.dirname(path)
     visible = _HTML_COMMENT.sub(_blank, live)  # a browser ignores a commented `<script>`
     for pattern, source in zip(_REFERENCE_PATTERNS, (live, live, visible)):
@@ -342,13 +354,16 @@ def _suffix_matches(token: str, suffixes: dict[str, tuple[str, ...]]) -> list[st
 
 
 def _path_hits(text: str, suffixes: dict[str, tuple[str, ...]]) -> list[_Hit]:
-    live = _COMMENT_LINE.sub(_blank, text)
-    lines = _Lines(live)
+    """Paths of a shell or crontab file that name a file of the repo: 0.6, or 0.5 on a full-line comment."""
+    live = _COMMENT_LINE.sub(_blank, text)  # same offsets as ``text``; a commented token comes out as spaces
+    lines = _Lines(text)
     hits: list[_Hit] = []
-    for match in _PATH_TOKEN.finditer(live):
+    for match in _PATH_TOKEN.finditer(text):
         token = match.group().rstrip(".")
         if "/" in token:
-            hits.extend(_Hit(target, _PATH, lines.at(match.start())) for target in _suffix_matches(token, suffixes))
+            confidence = _PATH if live[match.start():match.end()] == match.group() else _MENTION
+            line = lines.at(match.start())
+            hits.extend(_Hit(target, confidence, line) for target in _suffix_matches(token, suffixes))
     return hits
 
 
