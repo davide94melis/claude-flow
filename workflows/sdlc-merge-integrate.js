@@ -94,7 +94,7 @@ Repo di codice (read-only):
 ${reposBlock()}
 
 ${ctxBlock()}${contractsExcerpt ? `CONTRACTS.md (per gli endpoint/API toccati):\n${contractsExcerpt.slice(0, 3000)}\n` : ''}
-Elenca, per questo Piano: i FILE toccati (prefissa con la sigla del repo), i SIMBOLI (classi/funzioni), le ENTITÀ/enum/DTO, e gli endpoint/API-contract toccati. Usa i branch/commit come guida (`git diff <base>..<branch>` concettualmente); se non puoi diffare, deduci dal codice del branch. Sii preciso: questi dati alimentano il rilevamento dei conflitti.`
+Elenca, per questo Piano: i FILE toccati (prefissa con la sigla del repo), i SIMBOLI (classi/funzioni), le ENTITÀ/enum/DTO, e gli endpoint/API-contract toccati. Usa i branch/commit come guida (\`git diff <base>..<branch>\` concettualmente); se non puoi diffare, deduci dal codice del branch. Sii preciso: questi dati alimentano il rilevamento dei conflitti.`
 }
 
 function buildOrderPrompt(overlaps) {

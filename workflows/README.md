@@ -25,6 +25,7 @@ degli agent in `agents/` (lì il tool `Task` li ignorerebbe).
 | `sdlc-debug-fixwave.js` | `sdlc-debug` | ✅ creato (§11 step 4) |
 | `sdlc-updater-delta.js` | `sdlc-updater` | ✅ creato (§11 step 5) |
 | `sdlc-reviewer-quality.js` | `sdlc-reviewer` | ✅ creato (§11 step 5) |
+| `sdlc-asis-backend-rules.js` | `sdlc-asis-backend` | ✅ creato (piano CONTEXT 02) |
 
 Le skill *light* (`sdlc-estimator`, `sdlc-clarify`, `sdlc-progress-report`,
 `sdlc-profile-setup`) **non** hanno uno script qui: in `deep` aggiungono solo un
