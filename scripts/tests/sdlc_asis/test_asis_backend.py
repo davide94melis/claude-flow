@@ -683,9 +683,12 @@ def test_unresolvable_forname_gives_medium_risk(unresolved):
 
 def test_entry_points_and_strongly_reached_types_are_not_candidates(reflect):
     dead = _dead(reflect)
-    assert set(dead) == {"T:p.fmt.Legacy", "T:p.Orphan"}
-    # Main is an entry point; Plain is built with new; Fmt is called through; Other only implements a reached interface
-    # (R50: interface dispatch); Loader is called from main
+    # Main is an entry point; Plain is built with new; Fmt is called through; Loader is called from main
+    assert set(dead) == {"T:p.fmt.Legacy", "T:p.fmt.Other", "T:p.Orphan"}
+    other = dead["T:p.fmt.Other"]  # R52: it only implements a reached interface, a weak step: a candidate, broadly reached
+    assert (other["statically_reachable_from"], other["reflection_risk"], other["reflection_evidence"]) == (
+        "M:p.Main#main/1", "low", ""
+    )
     assert dead["T:p.Orphan"]["reflection_risk"] == "low" and dead["T:p.Orphan"]["statically_reachable_from"] == "none"
     assert dead["T:p.Orphan"]["reflection_evidence"] == "" and dead["T:p.Orphan"]["static_referrers"] == ""
     assert [row["symbol"] for row in reflect.dead] == sorted(row["symbol"] for row in reflect.dead)
@@ -718,6 +721,34 @@ def test_two_cron_lines_with_the_same_command_name_get_the_line_in_the_id(schedu
     assert len({node.id for node in scheduling_edges.nodes if node.kind == "job"}) == 2
 
 
-def test_dispatch_through_a_reached_interface_reaches_the_implementation(reflect):
-    assert "T:p.fmt.Other" not in _dead(reflect)  # R50: Other implements Fmt, and Fmt is reached through f.format()
-    assert "M:p.fmt.Other#format/0" not in {row["symbol"] for row in reflect.dead}
+DISPATCH = {
+    JAVA + "p/Main.java": "package p;\n\npublic class Main {\n    public static void main(String[] args) {\n"
+                          "        I i = new ImplA();\n        i.run();\n        Color c = Color.RED;\n    }\n}\n",
+    JAVA + "p/I.java": "package p;\n\npublic interface I {\n    void run();\n}\n",
+    JAVA + "p/ImplA.java": "package p;\n\npublic class ImplA implements I {\n    public void run() { }\n}\n",
+    JAVA + "p/ImplB.java": "package p;\n\npublic class ImplB implements I {\n    public void run() { }\n}\n",
+    JAVA + "p/ImplC.java": "package p;\n\n@Service\npublic class ImplC implements I {\n    public void run() { }\n}\n",
+    JAVA + "p/Color.java": "package p;\n\npublic enum Color {\n    RED\n}\n",
+}
+
+
+@pytest.fixture(scope="module")
+def dispatch(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-dispatch", DISPATCH)
+
+
+def test_dispatch_is_a_weak_step_and_new_is_a_strong_one(dispatch):
+    dead = _dead(dispatch)
+    # I is called from main; ImplA is built with new there; Color is only named (a strong import of a reached file)
+    assert set(dead) == {"T:p.ImplB", "T:p.ImplC"}
+    impl_b = dead["T:p.ImplB"]  # no new: reached only by dispatch through I
+    assert (impl_b["statically_reachable_from"], impl_b["reflection_risk"], impl_b["reflection_evidence"]) == (
+        "M:p.Main#main/1", "low", ""
+    )
+    assert impl_b["static_referrers"] == ""
+
+
+def test_a_container_annotation_makes_the_risk_medium_and_is_named_in_the_evidence(dispatch):
+    impl_c = _dead(dispatch)["T:p.ImplC"]
+    assert (impl_c["reflection_risk"], impl_c["statically_reachable_from"]) == ("medium", "M:p.Main#main/1")
+    assert impl_c["reflection_evidence"] == "@Service @r/src/main/java/p/ImplC.java#L3"  # the annotation line, not the header

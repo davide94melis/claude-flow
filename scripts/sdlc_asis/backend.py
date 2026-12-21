@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id, resolve_calls, resolve_region
-from .backend_dead import CSV_COLUMNS, dead_code, jsp_entries
+from .backend_dead import CSV_COLUMNS, code_imports, dead_code
 from .backend_jobs import scheduled_jobs, tx_boundaries
 from .backend_reflection import find_reflection
 from .backend_sql import sql_uses, string_groups
@@ -436,7 +436,7 @@ def extract_backend(snapshot: RepoSnapshot, repo_id: str, rows: list[dict]) -> B
         },
     }
     entry_methods = [entry["method"] for entry in jobs.entry_points]
-    dead = dead_code(repo_id, index, final, entry_methods, jsp_entries(snapshot, repo_id, rows, files, index), reflection)
+    dead = dead_code(repo_id, index, final, entry_methods, code_imports(snapshot, repo_id, rows, files, index), reflection)
     return BackendResult(
         symbols, _unique_nodes(nodes), final, report, tx_boundaries(repo_id, files, final),
         {"jobs": jobs.jobs, "entry_points": jobs.entry_points}, dead,

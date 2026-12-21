@@ -1,36 +1,41 @@
-"""Phase 3, dead-code candidates with the evidence columns (plan 02, Task 12; DP18). The decision stays human.
+"""Phase 3, dead-code candidates with the evidence columns (plan 02, Task 12; DP18 as amended by R52). The decision stays human.
 
-A CANDIDATE is a Java type (an annotation type is left out: nothing reads its uses) that no entry point reaches with
-strong edges (confidence >= 0.6). The entry points are the ``main`` methods, the exposed methods (``EXPOSES``) and the
-JSP files (a JSP reaches the types of the files it imports with strength; every method of such a type is an entry).
-Reading a ``CALLS`` edge: the method reached, its type reached; the code of the initializers of a type
-(edges that start at ``T:<fqn>``) runs when the type is reached; the supertypes and the enclosing type of a reached type
-are reached; and (R50, interface dispatch) when a type is reached through one of its members its subtypes are reached,
-and a method reached reaches the methods of the same name and arity of the subtypes.
+Two reachabilities from the entry points (the ``main`` methods, the exposed methods ``EXPOSES``, the JSP files; a JSP reaches
+the types of the files it imports with strength, and every method of such a type is an entry):
 
-One exception to the dispatch rule: a type with reflection evidence (a ``Class.forName`` edge or its fully qualified name in
-a non-Java file) is NOT reached through its supertype. How such a type gets built is exactly what the evidence says, and
-the question "is it still used" is the human's; so it stays a candidate and the row carries the evidence that may save it.
-(``DISPATCH_EXEMPT_REFLECTED`` turns the exception off.)
+* NARROW (strong edges, confidence >= 0.6): ``CALLS`` (``new T()`` is a call to ``T#<init>``, 1.0), the code of the initializers
+  of a type (edges that start at ``T:<fqn>``, R49, run when the type is reached), ``IMPLEMENTS`` from a type to its supertypes,
+  ``CONTAINS`` (a method reached reaches its type, a file reached reaches its types) and the ``IMPORTS`` >= 0.6 that leave a Java
+  file (a type reached reaches its file, and the types of the files that file imports). The enclosing type of a reached type is
+  reached.
+* BROAD (every edge: also the 0.5 reflection edges and the 0.2 ambiguous calls, and DISPATCH): when a type is reached through one of
+  its members, its subtypes are reached, and a method reached reaches the methods of the same name and arity of the subtypes
+  (interface dispatch, R50 as amended by R52: a weak step, like a 0.5 edge).
 
-Columns: ``static_referrers`` the types (and JSP files) that call or extend it with strong edges; ``statically_reachable_from``
-the entry points that reach it when the weak edges (0.5 reflection, 0.2 ambiguous) count too, else ``none``;
-``runtime_hits_90d`` is ``n/a`` (D8: no runtime layer); ``reflection_risk`` is ``high`` with reflection evidence for the
-type, else ``medium`` when the repo has an unresolved ``Class.forName``, else ``low``; ``reflection_evidence`` the
-pointers ``@<repo>/<path>#L<n>`` (the mentions in non-Java files, the resolved ``Class.forName`` sites and, for
-``medium``, the unresolved ones). List fields are joined with ``;``.
+A CANDIDATE is a Java type (an annotation type is left out: nothing reads its uses) that the narrow reachability does not reach.
+An implementation that some reachable code builds with ``new`` is narrow-reached; one that only a reached interface might dispatch to
+is not: it stays a candidate, and ``statically_reachable_from`` lists the entry points that reach it the broad way.
+
+Columns: ``static_referrers`` the types that call or extend it with strong edges; ``statically_reachable_from`` the entry points
+that reach it the broad way, else ``none``; ``runtime_hits_90d`` is ``n/a`` (D8: no runtime layer); ``reflection_risk`` is ``high``
+with reflection evidence for the type (a ``Class.forName`` edge, its fully qualified name in a non-Java file), else ``medium``
+when the repo has an unresolved ``Class.forName`` or the type carries an annotation that makes a container build it without
+``new`` (``CONTAINER_ANNOTATIONS``), else ``low``; ``reflection_evidence`` the pointers ``@<repo>/<path>#L<n>`` (the mentions in
+non-Java files, the resolved ``Class.forName`` sites, the unresolved ones when there is no stronger evidence) and, for a container
+annotation, ``@<Name> <pointer>``. List fields are joined with ``;``.
 """
 from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 
-from .backend_calls import CodeIndex, implicit_constructor_id, method_id
+from .backend_calls import CodeIndex, LineMap, implicit_constructor_id, method_id
 from .backend_reflection import Reflection
-from .graph import Edge, file_node_id
+from .graph import Edge, evidence_ref, file_node_id
 from .importgraph import raw_graph
-from .java import JavaFile
+from .java import JavaFile, JavaType
 from .repos import RepoSnapshot
 from .spans import repo_source
 
@@ -38,9 +43,23 @@ CSV_COLUMNS = (
     "symbol", "kind", "path", "static_referrers", "statically_reachable_from", "runtime_hits_90d", "reflection_risk",
     "reflection_evidence",
 )
-DISPATCH_EXEMPT_REFLECTED = True
+CONTAINER_ANNOTATIONS = frozenset({
+    "Component", "Service", "Repository", "Controller", "RestController", "Configuration", "Named", "Singleton",
+    "Stateless", "Stateful", "WebServlet", "WebListener", "WebFilter", "Path", "Entity",
+})
 STRONG_FLOOR, WEAK_FLOOR = 0.6, 0.2
 _POINTER = re.compile(r"(.*)#L(\d+)\Z")
+_ANNOTATION_WINDOW = 25  # lines above the type header in which its annotations are looked for
+
+
+@dataclass
+class CodeImports:
+    """The strong ``IMPORTS`` of the repo: ``jsp_types`` JSP file node -> types it imports; ``imports`` Java file node ->
+    file nodes it imports; ``declared`` file node -> the types it declares."""
+
+    jsp_types: dict[str, list[str]] = field(default_factory=dict)
+    imports: dict[str, list[str]] = field(default_factory=dict)
+    declared: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _type_of(node: str) -> str | None:
@@ -50,40 +69,48 @@ def _type_of(node: str) -> str | None:
     return node[2:].split("#", 1)[0] if node.startswith("M:") and "#" in node else None
 
 
-def _pointer_key(pointer: str) -> tuple[str, int]:
+def _pointer_key(item: str) -> tuple[str, int]:
+    """Sort key of a pointer or of ``@<Name> <pointer>``: the pointer is the last word."""
+    pointer = item.rsplit(" ", 1)[-1]
     found = _POINTER.match(pointer)
     return (found.group(1), int(found.group(2))) if found else (pointer, 0)
 
 
-def jsp_entries(
+def code_imports(
     snapshot: RepoSnapshot, repo: str, rows: list[dict], files: list[JavaFile], index: CodeIndex
-) -> dict[str, list[str]]:
-    """``JSP file node id -> fqn`` of the types of the files it imports with strength (phase-1 graph, >= 0.6)."""
-    jsps = {file_node_id(repo, row["path"]) for row in rows if row["language"] == "jsp"}
-    if not jsps:
-        return {}
+) -> CodeImports:
+    """The ``IMPORTS`` edges of confidence >= 0.6 that leave a Java file or a JSP (phase-1 graph)."""
+    if not files:
+        return CodeImports()
+    language = {file_node_id(repo, row["path"]): row["language"] for row in rows}
     declared = {
         file_node_id(repo, file.path): [jtype.fqn for jtype in file.types if index.file_of.get(jtype.fqn) is file]
         for file in files
     }
-    found: dict[str, list[str]] = {jsp: [] for jsp in sorted(jsps)}
+    found = CodeImports(declared=declared)
     for edge in raw_graph(snapshot, repo, rows)[1]:
-        if edge.src in jsps and edge.rel == "IMPORTS" and float(edge.confidence) >= STRONG_FLOOR:
-            found[edge.src] += declared.get(edge.dst, [])
-    return {jsp: sorted(set(fqns)) for jsp, fqns in found.items() if fqns}
+        if edge.rel != "IMPORTS" or float(edge.confidence) < STRONG_FLOOR:
+            continue
+        if language.get(edge.src) == "java":
+            found.imports.setdefault(edge.src, []).append(edge.dst)
+        elif language.get(edge.src) == "jsp":
+            found.jsp_types.setdefault(edge.src, []).extend(declared.get(edge.dst, []))
+    found.jsp_types = {jsp: sorted(set(fqns)) for jsp, fqns in found.jsp_types.items() if fqns}
+    return found
 
 
 class _Reach:
-    """Reachability over the ``CALLS`` edges of one repo, with the rules of the module docstring."""
+    """Reachability over the ``CALLS`` edges and the imports of one repo, narrow or broad (module docstring)."""
 
-    def __init__(self, index: CodeIndex, edges: list[Edge]) -> None:
-        self.index = index
+    def __init__(self, repo: str, index: CodeIndex, edges: list[Edge], graph: CodeImports) -> None:
+        self.index, self.graph = index, graph
         self.out: dict[str, list[tuple[str, float]]] = defaultdict(list)
         for edge in edges:
             if edge.rel == "CALLS":
                 self.out[edge.src].append((edge.dst, float(edge.confidence)))
         self.methods = {method_id(m) for found in index.methods_of.values() for m in found}
         self.methods |= {implicit_constructor_id(fqn) for fqn in index.types if index.has_implicit_constructor(fqn)}
+        self.file_node = {fqn: file_node_id(repo, index.file_of[fqn].path) for fqn in index.types}
         children: dict[str, set[str]] = defaultdict(set)
         for fqn in index.types:
             for parent in index.supertypes(fqn):
@@ -101,54 +128,63 @@ class _Reach:
             if below:
                 self.subtypes[fqn] = below
 
-    def run(self, entries: Iterable[str], floor: float, skip: frozenset[str] = frozenset()) -> set[str]:
-        """Node ids reached from ``entries`` (method ids, or ``T:<fqn>`` for a type whose every method is an entry)."""
-        index, reached, directs = self.index, set(), set()
-        queue: deque[str] = deque()
+    def run(self, entries: Iterable[str], floor: float, broad: bool) -> set[str]:
+        """Node ids reached from ``entries`` (method ids, or ``T:<fqn>`` for a type whose every method is an entry).
 
-        def method(mid: str) -> None:
-            if mid in reached:
-                return
-            reached.add(mid)
-            queue.append(mid)
-            fqn, member = mid[2:].split("#", 1)
-            if fqn in index.types:
-                type_(fqn, True)
-            if not member.startswith("<init>"):
-                for sub in self.subtypes.get(fqn, ()):
-                    if sub not in skip and f"M:{sub}#{member}" in self.methods:
-                        method(f"M:{sub}#{member}")
+        ``floor`` is the least confidence of a ``CALLS`` edge that is followed; ``broad`` adds the dispatch to subtypes.
+        Iterative: an import chain of a big repo is far deeper than the recursion limit.
+        """
+        index, graph = self.index, self.graph
+        reached: set[str] = set()
+        directs: set[str] = set()
+        files: set[str] = set()
+        work: deque[tuple[str, str, bool]] = deque()  # (kind, id or fqn, direct)
 
-        def type_(fqn: str, direct: bool) -> None:
-            if f"T:{fqn}" not in reached:
-                reached.add(f"T:{fqn}")
-                queue.append(f"T:{fqn}")
-                for parent in [*index.supertypes(fqn), index.parent_of(fqn)]:
-                    if parent is not None and parent != fqn:
-                        type_(parent, False)
-            if direct and fqn not in directs:
-                directs.add(fqn)
-                for sub in self.subtypes.get(fqn, ()):
-                    if sub not in skip:
-                        type_(sub, False)
-
-        for entry in entries:
-            if entry.startswith("T:") and entry[2:] in index.types:
-                type_(entry[2:], True)
-                for found in index.methods_of.get(entry[2:], ()):
-                    method(method_id(found))
-            elif entry in self.methods:
-                method(entry)
-        while queue:
-            for dst, confidence in self.out.get(queue.popleft(), ()):
+        def follow(source: str) -> None:
+            for dst, confidence in self.out.get(source, ()):
                 if confidence < floor:
                     continue
                 if dst.startswith("T:") and dst[2:] in index.types:
-                    type_(dst[2:], True)
+                    work.append(("T", dst[2:], True))
                 elif dst in self.methods:
-                    method(dst)
+                    work.append(("M", dst, True))
                 else:
                     reached.add(dst)  # a stored routine stub
+
+        for entry in entries:
+            if entry.startswith("T:") and entry[2:] in index.types:
+                work.append(("T", entry[2:], True))
+                work.extend(("M", method_id(found), True) for found in index.methods_of.get(entry[2:], ()))
+            elif entry in self.methods:
+                work.append(("M", entry, True))
+        while work:
+            kind, name, direct = work.popleft()
+            if kind == "M":
+                if name in reached:
+                    continue
+                reached.add(name)
+                fqn, member = name[2:].split("#", 1)
+                work.append(("T", fqn, True))
+                follow(name)
+                if broad and not member.startswith("<init>"):
+                    work.extend(
+                        ("M", f"M:{sub}#{member}", True)
+                        for sub in sorted(self.subtypes.get(fqn, ())) if f"M:{sub}#{member}" in self.methods
+                    )
+                continue
+            if f"T:{name}" not in reached:
+                reached.add(f"T:{name}")
+                follow(f"T:{name}")
+                work.extend(("T", parent, False) for parent in [*index.supertypes(name), index.parent_of(name)] if parent)
+                node = self.file_node[name]
+                if node not in files:
+                    files.add(node)
+                    work.extend(
+                        ("T", target, True) for imported in graph.imports.get(node, ()) for target in graph.declared.get(imported, ())
+                    )
+            if broad and direct and name not in directs:
+                directs.add(name)
+                work.extend(("T", sub, False) for sub in sorted(self.subtypes.get(name, ())))
         return reached
 
 
@@ -163,42 +199,55 @@ def _referrers(edges: list[Edge], candidates: set[str]) -> dict[str, set[str]]:
     return found
 
 
+def _container_annotations(repo: str, jtype: JavaType, file: JavaFile) -> list[str]:
+    """``@<Name> <pointer>`` for each annotation of ``jtype`` that makes a container build it without ``new``."""
+    names = sorted({name.rsplit(".", 1)[-1] for name, _literal in jtype.annotations} & CONTAINER_ANNOTATIONS)
+    if not names:
+        return []
+    lines = LineMap(file.text)
+    begin = lines.offset(max(1, jtype.line_start - _ANNOTATION_WINDOW))
+    end = lines.offset(jtype.line_start + 1)
+    found = []
+    for name in names:
+        hits = list(re.finditer(rf"@\s*(?:[\w$]+\s*\.\s*)*{name}\b", file.masked[begin:end]))
+        line = lines.line(begin + hits[-1].start()) if hits else jtype.line_start
+        found.append(f"@{name} {evidence_ref(repo, file.path, line)}")
+    return found
+
+
 def dead_code(
-    repo: str, index: CodeIndex, edges: list[Edge], entry_methods: list[str], jsp_types: dict[str, list[str]],
-    reflection: Reflection,
+    repo: str, index: CodeIndex, edges: list[Edge], entry_methods: list[str], graph: CodeImports, reflection: Reflection
 ) -> list[dict]:
     """The candidates of one repo, ordered by symbol. ``edges`` are the final edges of the repo."""
-    reflected = frozenset(
-        fqn for fqn in index.types if reflection.mentions.get(fqn) or reflection.sites.get(fqn)
-    ) if DISPATCH_EXEMPT_REFLECTED else frozenset()
     exposed = sorted({edge.src for edge in edges if edge.rel == "EXPOSES"})
     entries: dict[str, list[str]] = {method: [method] for method in sorted({*entry_methods, *exposed})}
-    entries.update({jsp: [f"T:{fqn}" for fqn in fqns] for jsp, fqns in jsp_types.items()})
-    reach = _Reach(index, edges)
-    strong = reach.run([item for found in entries.values() for item in found], STRONG_FLOOR, reflected)
+    entries.update({jsp: [f"T:{fqn}" for fqn in fqns] for jsp, fqns in graph.jsp_types.items()})
+    everything = [item for found in entries.values() for item in found]
+    reach = _Reach(repo, index, edges, graph)
+    narrow = reach.run(everything, STRONG_FLOOR, broad=False)
     candidates = {
-        fqn for fqn, jtype in index.types.items() if jtype.kind != "annotation" and f"T:{fqn}" not in strong
+        fqn for fqn, jtype in index.types.items() if jtype.kind != "annotation" and f"T:{fqn}" not in narrow
     }
     if not candidates:
         return []
     from_entries: dict[str, list[str]] = defaultdict(list)
-    weak_all = reach.run([item for found in entries.values() for item in found], WEAK_FLOOR)
-    weakly = {fqn for fqn in candidates if f"T:{fqn}" in weak_all}  # only these need the entry-by-entry pass
-    for label, items in entries.items() if weakly else ():
-        weak = reach.run(items, WEAK_FLOOR)
-        for fqn in weakly:
-            if f"T:{fqn}" in weak:
+    broad_all = reach.run(everything, WEAK_FLOOR, broad=True)
+    broadly = {fqn for fqn in candidates if f"T:{fqn}" in broad_all}  # only these need the entry-by-entry pass
+    for label, items in entries.items() if broadly else ():
+        broad = reach.run(items, WEAK_FLOOR, broad=True)
+        for fqn in broadly:
+            if f"T:{fqn}" in broad:
                 from_entries[fqn].append(label)
     referrers = _referrers(edges, candidates)
     rows = []
     for fqn in sorted(candidates):
         pointers = {*reflection.mentions.get(fqn, ()), *reflection.sites.get(fqn, ())}
-        risk = "high" if pointers else ("medium" if reflection.unresolved else "low")
-        if risk == "medium":
-            pointers = set(reflection.unresolved)
+        annotations = _container_annotations(repo, index.types[fqn], index.file_of[fqn])
+        risk = "high" if pointers else ("medium" if reflection.unresolved or annotations else "low")
+        evidence = pointers | set(annotations) | (set() if pointers else set(reflection.unresolved))
         rows.append(dict(zip(CSV_COLUMNS, (
             f"T:{fqn}", "type", repo_source(repo, index.file_of[fqn].path),
             ";".join(sorted(referrers.get(fqn, ()))), ";".join(sorted(from_entries.get(fqn, ()))) or "none", "n/a", risk,
-            ";".join(sorted(pointers, key=_pointer_key)),
+            ";".join(sorted(evidence, key=_pointer_key)),
         ))))
     return sorted(rows, key=lambda row: row["symbol"])
