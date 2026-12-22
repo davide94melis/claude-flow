@@ -5,7 +5,8 @@ Every phase writes ITS OWN layer, and only that one: ``as-is/graph/layers/<layer
 RENDER of the union of the layers, rebuilt whole by :func:`merge_layers`; nobody edits them.
 
 Node ids: ``F:@<repo>/<path>`` a file, ``T:<fqn>`` a type, ``M:<fqn>#<name>/<arity>`` a method,
-``M:<PACKAGE>.<ROUTINE>`` a database routine (upper case, no arity), ``TBL:<NAME>``,
+``M:<PACKAGE>.<ROUTINE>`` a database routine in a package, ``M:<ROUTINE>`` one outside a package (R48; upper
+case, no arity in both), ``TBL:<NAME>``,
 ``EP:<METHOD> <path>``, ``JOB:<scheduler>:<name>``.
 
 The ``evidence`` of an edge is a POINTER, ``<source_file>#L<n>`` (see :func:`evidence_ref`), not a
