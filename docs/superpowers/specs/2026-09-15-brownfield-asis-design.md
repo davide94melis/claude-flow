@@ -173,7 +173,7 @@ Tre file sono la sorgente: `claims.jsonl` ed `evidence.ndjson` sono append-only;
 | Campo | Su quali claim | A cosa serve |
 |---|---|---|
 | `rev` | tutti | numero di revisione crescente — vedi *«append-only e mutazione»* sotto |
-| `scope` | tutti i `kind: declared`, opzionale altrove | l'insieme di artefatti di cui il claim parla: `{repos, modules, tables, endpoints, screens, capabilities}`. È ciò che rende **decidibile** quando una fase «tocca» il claim |
+| `scope` | tutti i `kind: declared`, opzionale altrove | l'insieme di artefatti di cui il claim parla: `{repos, modules, tables, endpoints, screens, capabilities, interfaces, jobs}`. È ciò che rende **decidibile** quando una fase «tocca» il claim |
 | `refuted_by` / `refutation` | **obbligatori** quando `status: refuted`, per qualunque `kind` | un ribaltamento senza il fatto che lo giustifica è il claim orfano che l'invariante 1 vieta |
 | `topic` | solo `kind: declared` | `perimeter \| architecture \| criticality \| risk \| history`. Ogni render della fase 0 è una **query** su questo campo: `risks.md` = `kind=declared AND topic=risk` |
 | `criticality` | solo `topic: criticality` | ordinale chiuso **0-3**: `0` non menzionato · `1` marginale · `2` rilevante · `3` cuore del sistema. È il numero che alimenta il ranking B (§4.2b) |

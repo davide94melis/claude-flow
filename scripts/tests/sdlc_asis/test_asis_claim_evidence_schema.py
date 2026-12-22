@@ -132,7 +132,8 @@ BAD_IDS = [
     "AS--007", "AS-DIV-007 ", "AS-DIV_007", "AS-DIV-00A", "",
 ]
 BAD_FACT_REFS = ["f#a91c", "f#A91C0B3E", "f#a91c0b3e0", "a91c0b3e", "f#g91c0b3e", "f-a91c0b3e", ""]
-SCOPE_KEYS = ["repos", "modules", "tables", "endpoints", "screens", "capabilities"]
+SCOPE_KEYS = ["repos", "modules", "tables", "endpoints", "screens", "capabilities",
+              "interfaces", "jobs"]
 
 CLAIM_CASES = [
     # --- minimum cases from the brief ---------------------------------------
@@ -183,12 +184,22 @@ CLAIM_CASES = [
         setf(status="refuted", refuted_by=["f#0000aa"], refutation="x"), "at 'refuted_by/0':"),
     # --- scope ---------------------------------------------------------------
     *[ok(f"scope.{key}", as_declared(scope={key: ["a", "b"]})) for key in SCOPE_KEYS],
-    ok("scope with all six keys", as_declared(scope={key: ["a"] for key in SCOPE_KEYS})),
+    ok("scope with all keys", as_declared(scope={key: ["a"] for key in SCOPE_KEYS})),
+    ok("scope with interfaces and jobs",
+       as_declared(scope={"interfaces": ["IF_FATT_OUT"], "jobs": ["cron:run-export.sh"]})),
     ok("scope on a non-declared claim", setf(scope={"tables": ["POSIZ"]})),
     bad("scope with an unknown key", as_declared(scope={"modules": ["a"], "packages": ["b"]}),
         "Additional properties are not allowed"),
+    bad("scope with an unknown queues key", as_declared(scope={"queues": ["x"]}),
+        "Additional properties are not allowed"),
     bad("scope.modules not an array", as_declared(scope={"modules": "it.x"}), "at 'scope/modules':"),
     bad("scope.modules with a non-string", as_declared(scope={"modules": [1]}), "at 'scope/modules/0':"),
+    bad("scope.interfaces with a non-string", as_declared(scope={"interfaces": [1]}),
+        "at 'scope/interfaces/0':"),
+    bad("scope.jobs not an array", as_declared(scope={"jobs": "cron:run-export.sh"}),
+        "at 'scope/jobs':"),
+    bad("scope.jobs with a non-string", as_declared(scope={"jobs": [True]}),
+        "at 'scope/jobs/0':"),
     bad("scope not an object", as_declared(scope=["it.x"]), "at 'scope':"),
     # --- topic ---------------------------------------------------------------
     *[ok(f"topic {topic}", as_declared(topic=topic)) for topic in ["perimeter", "architecture", "risk", "history"]],

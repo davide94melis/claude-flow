@@ -56,7 +56,9 @@
         "tables": { "type": "array", "items": { "type": "string" } },
         "endpoints": { "type": "array", "items": { "type": "string" } },
         "screens": { "type": "array", "items": { "type": "string" } },
-        "capabilities": { "type": "array", "items": { "type": "string" } }
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "interfaces": { "type": "array", "items": { "type": "string" } },
+        "jobs": { "type": "array", "items": { "type": "string" } }
       },
       "description": "The artifacts the claim talks about. Required for kind declared."
     },
