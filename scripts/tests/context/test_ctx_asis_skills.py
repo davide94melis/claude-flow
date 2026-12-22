@@ -14,7 +14,8 @@ import sys
 
 import pytest
 
-from ctx_helpers import ASIS_SKILLS, PLUGIN_ROOT, SCRIPTS, SKILLS
+from ctx_helpers import ASIS_SKILLS, PLUGIN_ROOT, SCRIPTS, SKILLS, contract_views
+from sdlc_asis.phases import load_contracts
 
 LAUNCHER = SCRIPTS / "sdlc-asis.py"
 INJECT = SCRIPTS / "inject-asis-common.py"
@@ -37,14 +38,9 @@ RULES = (
     "nessun dato letto da un DB o da un file di dati entra in un prompt",
 )
 
-SLASH = {"sdlc-asis-scan": "/sdlc-asis-scan", "sdlc-asis-backend": "/sdlc-asis-backend"}
-PHASE = {"sdlc-asis-scan": "fase 1 as-is", "sdlc-asis-backend": "fase 3 as-is"}
-
-# Comandi che ogni skill deve usare, nell'ordine dei passi.
-COMMANDS = {
-    "sdlc-asis-scan": ("validate", "repos", "scan", "apply", "select"),
-    "sdlc-asis-backend": ("validate", "backend-extract", "backend-prepare", "backend-ingest", "apply"),
-}
+# Slash command, etichetta di fase e comandi che ogni skill deve usare (nell'ordine dei passi) si leggono dal
+# contratto di fase `templates/asis/phases/<fase>.json`, indicizzati per nome di skill.
+SLASH, PHASE, COMMANDS = contract_views(load_contracts(PLUGIN_ROOT / "templates" / "asis"))
 
 
 def _clean_env() -> dict[str, str]:

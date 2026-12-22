@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is phase contract (schema v1)",
+  "description": "templates/asis/phases/<phase>.json: what one as-is phase is called, which commands drive it and which files it reads and writes (plan 02b, decision DP24). The skill tests read it; so do the conductor and the skeleton generator. The cross-field rules that draft-07 cannot state without a block per phase (the file is named after phase; number is the position of phase in the order discovery, scan, db, backend, frontend, integrations, capabilities, spec; skill is sdlc-asis-<phase>; slash is /<skill>; label is 'fase <number> as-is'; work_dir is as-is/.work/<phase>/) are checked by sdlc_asis.phases.load_contracts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["phase", "number", "skill", "slash", "label", "commands", "work_dir", "entry", "exit", "gate", "graph_layer"],
+  "properties": {
+    "phase": {
+      "type": "string",
+      "enum": ["discovery", "scan", "db", "backend", "frontend", "integrations", "capabilities", "spec"],
+      "description": "The phase this contract belongs to. Must equal the file name without .json."
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 7,
+      "description": "The position of the phase in the order of the enum of phase (discovery is 0, spec is 7)."
+    },
+    "skill": {
+      "type": "string",
+      "pattern": "^sdlc-asis-[a-z]+$(?!\\n)",
+      "description": "The folder of the skill under skills/: sdlc-asis-<phase>."
+    },
+    "slash": {
+      "type": "string",
+      "pattern": "^/sdlc-asis-[a-z]+$(?!\\n)",
+      "description": "How the user invokes the skill: /<skill>."
+    },
+    "label": {
+      "type": "string",
+      "pattern": "^fase [0-7] as-is$(?!\\n)",
+      "description": "The phrase the skill description carries so that a trigger matches it: fase <number> as-is."
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z-]*$(?!\\n)" },
+      "description": "The sdlc-asis.py subcommands the skill must cite, in the order of its steps."
+    },
+    "work_dir": {
+      "type": "string",
+      "pattern": "^as-is/\\.work/[a-z]+/$(?!\\n)",
+      "description": "The scratch folder of the phase, relative to the project root, with the trailing slash. Never listed in exit."
+    },
+    "entry": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*(/\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$(?!\\n)"
+      },
+      "description": "The files the phase needs before it starts, relative to the project root: POSIX separators, no leading slash, no empty, '.' or '..' segment. May be empty."
+    },
+    "exit": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*(/\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$(?!\\n)"
+      },
+      "description": "The files the phase writes for the next phases to read, relative to the project root, same grammar as entry. The scratch files under work_dir are not listed. May be empty."
+    },
+    "gate": {
+      "type": "boolean",
+      "description": "True when the skill stops for a human decision (an AskUserQuestion gate)."
+    },
+    "graph_layer": {
+      "enum": ["scan", "db", "backend", "frontend", "integrations", "capabilities", null],
+      "description": "The layer of the graph the phase writes (a member of graph.LAYER_ORDER), or null for a phase that writes none."
+    }
+  }
+}

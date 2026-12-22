@@ -1,0 +1,22 @@
+{
+  "phase": "scan",
+  "number": 1,
+  "skill": "sdlc-asis-scan",
+  "slash": "/sdlc-asis-scan",
+  "label": "fase 1 as-is",
+  "commands": ["validate", "repos", "scan", "apply", "select"],
+  "work_dir": "as-is/.work/scan/",
+  "entry": ["as-is/discovery/landscape.yaml"],
+  "exit": [
+    "as-is/inventory.jsonl",
+    "as-is/graph/layers/scan.nodes.csv",
+    "as-is/graph/layers/scan.edges.csv",
+    "as-is/graph/nodes.csv",
+    "as-is/graph/edges.csv",
+    "as-is/slice-plan.md",
+    "as-is/slice-selection.json",
+    "as-is/manifest.json"
+  ],
+  "gate": true,
+  "graph_layer": "scan"
+}

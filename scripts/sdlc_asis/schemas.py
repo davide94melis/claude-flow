@@ -14,7 +14,7 @@ from typing import Any
 
 from jsonschema import Draft7Validator
 
-SCHEMA_NAMES = ("claim", "evidence", "landscape", "manifest")
+SCHEMA_NAMES = ("claim", "evidence", "landscape", "manifest", "phase")
 SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "templates" / "asis"
 ROOT_PATH = "<root>"
 
@@ -39,12 +39,12 @@ def _validator(name: str) -> Draft7Validator:
 
 
 def load_schema(name: str) -> dict:
-    """Return the schema ``name``, one of claim, evidence, landscape, manifest.
+    """Return the schema ``name``, one of claim, evidence, landscape, manifest, phase.
 
     The result is a private copy: mutating it does not affect later loads.
 
     Raises:
-        ValueError: ``name`` is not one of the four known schema names.
+        ValueError: ``name`` is not one of the known schema names.
         FileNotFoundError: the schema file is missing from ``templates/asis`` (a broken install).
     """
     _check_name(name)

@@ -40,6 +40,23 @@ SKILLS: tuple[str, ...] = _load_inject_asis_common().skills_on_disk(PLUGIN_ROOT 
 # Le skill as-is (prefisso `sdlc-asis-`): tooling `sdlc-asis.py`, nessuna dualizzazione.
 ASIS_SKILLS: tuple[str, ...] = tuple(name for name in SKILLS if name.startswith("sdlc-asis-"))
 
+
+def contract_views(
+    contracts: dict[str, dict],
+) -> tuple[dict[str, str], dict[str, str], dict[str, list[str]]]:
+    """Le viste `(SLASH, PHASE, COMMANDS)` dei contratti di fase, ognuna indicizzata per nome di skill.
+
+    `contracts` e' il risultato di `sdlc_asis.phases.load_contracts`: le viste si costruiscono sui contratti,
+    non su `ASIS_SKILLS`, e `COMMANDS` tiene le liste dei contratti (copiate) nell'ordine dei passi. La funzione
+    e' pura: si puo' chiamare anche su una copia temporanea del plugin.
+    """
+    contracts_in_order = list(contracts.values())
+    slash = {contract["skill"]: contract["slash"] for contract in contracts_in_order}
+    phase = {contract["skill"]: contract["label"] for contract in contracts_in_order}
+    commands = {contract["skill"]: list(contract["commands"]) for contract in contracts_in_order}
+    return slash, phase, commands
+
+
 # Le 7 skill con il blocco "Risoluzione Path" duale (standalone | legacy).
 DUALIZED: tuple[str, ...] = (
     "sdlc-analyzer",

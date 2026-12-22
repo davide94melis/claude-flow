@@ -1,0 +1,26 @@
+{
+  "phase": "backend",
+  "number": 3,
+  "skill": "sdlc-asis-backend",
+  "slash": "/sdlc-asis-backend",
+  "label": "fase 3 as-is",
+  "commands": ["validate", "backend-extract", "backend-prepare", "backend-ingest", "apply"],
+  "work_dir": "as-is/.work/backend/",
+  "entry": ["as-is/slice-selection.json"],
+  "exit": [
+    "as-is/be/symbols.jsonl",
+    "as-is/be/tx-boundaries.json",
+    "as-is/be/jobs.json",
+    "as-is/be/dead-code-candidates.csv",
+    "as-is/be/extraction-report.json",
+    "as-is/be/rules.jsonl",
+    "as-is/graph/layers/backend.nodes.csv",
+    "as-is/graph/layers/backend.edges.csv",
+    "as-is/graph/nodes.csv",
+    "as-is/graph/edges.csv",
+    "as-is/cost-log.jsonl",
+    "as-is/manifest.json"
+  ],
+  "gate": true,
+  "graph_layer": "backend"
+}
