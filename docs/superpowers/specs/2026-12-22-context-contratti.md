@@ -282,7 +282,7 @@ Il ledger (`claims.jsonl`, `evidence.ndjson`), `manifest.json`, `decisions.md` e
 | **A** | i file nuovi dei piani 03, 04a, 04c, 05, 07 |
 | **B** | i file nuovi dei piani 04b, 04d, 04e, 06: moduli `cli_<fase>.py` e i motori delle fasi 4, 6 e 7, `cli_status.py`, le cartelle `skills/sdlc-asis-{frontend,capabilities,spec}/` e `skills/sdlc-conductor/`, i contratti `templates/asis/phases/{frontend,capabilities,spec}.json`, i test e i golden nuovi (`phase4/`, `phase6/`, `phase7/`) |
 | **B** | `templates/asis/phase.schema.json`, dal piano 06 (che è l'unico a estenderlo) |
-| entrambe | `docs/superpowers/plans/2026-12-19-context-00-indice.md`, `expected/golden/REVIEW.md`, il README del demo e `workflows/README.md`: ciascuna corsia tocca **solo le proprie righe**. `workflows/README.md` diverge di proposito fra marketplace e `claude-flow`: la riga di un workflow della corsia B la porta a mano la corsia A |
+| entrambe | `docs/superpowers/plans/2026-12-19-context-00-indice.md`, `expected/golden/REVIEW.md`, il README del demo, `docs/superpowers/context-decisioni-vincolanti.md` e `workflows/README.md`: ciascuna corsia tocca **solo le proprie righe** (nell'estratto delle decisioni vincolanti, **solo la sezione del proprio piano**; le sezioni dei piani 01-02b sono della corsia A). `workflows/README.md` diverge di proposito fra marketplace e `claude-flow`: la riga di un workflow della corsia B la porta a mano la corsia A |
 
 Esempio sul demo: i golden `expected/golden/phase3/` sono di A, `expected/golden/phase4/` (che scriverà 04b) sarà di B; se 04b ha bisogno di una trappola nuova in `expected/traps.yaml`, o di un valore nuovo in `NODE_KINDS` di `graph.py`, fa un commit `core:` con il consenso di A.
 

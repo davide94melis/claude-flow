@@ -9,7 +9,7 @@
 - Entrano le voci che **vincolano ancora** il lavoro dei piani 03-07. Restano fuori l'ordine di esecuzione, i ritocchi a un test e ciò che il codice ha già assorbito senza lasciare una regola.
 - **Piani 01 e 02b**: dal registro originale. **Piano 02**: il registro non esiste più, quindi ogni riga riporta ciò che dice il codice (intestazione di modulo, commento o test) che cita il numero, e nient'altro. Il resto lo dice la spec Rev. 4.1; dove il codice non basta, la riga lo dichiara.
 - **Numerazione (R87).** Da piano 03 in poi decisioni e ruling si qualificano con il piano: `DP<piano>-<n>` e `R<piano>-<n>` (`DP04d-1`, `R04d-3`; il piano 03 usa `DP03-1`). I numeri qui sotto non cambiano; una citazione di un altro piano lo nomina se è ambigua («DP26 del piano 02b»). Regola nei [contratti](specs/2026-12-22-context-contratti.md) §8.
-- I ruling dei piani 03-07 che legano i piani seguenti si aggiungono a questo file, in una sezione per piano, nello stesso commit che li prende.
+- I ruling dei piani 03-07 che legano i piani seguenti si aggiungono a questo file, in una sezione per piano, nello stesso commit che li prende. Ogni corsia tocca **solo la sezione del proprio piano** (contratti §6); le sezioni dei piani 01-02b sono della corsia A.
 
 ## 1. Processo (valgono per tutti i piani)
 
@@ -18,7 +18,7 @@
 | R87 | Numerazione per piano, vedi sopra | contratti §8; guida §3 e §4 |
 | R88 | Questo estratto esiste perché i registri non sono nel repo | questo file |
 | R89 | Il mirror su `claude-flow` copre ogni file sotto `docs/superpowers/`, guida ed estratto compresi, passando dal neutralizzatore dei nomi di cliente: nei documenti non si scrive nessun nome di cliente | processo della corsia A (`mirror_commit.sh`, fuori dal repo); guida §5 e §6 |
-| R4 | Ogni sottoagente, revisione finale compresa, gira su Sonnet (istruzione dell'utente, per contenere la spesa) | processo; guida §3 |
+| R4 | Ogni sottoagente, revisione finale compresa, gira su Sonnet (preferenza di Davide, per velocità e contenimento della spesa) | processo; guida §3 |
 | R5 | La replica su `claude-flow` la fa il controllore, dopo che la revisione del task è passata, copiando i file secondo la mappatura e con lo stesso messaggio | guida §6; contratti §8 |
 | Sicurezza (incidente del Task 2 del piano 01) | Mai eseguire `dualize-paths.py`, `inject-orchestration.py --replace`, `sync-installed.sh --apply`: scrivono fuori dal repo o fanno regredire le skill. `claude-flow` lo replica solo il controllore | guida §5 |
 | Global Constraints del piano 01, ancora generali | `.sdlc-local.json` piatto, leggibile con `grep -oP` (niente chiavi annidate, niente `jq`); nomi tecnici invariati (`as-is/`, `as-is/discovery/`, `discovery{}`, `discovery_mode`, prefisso `sdlc-asis-`); nessuna modifica a `solaria-agents/union-agents/`, `solaria-agents/agents/` né agli schemi del contratto AFU | `sdlc_asis/config.py`; guida §5 |
@@ -36,7 +36,7 @@
 | (senza numero, Task 9 del piano 01) | Il `source_file` di un fatto si risolve contro la radice del progetto, e un percorso che ne esce (assoluto, lettera di unità, UNC, `..`) è una violazione `SPAN_FILE_MISSING`, mai letto. Gli span si hashano con `spans.span_sha256` (normalizza), mai con `span_text` su testo grezzo | `rules.py`; `spans.py` |
 | R18 | Un file vuoto ha 0 righe: nessun locator è nel range (corregge la lettura letterale di DP2) | `spans.py` |
 | R19 | Nessun launcher aggiunge percorsi oltre la propria cartella `scripts/` (`sys.path.insert(0, <cartella>)`). I test di CLI lanciano `[sys.executable, LAUNCHER, ...]` **senza `-I`**, da una cartella temporanea, con `PYTHONPATH`, `PYTHONIOENCODING` e `PYTHONUTF8` tolti dall'ambiente: l'interprete locale ignora già `PYTHONPATH` per il suo `._pth` ma tiene il *user site*, dove sta PyYAML, e `-I` lo nasconderebbe. Vale anche per `build_demo.py` e per ogni comando documentato | `ctx_helpers.clean_env`; `scripts/sdlc-asis.py`; `regen_golden.py`; `post_phase3.py`; `test_ctx_asis_skills.py` |
-| R21 | `PKG_FATTURAZIONE.CALCOLA_SCONTO` conta solo `STATO='EV'` di proposito: è la trappola «golden master» T-DB-06, un candidato difetto che l'esperto decide («comportamento voluto» o «difetto, preservare e flaggare», spec §4.2). Vincola il piano 04a | `expected/traps.yaml` (T-DB-06); `code/db/plsql/pkg_fatturazione.sql` (demo congelato) |
+| R21 | `PKG_FATTURAZIONE.CALCOLA_SCONTO` conta solo `STATO='EV'` di proposito: è la trappola «golden master» T-DB-06, un candidato difetto che l'esperto decide («comportamento voluto» o «difetto, preservare e flaggare», spec §4.2). Rimando: la stessa scelta la chiede la spec per ogni scenario di parity della fase 7 (§4.2, «Golden master e bug canonizzati»; piano 04e) | `expected/traps.yaml` (T-DB-06); `code/db/plsql/pkg_fatturazione.sql` (demo congelato) |
 
 ## 3. Piano 02 (dal codice: il registro non esiste più)
 
@@ -72,7 +72,7 @@ Le righe `R` riportano ciò che dice il codice che cita il numero. Le righe `DP`
 
 | Id | Che cosa dice il codice | Citato da |
 |---|---|---|
-| DP9, R28, R39 | Il codice si legge al commit pin dagli oggetti git, mai dall'albero di lavoro; un clone shallow o parziale è rifiutato; il chiamante agisce su `RepoError.kind`, mai sul messaggio | `repos.py`; `test_asis_repos.py` |
+| DP9, R28, R39 | Il codice si legge al commit pin dagli oggetti git, mai dall'albero di lavoro; un clone shallow è rifiutato; da un clone parziale non si scarica mai un blob mancante: lo si riporta mancante; il chiamante agisce su `RepoError.kind`, mai sul messaggio | `repos.py`; `test_asis_repos.py` |
 | DP10 | `inventory.jsonl` è una fotografia riscritta intera da ogni scan, non un log; le misure per pin sono file immutabili | `inventory.py`; `slices.py` |
 | DP11, R30a | La slice è il modulo (il package Java, altrimenti la cartella); la regola sul nome che decide il `role` non vale per i linguaggi di programmazione, che restano `code` ovunque stiano | `inventory.py`; `test_asis_inventory.py` |
 | DP12, DP13, DP14 | Percentile a rango medio in `Fraction` (mai float); criticità di una slice = la più alta dichiarata su di essa, qualunque sia lo status del claim; i verdetti proposti riguardano i claim dichiarati con criticità 3 | `slices.py` |
@@ -100,7 +100,7 @@ Le righe `R` riportano ciò che dice il codice che cita il numero. Le righe `DP`
 
 | Id | Regola | Dove vive |
 |---|---|---|
-| R63 | `--help`, usage, `metavar` e gli errori di no-arg e scelta sbagliata dei comandi esistenti restano identici byte per byte: `__main__` tiene una tupla congelata `_HELP_ORDER` degli otto comandi storici e `cli_registry.arrange` mette prima quelli, poi i nuovi in ordine di scoperta e registrazione; la `metavar` si costruisce dai nomi registrati | `__main__._HELP_ORDER`; `cli_registry.arrange`; `test_asis_cli_registry.py` |
+| R63 | `--help`, usage, `metavar` e gli errori di no-arg e scelta sbagliata dei comandi esistenti restano identici byte per byte (vincolo del 02b, che era un refactor): `__main__` tiene una tupla congelata `_HELP_ORDER` degli otto comandi storici e `cli_registry.arrange` mette prima quelli, poi i nuovi in ordine di scoperta e registrazione; la `metavar` si costruisce dai nomi registrati | `__main__._HELP_ORDER`; `cli_registry.arrange`; `test_asis_cli_registry.py` |
 | R64 | `discover()` salta `cli_registry` e richiede `register` a ogni altro modulo `cli_*` (altrimenti `RegistryError` che lo nomina). Gli helper comuni stanno in `cliutil.py`, che non combacia con `cli_*`; un `cli_*` non importa mai `__main__` (rieseguirebbe sotto `python -m`) | `cli_registry.py`; `cliutil.py` |
 | R65 | Un renderer restituisce i percorsi relativi che ha scritto; `cli_backend` registra `RENDERERS = {"backend": _render_rules}`; `_render_after_apply` stampa `wrote <path>` per ognuno o `error: …` (rc 1); una fase senza renderer non stampa nulla | `cli_backend._render_rules`; `__main__._render_after_apply` |
 | R66 | Un piano nuovo non modifica mai `sdlc-asis.py`: il suo docstring rimanda a `--help` | `scripts/sdlc-asis.py`; `test_the_launcher_docstring_points_to_help` in `test_asis_rules_cli.py` |
@@ -113,5 +113,6 @@ Le righe `R` riportano ciò che dice il codice che cita il numero. Le righe `DP`
 | R74 | Il ledger «dopo la fase 3» si ottiene rigiocando il pilota: `post_phase3.build(out_dir)` esegue `regen_golden.run_pipeline`, `backend-prepare`, `backend-ingest --result <workflow-result.json>` e `apply --accept all --by pilot --date 2026-12-22`. Vive in `scripts/tests/context/` (non `tests/sdlc_asis/`: non si importerebbe dal conftest di `context/`), e lì stanno i test dei piani 04d, 04e e 05 che lo usano. I conteggi sono fissati a **100 regole create, 2 verdetti, 2 citazioni rifiutate** | `scripts/tests/context/post_phase3.py`; fixture `post_phase3_project` in `scripts/tests/context/conftest.py`; `test_ctx_post_phase3.py`; `expected/golden/phase3-llm/workflow-result.json` |
 | R76, R83 | Il [documento dei contratti](specs/2026-12-22-context-contratti.md) è vincolante per i piani 03-07: dove la spec tace lo dichiara («la spec tace, deciso qui»), dove la restringe cita la riga (§7). Un punto sbagliato si cambia lì, con il consenso dell'altra corsia, prima di scriverlo nel codice | `docs/superpowers/specs/2026-12-22-context-contratti.md` |
 | DP22 | I sottocomandi si registrano da moduli `cli_<nome>.py` scoperti da soli | `cli_registry.py` |
+| DP25 | `new-asis-skill.py` crea lo scheletro di una fase (`SKILL.md`, contratto, `cli_<fase>.py` con un `register` che non registra niente), poi lancia `inject-asis-common.py` senza `--replace`; rifiuta senza scrivere nulla se uno dei tre file esiste già | `scripts/new-asis-skill.py`; `test_ctx_new_asis_skill.py` |
 | DP27 | Il ponte LLM si divide in `bridge_common.py` (indipendente dalla fase) e `bridge.py` (fase 3); le funzioni pubbliche di `bridge.py` e le loro uscite non cambiano | `bridge.py`; `bridge_common.py` |
 | DP28 | Il ledger dopo la fase 3 si ottiene rigiocando il pilota, senza regole scritte a mano | `post_phase3.py` |
