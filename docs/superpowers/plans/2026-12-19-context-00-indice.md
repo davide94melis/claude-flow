@@ -1,6 +1,6 @@
 # Fase CONTEXT (brownfield, dal codice alle specifiche) — indice dei piani
 
-**Spec:** `docs/superpowers/specs/2026-09-15-brownfield-asis-design.md` (Rev. 4).
+**Spec:** `docs/superpowers/specs/2026-09-15-brownfield-asis-design.md` (Rev. 4.1).
 **Branch:** `feat/context-phase`, da `origin/main` (`904696f`), che contiene la spec dalla PR #13.
 **Traguardo:** 11 gennaio 2027. In quella data devono esistere le 10 skill nuove (22 in totale), provate sul codebase demo. Fonte: mazzo `20261217_Context phase_Skills build plan_v1.pptx`.
 
@@ -9,8 +9,8 @@ Ogni piano corrisponde a una o più delle nove attività del mazzo e produce sof
 | # | Piano | Attività del mazzo | Contenuto | Dipende da | Traguardo del mazzo | Stato |
 |---|---|---|---|---|---|---|
 | 01 | [Base: bonifica, contratti, codebase demo](2026-12-19-context-01-base.md) | 1 · 2 · 3 | B1-B4; schemi `claim`/`evidence`/`manifest`/`landscape` con validatore; `inject-asis-common.py`; dataset `ordini-fatturazione-brownfield` con storia git deterministica, fixture della fase 0 e trappole | — | 23 dic, *base pronta* | **eseguito** il 2026-12-20 (`510a793..e430e7a`, 1330 test; ogni commit replicato su claude-flow) |
-| 02 | Pilota: `sdlc-asis-scan` + `sdlc-asis-backend` | 4 | inventario, grafo grezzo, `slice-plan.md` con ranking A/B e Divergenza; simboli, grafo, regole; `egress_guard` (invariante 3, D12); primo workflow `.js` con `node --check` in CI; golden della fase 1 e della fase 3 congelati dopo revisione umana | 01 | 28 dic, *pilota validato* | da scrivere |
-| 03 | `sdlc-asis-discovery` (fase 0, AS-IS MAP) | 5 | questionario, conduzione, trascrizione incrementale, degrado a tre gradini, generazione di `landscape.yaml` dai claim `topic: perimeter` | 01 | 29 dic | da scrivere |
+| 02 | [Pilota: `sdlc-asis-scan` + `sdlc-asis-backend`](2026-12-21-context-02-pilota.md) | 4 | inventario, grafo grezzo, `slice-plan.md` con ranking A/B e Divergenza; simboli, grafo, regole; `egress_guard` (invariante 3, D12); primo workflow `.js` con `node --check` in CI; golden della fase 1 e della fase 3 congelati dopo revisione umana | 01 | 28 dic, *pilota validato* | **eseguito** il 2026-12-22 (`8198fa1..HEAD-FINALE`, 2263 test) |
+| 03 | `sdlc-asis-discovery` (fase 0, AS-IS MAP) | 5 | questionario, conduzione, trascrizione incrementale, degrado a tre gradini, generazione di `landscape.yaml` dai claim `topic: perimeter`; in più, dalla revisione finale del piano 01, i riferimenti a `const-schema.json` (file mai esistito) in 8 skill | 01 | 29 dic | da scrivere |
 | 04a-e | Le cinque fasi: `db` · `frontend` · `integrations` · `capabilities` · `spec` | 6 | un piano per skill, sullo stampo del pilota; `spec` riusa il canale CLARIFY | 02 | 4 gen, *tutte le skill costruite* | da scrivere |
 | 05 | `sdlc-impact` + aggancio a `sdlc-analyzer` §3.2 | 7 | blast radius, set di non-regressione, `baseline:truncated-radius`; Modalità 3 di `sdlc-codebase-explorer`; i due punti di `sdlc-debug` che hardcodano i path legacy | 04 | 7 gen | da scrivere |
 | 06 | `sdlc-conductor` | 8 | macchina a stati sul filesystem, i tre regimi di §4.3, trigger larghi | 05 | 8 gen | da scrivere |

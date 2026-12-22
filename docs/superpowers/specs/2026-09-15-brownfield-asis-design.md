@@ -1,6 +1,6 @@
 # Design Spec — Brownfield: dal codice alle specifiche (as-is knowledge base)
 
-**Data:** 2026-09-15 · **Rev. 2** 2026-09-15: aggiunta la fase **`DISCOVERY`** a monte di `SCAN` (§3 D10-D11, §4.2b, rinumerazione delle fasi 0..7) · **Rev. 3** 2026-09-16: **invariante 7** — lo scheletro deterministico copre l'intero perimetro, solo la semantica si affetta (§4.1, §4.2, §4.5 11° termine, §8, §11) · **Rev. 4** 2026-12-19: la fase si chiama **CONTEXT** e la fase 0 **AS-IS MAP** (§0 punto 6, nomi tecnici invariati); chiuso il buco egress/dati personali (invariante 3, D12); corretti quattro difetti di redazione (`card_hashes`, enum di `extractor`, §4.4, Step di `sdlc-profile-setup`) · **Stato:** design approvato; piano in `docs/superpowers/plans/2026-12-19-context-00-indice.md` · **Branch:** `feat/context-phase` (da `origin/main`, che contiene `feat/brownfield-asis` dalla PR #13).
+**Data:** 2026-09-15 · **Rev. 2** 2026-09-15: aggiunta la fase **`DISCOVERY`** a monte di `SCAN` (§3 D10-D11, §4.2b, rinumerazione delle fasi 0..7) · **Rev. 3** 2026-09-16: **invariante 7** — lo scheletro deterministico copre l'intero perimetro, solo la semantica si affetta (§4.1, §4.2, §4.5 11° termine, §8, §11) · **Rev. 4** 2026-12-19: la fase si chiama **CONTEXT** e la fase 0 **AS-IS MAP** (§0 punto 6, nomi tecnici invariati); chiuso il buco egress/dati personali (invariante 3, D12); corretti quattro difetti di redazione (`card_hashes`, enum di `extractor`, §4.4, Step di `sdlc-profile-setup`) · **Rev. 4.1** 2026-12-22: allineamenti dal piano 02 (DP8, DP10, DP15) · **Stato:** design approvato; piano in `docs/superpowers/plans/2026-12-19-context-00-indice.md` · **Branch:** `feat/context-phase` (da `origin/main`, che contiene `feat/brownfield-asis` dalla PR #13).
 
 **Ambito:** 10 skill nuove nel plugin `sdlc-suite` · estensione del contratto AFU (`solaria-agents/`, cross-team) · bonifica di 4 difetti preesistenti · dataset demo brownfield.
 
@@ -99,7 +99,7 @@
 
 ### 4.1 Contratti dati
 
-Tre file append-only sono la sorgente. **Tutto il resto è un render**: se un artefatto non si rigenera dal ledger, è un bug.
+Tre file sono la sorgente: `claims.jsonl` ed `evidence.ndjson` sono append-only; `inventory.jsonl` è la **fotografia** del perimetro ai commit pin e si riscrive a ogni scan (Rev. 4.1, DP10: la storia per commit la tiene git, le misure che un fatto può citare stanno sotto `scan/`). **Tutto il resto è un render**: se un artefatto non si rigenera dal ledger, è un bug.
 
 ```
 <project_repo>/as-is/
@@ -107,7 +107,12 @@ Tre file append-only sono la sorgente. **Tutto il resto è un render**: se un ar
                        · prompt_version · card_hashes · discovery{} (rinvio, §4.4)
   claims.jsonl    ◆    IL LEDGER — un fatto per riga
   evidence.ndjson ◆    le ancore, append-only, hash-verificate
-  inventory.jsonl ◆    denominatore di copertura (zero LLM)
+  inventory.jsonl ◆    denominatore di copertura (zero LLM) · FOTOGRAFIA ai commit pin,
+                       riscritta da ogni scan: una riga per file, ordinata per repo e path
+  scan/<repo_id>/<commit_pin>-<extractor_version>.tsv
+                       le misure per pin che un fatto può citare, una riga per slice (file, LOC,
+                       complessità, churn 90gg, fan-in/out) · immutabili: un rescan ne scrive
+                       un altro, non riscrive questo
   coverage.json + COVERAGE.md
   discovery/           fase 0 — vedi §4.2b
     landscape.yaml         perimetro machine-readable · CONSUMATO DA `asis-scan`
@@ -186,11 +191,13 @@ Tre file append-only sono la sorgente. **Tutto il resto è un render**: se un ar
 **Forma di un fatto** (`evidence.ndjson`, append-only):
 
 ```json
-{ "fact_id": "f#a91c", "source_file": "src/div/FxResolver.java",
+{ "fact_id": "f#a91c", "source_file": "@app-back-end/src/div/FxResolver.java",
   "locator": "L88-L104", "span_sha256": "9f2c…",
   "extractor": "ctags+llm", "extractor_version": "2.1",
   "method": "static-read", "confidence": 0.82, "human_verified": true }
 ```
+
+**`source_file` di un fatto sul codice** (Rev. 4.1, DP8). Il codice sta in un repo diverso dal `project_repo`, e un path che esce dal progetto non può essere un path relativo: l'ancora è `@<repo_id>/<path nel repo>` (POSIX). I path che non iniziano con `@` restano relativi alla radice del progetto: trascrizioni, documenti legacy, misure sotto `as-is/scan/`. Il prefisso `@` non collide con lettere di unità né con i path di `as-is/`; il validatore ne controlla la grammatica (repo nominato, path non vuoto, né assoluto né con `..`).
 
 `evidence.ndjson` **non cambia forma** per la fase 0: guadagna due valori di `method` e due di `extractor`. `source_file` punta alla trascrizione o al documento legacy invece che a un sorgente, `locator` al range di righe, `span_sha256` all'hash dello span. L'invariante 1 regge alla lettera.
 
@@ -223,13 +230,20 @@ Tre file append-only sono la sorgente. **Tutto il resto è un render**: se un ar
 | `CAP-L<n>-NN` | capability (3 livelli) |
 | `f#<hash8>` | fatto / evidenza |
 | `cg#<slug>` | gruppo di claim contraddittori — lo slug deriva dal bersaglio condiviso nello `scope` |
-| `TBL:` `COL:` `EP:` `M:` `SC:` `JOB:` `IF:` `RULE:` | nodi del grafo |
+| `F:` `T:` `TBL:` `COL:` `EP:` `M:` `SC:` `JOB:` `IF:` `RULE:` | nodi del grafo (grammatica sotto, *Id dei nodi*) |
 
 **Grafo** — `nodes.csv`: `id, kind, name, repo, path, line, loc` con
 `kind ∈ file|type|method|endpoint|job|table|column|screen|interface|rule|capability`.
 `edges.csv`: `src, dst, rel, confidence, evidence` con
-`rel ∈ CONTAINS|CALLS|READS|WRITES|EXPOSES|CONSUMES|NAVIGATES|IMPLEMENTS|SCHEDULES`.
+`rel ∈ CONTAINS|CALLS|READS|WRITES|EXPOSES|CONSUMES|NAVIGATES|IMPLEMENTS|SCHEDULES|IMPORTS`
+(Rev. 4.1, DP15: `IMPORTS` è l'arco di dipendenza fra file creato dalla fase 1, estrattore `import-graph`; i nove valori precedenti non ne avevano uno).
 Orientato, tipizzato, multigrafo, con **confidence ed evidenza su ogni edge**.
+
+**Id dei nodi** (Rev. 4.1, DP15 + R48): `F:@<repo>/<path>` file · `T:<fqn>` tipo · `M:<fqn>#<nome>/<arità>` metodo · `M:<PACKAGE>.<ROUTINE>` routine di DB in un package, oppure `M:<ROUTINE>` fuori da un package (in entrambi i casi maiuscolo e senza arità) · `TBL:<NOME>` · `EP:<METODO> <path>` · `JOB:<scheduler>:<nome>`, con `#L<n>` in coda se due righe dello stesso crontab hanno lo stesso nome.
+
+**`evidence` di un arco** non è un fatto di `evidence.ndjson`: è un puntatore `<source_file>#L<n>` (`@<repo>/<path>#L<riga>` per il codice). Un fatto per arco gonfierebbe il file di centinaia di migliaia di righe su un prodotto da milioni di righe; i fatti restano proporzionali ai claim. **`confidence`** ha un insieme chiuso, `1.0 · 0.9 · 0.6 · 0.5 · 0.2`: da `0.6` in su è evidenza forte, `0.5` è riservato a riflessione e menzioni testuali.
+
+**Strati.** Ogni fase scrive solo il proprio strato, `graph/layers/<strato>.{nodes,edges}.csv`; `graph/nodes.csv` e `graph/edges.csv` sono il **render** della loro unione, mai modificati a mano.
 
 #### Sette invarianti non negoziabili
 
@@ -261,14 +275,14 @@ Le eccezioni allo schema sono tre, e sono le due estremità più il raccordo:
 - **fase 1** — puramente deterministica, **zero LLM**, non produce claim: produce l'inventario e il piano di spesa;
 - **fase 7** — non estrae nulla: rende il ledger.
 
-Ogni fase dichiara **costo stimato prima** e **costo effettivo dopo**. La fase 0 lo dichiara in **minuti dell'intervistato**, non in token: è l'unica in cui la risorsa scarsa è il tempo di qualcuno.
+Ogni fase dichiara **costo stimato prima** e **costo effettivo dopo**. La fase 0 lo dichiara in **minuti dell'intervistato**, non in token: è l'unica in cui la risorsa scarsa è il tempo di qualcuno. Nelle fasi LLM la stima conta **solo il testo del payload**; il contesto fisso di ciascun agente (system prompt, istruzioni di progetto, definizioni degli strumenti) si somma e si vede solo nel costo effettivo: sul pilota, una stima di 37.800 token in / 9.452 out contro 858.996 token effettivi su 8 agenti (Rev. 4.1).
 
 | | Skill | Estrazione deterministica | Interpretazione LLM | Output chiave | Gate |
 |---|---|---|---|---|---|
 | **0** | `sdlc-asis-discovery` | *nessuna dal codice.* Al solo gradino ③ del degrado, censimento da fonti **esterne alla codebase**: listing dell'organizzazione Git, CMDB, console di scheduler ed ESB, ticketing | conduce l'intervista adattiva, normalizza le risposte in claim `declared`, **propone** i `conflict_group` | `discovery/landscape.yaml` · `assessment.md` (+`.en`,`.docx`) · `risks.md` · `interviews/*` | ⏸ **`landscape.yaml` valida**, altrimenti la catena non parte |
 | **1** | `sdlc-asis-scan` | `landscape.yaml` → cosa clonare e a che commit; inventario file/LOC/complessità/churn 90gg/`blob_sha`, rilevamento stack; **grafo grezzo delle dipendenze a livello di import/modulo**, da cui si ricavano `accoppiamento` e i **seam** — la fase 3 lo raffina, non lo crea | *nessuna* | `inventory.jsonl` · `slice-plan.md` costato con ranking **A** (misurato); ranking **B** e sezione **Divergenza** **solo se** esistono claim `topic: criticality` e la sessione non è `contaminated` (§4.2b) | ⏸ **umano: quali slice** — con la divergenza sotto gli occhi quando è calcolabile |
 | **2** | `sdlc-asis-db` | schema da DDL/catalogo/ORM **su tutto lo schema**; segnali di relazione (similarità nomi, inclusion dependency, join minati dal codice, ORM dichiarato); sonda anti-join. ⚠️ **eccezione all'invariante 7**: la similarità nomi è O(colonne²) e l'inclusion dependency è righe × colonne² — su uno schema grande i candidati vanno **potati e ranked** prima dell'aggiudicazione, non prodotti tutti | aggiudica le FK candidate **sulle sole slice comprate** (la coda umana satura a 20-40 per batch, §9); classifica le tabelle | `db/schema.json` · `relations.candidates.jsonl` → `relations.accepted.yaml` · `relations.probes.csv` · `table-classification.csv` · `crud-matrix.csv` · `erd.mmd` | ⏸ umano sulle FK inferite |
-| **3** | `sdlc-asis-backend` | ctags/tree-sitter → simboli; grafo `CONTAINS/CALLS/READS/WRITES/EXPOSES`; confini di transazione; job e scheduler | **estrae le regole di business** in Given/When/Then con citazioni | `be/symbols.jsonl` · `graph/*.csv` · `be/rules.jsonl` · `tx-boundaries.json` · `jobs.json` · `dead-code-candidates.csv` | — |
+| **3** | `sdlc-asis-backend` | ctags/tree-sitter → simboli; grafo `CONTAINS/CALLS/READS/WRITES/EXPOSES`; confini di transazione; job e scheduler | **estrae le regole di business** in Given/When/Then con citazioni | `be/symbols.jsonl` · `graph/*.csv` · `be/rules.jsonl` · `be/tx-boundaries.json` · `be/jobs.json` · `be/dead-code-candidates.csv` | — |
 | **4** | `sdlc-asis-frontend` | **statico, su tutto il FE**: inventario schermate, rotte, grafo di navigazione, campi e validazioni. ⚠️ **eccezione all'invariante 7**: i token dai computed style e `ariaSnapshot()` richiedono un DOM renderizzato — app in esecuzione, credenziali, sign-off di change control (§9). Sono lo **strato runtime opzionale** di D8, non il default, e si limitano alle slice comprate | riconcilia statico vs crawl; nomina gli stati | `fe/screens.json` · `navigation.json`+`.graphml` · `fields.csv` · `validation-rules.json` · `aria/<screen>.yaml` · `tokens.json` (DTCG) | — |
 | **5** | `sdlc-asis-integrations` | triangolazione: statico + broker + scheduler + DB link | classifica direzione, criticità, controparte | `int/interfaces.yaml` · `int/contracts/*` · `file-interfaces.csv` | — |
 | **6** | `sdlc-asis-capabilities` | community detection sul grafo di traceability | nomina le capability (verbo-nome), 3 livelli | `capabilities.yaml` · `capability-map.csv` · `traceability.csv` · `service-map.mmd` | — |
