@@ -1,4 +1,4 @@
-"""Test di `inject-asis-common.py`: blocco "## Contesto as-is" identico nelle 14 skill."""
+"""Test di `inject-asis-common.py`: blocco "## Contesto as-is" identico in ogni skill del plugin."""
 from __future__ import annotations
 
 import importlib.util
@@ -40,7 +40,7 @@ needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not a
 
 @pytest.fixture
 def stub_skills(tmp_path: Path) -> Path:
-    """14 SKILL.md minimali (CRLF come nel working tree), senza il blocco as-is."""
+    """Una SKILL.md minimale per skill (CRLF come nel working tree), senza il blocco as-is."""
     root = tmp_path / "skills"
     for name in SKILLS:
         (root / name).mkdir(parents=True)
@@ -217,6 +217,53 @@ def test_cli_error_exits_1_but_processes_the_rest(stub_skills):
 def test_cli_missing_skills_dir_exits_1(tmp_path):
     r = _run_script("--skills-dir", str(tmp_path / "nope"))
     assert r.returncode == 1
+
+
+# --- le skill sono le cartelle con SKILL.md -------------------------------------------
+
+
+def test_skills_are_the_folders_with_a_skill_md(tmp_path):
+    for name in ("b", "a"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    (tmp_path / "c").mkdir()  # nessun SKILL.md: non e' una skill
+    (tmp_path / "loose.txt").write_text("x", encoding="utf-8")  # un file non e' una cartella
+    assert inj.skills_on_disk(tmp_path) == ("a", "b")
+
+
+def test_cli_processes_only_the_folders_with_a_skill_md(tmp_path):
+    root = tmp_path / "skills"
+    (root / "one").mkdir(parents=True)
+    (root / "one" / "SKILL.md").write_bytes(STUB.encode("utf-8"))
+    (root / "not-a-skill").mkdir()
+    r = _run_script("--skills-dir", str(root))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _count(r, "INIETTATO") == 1
+    assert "not-a-skill" not in r.stdout
+    assert "ERRORE" not in r.stdout
+
+
+def test_cli_dir_without_any_skill_exits_1(tmp_path):
+    (tmp_path / "folder-without-skill-md").mkdir()
+    r = _run_script("--check", "--skills-dir", str(tmp_path))
+    assert r.returncode == 1
+    assert f"ERRORE: nessuna skill (cartella con SKILL.md) in {tmp_path}" in r.stderr
+    assert "Riepilogo" not in r.stdout
+
+
+# DP23: l'elenco viene dal disco, mai da un numero scritto a mano.
+_LITERAL_SKILL_COUNT = (re.compile(r"==\s*14\b"), re.compile(r"\b14\s+skill", re.IGNORECASE))
+
+
+def test_no_literal_skill_count():
+    sources = [SCRIPT, *sorted(Path(__file__).resolve().parent.rglob("*.py"))]
+    hits = [
+        f"{path.name}:{number}: {line.strip()}"
+        for path in sources
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if any(rx.search(line) for rx in _LITERAL_SKILL_COUNT)
+    ]
+    assert not hits, "\n".join(hits)
 
 
 def test_check_flag_detects_drift(tmp_path, skills_dir):

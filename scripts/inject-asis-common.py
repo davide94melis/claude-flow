@@ -3,14 +3,16 @@ inject-asis-common.py
 
 Fase CONTEXT, piano 01 (Task 3).
 
-Inietta in modo IDEMPOTENTE il blocco condiviso "## Contesto as-is" in tutte e 14 le
-SKILL.md SDLC. Il blocco calcola i path della mappa as-is (ASIS_PATH, LANDSCAPE_PATH,
+Inietta in modo IDEMPOTENTE il blocco condiviso "## Contesto as-is" in tutte le
+SKILL.md SDLC. Le skill sono le cartelle di `skills/` che contengono un SKILL.md, in ordine
+alfabetico (`skills_on_disk`): aggiungerne una non richiede di toccare nessun elenco.
+Il blocco calcola i path della mappa as-is (ASIS_PATH, LANDSCAPE_PATH,
 ASIS_MANIFEST, REFS_PATH) e il flag ASIS_PRESENT. E' AUTONOMO: non dipende da BASE_PATH
 (che debug, merge, verifier, profile-setup e brandkit non hanno), quindi e' identico byte
-per byte in tutte e 14 le skill.
+per byte in tutte le skill.
 
 Punto di iniezione: subito prima della PRIMA riga che inizia con ANCHOR
-("## Modalita' di orchestrazione", presente in tutte e 14, anche nelle varianti
+("## Modalita' di orchestrazione", presente in tutte, anche nelle varianti
 "(classic | deep)"), seguito da una riga vuota.
 
 Modellato su inject-orchestration.py (stessi stati, stesso exit 1 sugli errori). Se ne
@@ -51,22 +53,21 @@ ANCHOR = "## Modalità di orchestrazione"
 # Riga che chiude il blocco (e ogni sezione `## ` delle skill).
 CLOSING_RULE = "---"
 
-SKILLS: tuple[str, ...] = (
-    "sdlc-analyzer",
-    "sdlc-asis-backend",
-    "sdlc-asis-scan",
-    "sdlc-brandkit",
-    "sdlc-clarify",
-    "sdlc-debug",
-    "sdlc-estimator",
-    "sdlc-executor",
-    "sdlc-merge",
-    "sdlc-profile-setup",
-    "sdlc-progress-report",
-    "sdlc-reviewer",
-    "sdlc-updater",
-    "sdlc-verifier",
-)
+
+def skills_on_disk(skills_dir: Path) -> tuple[str, ...]:
+    """Nomi delle skill in `skills_dir`: le cartelle che contengono un `SKILL.md`, in ordine alfabetico.
+
+    Una cartella senza `SKILL.md` e un file sciolto non sono skill. Solleva OSError se
+    `skills_dir` non esiste o non e' una cartella.
+    """
+    return tuple(
+        sorted(
+            entry.name
+            for entry in skills_dir.iterdir()
+            if entry.is_dir() and (entry / "SKILL.md").is_file()
+        )
+    )
+
 
 _CHANGING = ("INIETTATO", "REIMPOSTATO")
 
@@ -193,7 +194,7 @@ def process_skill(path: Path, *, replace: bool, write: bool) -> str:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="inject-asis-common.py",
-        description=f"Inietta il blocco '{ASIS_HEADING}' nelle 14 SKILL.md SDLC.",
+        description=f"Inietta il blocco '{ASIS_HEADING}' nelle SKILL.md SDLC.",
     )
     ap.add_argument(
         "--replace", "--force", dest="replace", action="store_true",
@@ -224,8 +225,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERRORE: {args.skills_dir} non e' una cartella", file=sys.stderr)
         return 1
 
+    names = skills_on_disk(args.skills_dir)
+    if not names:
+        print(f"ERRORE: nessuna skill (cartella con SKILL.md) in {args.skills_dir}", file=sys.stderr)
+        return 1
+
     counts: dict[str, int] = {}
-    for name in SKILLS:
+    for name in names:
         status = process_skill(args.skills_dir / name / "SKILL.md", replace=replace, write=write)
         print(f"  {name:22s} -> {status}")
         key = status.split(":", 1)[0]

@@ -10,6 +10,7 @@ repo coincide con quella del plugin.
 """
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 # .../<plugin>/scripts/tests/context/ctx_helpers.py -> parents[3] = <plugin>
@@ -22,26 +23,22 @@ MARKETPLACE_ROOT: Path | None = (
 # Codebase demo brownfield (ordini e fatturazione): banco di prova delle skill as-is (DP7).
 DATASET: Path = PLUGIN_ROOT / "examples" / "ordini-fatturazione-brownfield"
 
-# Le 14 skill del plugin, in ordine alfabetico.
-SKILLS: tuple[str, ...] = (
-    "sdlc-analyzer",
-    "sdlc-asis-backend",
-    "sdlc-asis-scan",
-    "sdlc-brandkit",
-    "sdlc-clarify",
-    "sdlc-debug",
-    "sdlc-estimator",
-    "sdlc-executor",
-    "sdlc-merge",
-    "sdlc-profile-setup",
-    "sdlc-progress-report",
-    "sdlc-reviewer",
-    "sdlc-updater",
-    "sdlc-verifier",
-)
 
-# Le 2 skill as-is (fase 1 e fase 3): tooling `sdlc-asis.py`, nessuna dualizzazione.
-ASIS_SKILLS: tuple[str, ...] = ("sdlc-asis-backend", "sdlc-asis-scan")
+def _load_inject_asis_common():
+    # il nome del file ha un trattino: `import` non puo', serve importlib
+    spec = importlib.util.spec_from_file_location(
+        "inject_asis_common", SCRIPTS / "inject-asis-common.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Le skill del plugin: le cartelle di `skills/` con un SKILL.md, in ordine alfabetico.
+SKILLS: tuple[str, ...] = _load_inject_asis_common().skills_on_disk(PLUGIN_ROOT / "skills")
+
+# Le skill as-is (prefisso `sdlc-asis-`): tooling `sdlc-asis.py`, nessuna dualizzazione.
+ASIS_SKILLS: tuple[str, ...] = tuple(name for name in SKILLS if name.startswith("sdlc-asis-"))
 
 # Le 7 skill con il blocco "Risoluzione Path" duale (standalone | legacy).
 DUALIZED: tuple[str, ...] = (

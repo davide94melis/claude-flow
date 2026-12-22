@@ -1,8 +1,8 @@
-"""Test delle due skill as-is: `sdlc-asis-scan` (fase 1) e `sdlc-asis-backend` (fase 3).
+"""Test delle skill as-is (`sdlc-asis-*`), oggi `sdlc-asis-scan` (fase 1) e `sdlc-asis-backend` (fase 3).
 
 Cosa si verifica: frontmatter con trigger stretti, sezioni nell'ordine voluto, comandi
 citati che esistono davvero nel parser del CLI, workflow che esiste, gate umani
-(`AskUserQuestion`) prima di `apply` e `select`, frasi di regola, 14 blocchi invariati.
+(`AskUserQuestion`) prima di `apply` e `select`, frasi di regola, blocco condiviso invariato.
 """
 from __future__ import annotations
 
@@ -86,10 +86,10 @@ def _passi(text: str) -> str:
     return "\n".join(lines[start:end])
 
 
-def test_asis_skills_are_part_of_the_14():
-    assert len(SKILLS) == 14
-    assert set(ASIS_SKILLS) == {"sdlc-asis-backend", "sdlc-asis-scan"}
+def test_asis_skills_are_plugin_skills():
     assert set(ASIS_SKILLS) <= set(SKILLS)
+    assert {"sdlc-asis-backend", "sdlc-asis-scan"} <= set(ASIS_SKILLS)
+    assert all(name.startswith("sdlc-asis-") for name in ASIS_SKILLS)
 
 
 @pytest.mark.parametrize("name", ASIS_SKILLS)
@@ -195,12 +195,12 @@ def test_gates_use_askuserquestion_before_apply_and_select(skill_text):
     assert any(ingest_at < i < apply_at for i in ask), "proposals gate between ingest and apply"
 
 
-def test_inject_check_reports_14_unchanged():
+def test_inject_check_reports_every_skill_unchanged():
     out = subprocess.run(
         [sys.executable, "-I", str(INJECT), "--check"], capture_output=True, text=True, encoding="utf-8"
     )
     assert out.returncode == 0, out.stdout + out.stderr
-    assert len(re.findall(r"-> INVARIATO$", out.stdout, re.M)) == 14, out.stdout
+    assert len(re.findall(r"-> INVARIATO$", out.stdout, re.M)) == len(SKILLS), out.stdout
     for name in ASIS_SKILLS:
         assert re.search(rf"^\s*{name}\s+-> INVARIATO$", out.stdout, re.M), name
 
