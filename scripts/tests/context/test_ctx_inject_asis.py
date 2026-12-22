@@ -231,6 +231,22 @@ def test_skills_are_the_folders_with_a_skill_md(tmp_path):
     assert inj.skills_on_disk(tmp_path) == ("a", "b")
 
 
+def test_skills_on_disk_are_alphabetical_whatever_the_directory_order(tmp_path, monkeypatch):
+    # L'ordine di `iterdir()` dipende dal filesystem (NTFS: alfabetico, ext4: arbitrario):
+    # lo si inverte a mano, cosi' l'ordine del risultato non puo' venire dal disco.
+    for name in ("b", "a", "c"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    real_iterdir = Path.iterdir
+
+    def reversed_iterdir(self):
+        return iter(sorted(real_iterdir(self), key=lambda entry: entry.name, reverse=True))
+
+    monkeypatch.setattr(Path, "iterdir", reversed_iterdir)
+    assert [entry.name for entry in tmp_path.iterdir()] == ["c", "b", "a"]  # il finto ordine e' in vigore
+    assert inj.skills_on_disk(tmp_path) == ("a", "b", "c")
+
+
 def test_cli_processes_only_the_folders_with_a_skill_md(tmp_path):
     root = tmp_path / "skills"
     (root / "one").mkdir(parents=True)
