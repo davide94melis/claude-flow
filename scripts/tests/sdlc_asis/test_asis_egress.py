@@ -1112,3 +1112,204 @@ def test_tuples_after_a_span_that_ends_inside_a_statement_are_still_read(monkeyp
     # one pass of the shaper (`redact` repeats passes, and the second would find the rest by itself)
     starts = {hit.start for hit in egress._values_hits(text, sql=True)}
     assert {first, text.index("('BZ'"), text.index("('CD'")} <= starts
+
+
+# ---------------------------------------------------------------------------
+# final-review wave (C1): a VALUES that follows a backslash-ending literal
+# ---------------------------------------------------------------------------
+
+_BACKSLASH_INSERT = "INSERT INTO a VALUES ('C:\\');\n"
+_LATER_ROWS = "VALUES ('a;b long', 1), ('Luigi Bianchi', 2), ('Anna Verdi', 3)"
+_AFTER_BACKSLASH = {
+    "REPLACE INTO": "REPLACE INTO t " + _LATER_ROWS + ";\n",
+    "bare VALUES": _LATER_ROWS + ";\n",
+    "append of a bare VALUES": 'sb.append("' + _LATER_ROWS.replace('"', "") + '");\n',
+}
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize("name", list(_AFTER_BACKSLASH))
+def test_the_rows_of_a_values_statement_after_a_backslash_ending_literal_are_all_shaped(language, name):
+    text = _BACKSLASH_INSERT + _AFTER_BACKSLASH[name]
+    r = redact(text, language=language)
+    assert not any(leak in r.text for leak in ("Luigi", "Bianchi", "Anna", "Verdi")), r.text
+    assert r.text.count("\n") == text.count("\n")
+    assert findings(r.text, language=language) == {}
+
+
+_RESIDUAL_ROWS = "INSERT INTO t VALUES ('Mario Rossi', 1), ('Luigi Bianchi', 2);\n"
+
+
+@pytest.mark.parametrize(("language", "source_file"), [("sql", "@app/seed.sql"), ("java", "@app/Seed.java"), (None, "@app/x.txt")])
+def test_a_payload_that_still_holds_a_data_tuple_after_redaction_is_blocked(tmp_path, monkeypatch, language, source_file):
+    # a redactor that missed a tuple (the C1 class of bug): the second layer, a VALUES re-scan, does not let it leave
+    monkeypatch.setattr(egress, "redact", lambda text, **kwargs: Redaction(text, {}))
+    with pytest.raises(EgressBlocked) as blocked:
+        _build(tmp_path, [PayloadSource(source_file, _RESIDUAL_ROWS, "code", language)])
+    assert blocked.value.findings == {"VALUES": 2}
+    assert "Mario" not in str(blocked.value)
+    entry = json.loads((tmp_path / "as-is" / "egress-log.jsonl").read_text("utf-8"))
+    assert entry["blocked"] is True
+
+
+def test_a_redacted_values_payload_and_one_with_only_markers_are_not_blocked(tmp_path):
+    keep = "INSERT INTO t (a, b) VALUES (?, ?), ('BZ', 12), (NULL, SYSDATE);\n"
+    payload, _ = _build(
+        tmp_path,
+        [
+            PayloadSource("@app/seed.sql", _RESIDUAL_ROWS + keep, "code", "sql"),
+            PayloadSource("@app/Seed.java", 'String s = "' + _RESIDUAL_ROWS.strip() + '";\n', "code", "java"),
+        ],
+    )
+    assert "Mario" not in payload.text and "Bianchi" not in payload.text
+    assert payload.redactions["VALUES"] >= 4
+
+
+# I1: a scan of the escaped reading that ends at a `;` (not open) used to be read again from every statement
+_BACKSLASH_PATH_INSERT = "INSERT INTO t VALUES ('C:\\pI\\', 1);\n"
+_APOSTROPHE_COMMENT = "-- it's done\nSELECT 1;\n"
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+def test_the_escaped_scan_is_linear_over_many_backslash_path_statements(language):
+    small = redact(_BACKSLASH_PATH_INSERT * 40 + _APOSTROPHE_COMMENT, language=language).text
+    assert small == "INSERT INTO t VALUES ‹VALUES›\n" * 40 + "\n;\n"
+    text = _BACKSLASH_PATH_INSERT * 4000 + _APOSTROPHE_COMMENT
+    started = time.perf_counter()
+    r = redact(text, language=language)
+    assert time.perf_counter() - started < 2
+    assert r.text == "INSERT INTO t VALUES ‹VALUES›\n" * 4000 + "\n;\n"
+    assert r.text.count("\n") == text.count("\n")
+
+
+# ---------------------------------------------------------------------------
+# final-review wave (I3): a credential passed as a literal to a setter, a builder or a driver call
+# ---------------------------------------------------------------------------
+
+_CALL_SECRETS = [
+    ('ds.setPassword("Sup3rS3cret");', 'ds.setPassword("‹SECRET#1›");'),
+    ("ds.setSECRET('Sup3rS3cret');", "ds.setSECRET('‹SECRET#1›');"),
+    ('client.setToken("tok-12345");', 'client.setToken("‹SECRET#1›");'),
+    ('client.setApiKey("k-12345");', 'client.setApiKey("‹SECRET#1›");'),
+    ('client.setApi_Key("k-12345");', 'client.setApi_Key("‹SECRET#1›");'),
+    ('config.setDbPwd("Sup3rS3cret");', 'config.setDbPwd("‹SECRET#1›");'),
+    ('Builder.create().user("bob").password("Sup3rS3cret").build();', 'Builder.create().user("bob").password("‹SECRET#1›").build();'),
+    ('new PasswordAuthentication("bob", "Sup3rS3cret".toCharArray())', 'new PasswordAuthentication("bob", "‹SECRET#1›".toCharArray())'),
+    ('new PasswordAuthentication("alice", "Sup3rS3cret")', 'new PasswordAuthentication("alice", "‹SECRET#1›")'),
+    ('DriverManager.getConnection(URL, "scott", "tiger");', 'DriverManager.getConnection(URL, "scott", "‹SECRET#1›");'),
+    (
+        'DriverManager.getConnection("jdbc:h2:mem:t,x", "scott", "tiger");',
+        'DriverManager.getConnection("jdbc:h2:mem:t,x", "scott", "‹SECRET#1›");',
+    ),
+    (
+        'DriverManager.getConnection(base + ":1521", user, "tiger");',
+        'DriverManager.getConnection(base + ":1521", user, "‹SECRET#1›");',
+    ),
+    (
+        'String u = "jdbc:oracle:thin:scott/tiger@host:1521:ORCL";',
+        'String u = "jdbc:oracle:thin:scott/‹SECRET#1›@host:1521:ORCL";',
+    ),
+    ('@Value("${db.password:changeme}")', '@Value("${db.password:‹SECRET#1›}")'),
+    ('@Value("${service.API_KEY:abcd1234}")', '@Value("${service.API_KEY:‹SECRET#1›}")'),
+    ('@Value("${auth.token:Bearer_abc}")', '@Value("${auth.token:‹SECRET#1›}")'),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _CALL_SECRETS)
+def test_a_credential_literal_in_a_setter_builder_or_driver_call_is_redacted(source, expected):
+    for language in ("java", "javascript"):
+        r = redact(source, language=language)
+        assert r.text == expected, (language, r.text)
+        assert r.counts == {"SECRET": 1}
+        assert findings(source, language=language) == {"SECRET": 1}
+        assert findings(r.text, language=language) == {}
+        assert redact(r.text, language=language).text == r.text  # idempotent
+
+
+_CALL_NO_SECRETS = [
+    "ds.setPasswordPolicy(policy);",
+    "ds.setPassword(pwd);",
+    'ds.setPassword("ab");',
+    'ds.setPassword(prompt("Enter the password"));',
+    'String p = props.getProperty("db.password");',
+    'String p = System.getenv("DB_PASSWORD");',
+    "new PasswordAuthentication(user, pwd.toCharArray())",
+    'new PasswordAuthentication(user, "ab".toCharArray())',
+    "DriverManager.getConnection(url, user, password);",
+    'DriverManager.getConnection(url, "scott", password);',
+    'DriverManager.getConnection("jdbc:h2:mem:", "sa", "");',
+    'DriverManager.getConnection("jdbc:h2:mem:");',
+    'String u = "jdbc:oracle:thin:@//host:1521/ORCL";',
+    'String u = "jdbc:oracle:thin:@host:1521:ORCL";',
+    'String u = "jdbc:postgresql://host:5432/db";',
+    '@Value("${db.password}")',
+    '@Value("${db.password:}")',
+    '@Value("${db.password:${DB_PASS}}")',
+    '@Value("${db.url:jdbc:h2:mem:test}")',
+]
+
+
+@pytest.mark.parametrize("source", _CALL_NO_SECRETS)
+def test_a_call_that_holds_no_credential_literal_is_untouched(source):
+    for language in ("java", "javascript"):
+        assert redact(source, language=language) == Redaction(source, {}), (language, source)
+        assert findings(source, language=language) == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "setPassword(" + " " * 200_000,
+        "getConnection(" + "a, " * 60_000,
+        "getConnection(" + " " * 200_000 + ",",
+        "PasswordAuthentication(" + "x," * 100_000,
+        "jdbc:a:b:" + "u" * 200_000,
+        "jdbc:a:b:u/" + "p" * 200_000,
+        "${" + "password" * 25_000,
+        "${" + "a:" * 100_000,
+    ],
+    ids=["setter-blanks", "getConnection-commas", "getConnection-blanks", "auth-commas", "jdbc-user", "jdbc-pass", "spring-keys", "spring-colons"],
+)
+def test_the_call_forms_of_a_secret_are_scanned_in_linear_time(text):
+    started = time.perf_counter()
+    redact(text, language="java")
+    assert time.perf_counter() - started < 2
+
+
+def test_a_getter_with_a_literal_argument_costs_an_over_redaction():
+    # `getToken("userName")` is not a credential, but the name holds a keyword and the argument is a literal:
+    # a placeholder is the cheaper mistake (a false negative is a leak)
+    r = redact('String t = session.getToken("userName");', language="java")
+    assert r.text == 'String t = session.getToken("‹SECRET#1›");' and r.counts == {"SECRET": 1}
+
+
+
+# ---------------------------------------------------------------------------
+# final-review wave (I6, R60): a file with a data extension never enters a payload body
+# ---------------------------------------------------------------------------
+
+_CSV = "name,surname,email\nMario,Rossi,mario.rossi@example.com\nLuigi,Bianchi,luigi@example.org\n"
+
+
+@pytest.mark.parametrize("name", ["@app/db/seed.csv", "@app/db/SEED.CSV", "@app/x/a.tsv", "@app/x/a.dat", "@app/x/a.dsv"])
+@pytest.mark.parametrize("role", ["code", "config", "doc"])
+def test_a_file_with_a_data_extension_enters_a_payload_as_a_line_preserving_placeholder(tmp_path, name, role):
+    payload, log = _build(tmp_path, [PayloadSource(name, _CSV, role, None)])
+    assert payload.text == f"=== {name} ===\n1| ‹VALUES›\n2| \n3| \n"
+    assert not any(leak in payload.text for leak in ("Mario", "Rossi", "Bianchi", "example"))
+    assert payload.redactions == {"VALUES": 1} and payload.sources == (name,)
+    entry = json.loads(log.read_text("utf-8"))
+    assert entry["redactions"] == {"VALUES": 1} and entry["blocked"] is False and entry["sources"] == [name]
+    assert entry["payload_sha256"] == payload.sha256
+
+
+def test_a_data_extension_file_keeps_its_line_count_without_a_final_newline_and_when_empty(tmp_path):
+    sources = [PayloadSource("@a/x.csv", "a,b\nc,d", "doc", None), PayloadSource("@a/y.csv", "", "doc", None)]
+    payload, _ = _build(tmp_path, sources)
+    assert payload.text == "=== @a/x.csv ===\n1| ‹VALUES›\n2| \n=== @a/y.csv ===\n"
+    assert payload.redactions == {"VALUES": 1}
+
+
+def test_a_name_that_only_looks_like_a_data_extension_is_read_as_code(tmp_path):
+    payload, _ = _build(tmp_path, [PayloadSource("@a/Csv.java", "class Csv {}\n", "code", "java")])
+    assert "class Csv" in payload.text
