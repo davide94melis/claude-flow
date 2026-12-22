@@ -23,3 +23,5 @@ recorded rows are kept, so re-review by hand any file whose content changed.
 | phase3/graph/layers/backend.edges.csv | pending-human-review |  |  |  |
 | phase3/graph/layers/backend.nodes.csv | pending-human-review |  |  |  |
 | phase3/graph/nodes.csv | pending-human-review |  |  |  |
+| phase3-llm/compare-report.md | pending-human-review |  |  | LLM phase 3 (sonnet, prompt 1.1): recall 6/8, focus T-BE-03..08 6/6 (2/2 span-level, 4/6 file-level = upper bound), 47 unlisted need a human verdict; cost estimated 0.26 USD (47,252 tokens) vs actual 858,996 tokens — see Run notes |
+| phase3-llm/rules.candidate.jsonl | pending-human-review |  |  | 100 candidate rules from the LLM run (not deterministic: a rerun differs; not compared byte for byte) |
