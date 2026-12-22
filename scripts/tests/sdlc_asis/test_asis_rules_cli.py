@@ -1160,12 +1160,11 @@ def test_cli_checkouts_dir_option(make_code_project):
     assert _stdout_lines(with_flag) == ["OK"]
 
 
-def test_the_launcher_docstring_lists_every_command_of_the_cli():
+def test_the_launcher_docstring_points_to_help():
+    """The commands register themselves (``cli_<name>.py``): the launcher cannot list them, ``--help`` does."""
     from sdlc_asis.__main__ import _build_parser
 
     commands = next(action for action in _build_parser()._actions if getattr(action, "choices", None)).choices
-    docstring = LAUNCHER.read_text("utf-8")
-    for name in commands:
-        assert f"sdlc-asis.py {name} " in docstring, name
-    assert {"backend-extract", "backend-prepare", "backend-ingest"} <= set(commands)
-    assert "--accept all|none|ID,ID" in docstring
+    assert {"validate", "apply", "backend-extract", "backend-prepare", "backend-ingest"} <= set(commands)
+    docstring = LAUNCHER.read_text("utf-8").split('"""')[1]
+    assert "--help" in docstring
