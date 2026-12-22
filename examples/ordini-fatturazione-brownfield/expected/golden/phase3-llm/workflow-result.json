@@ -1,0 +1,2243 @@
+{
+  "partial": true,
+  "prompt_version": "1.1",
+  "rules": [
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN viene validato un ordine mancante (nullo) THE SYSTEM SHALL rifiutarlo con errore ORDINE_NULLO",
+      "given": "validazione server-side di un ordine",
+      "when": "l'ordine passato è nullo",
+      "then": "rifiuto con BusinessException ORDINE_NULLO",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L25-L26",
+          "quote": "throw new BusinessException(\"ORDINE_NULLO\", \"Ordine mancante\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si valida un ordine e il cliente è assente o non attivo THE SYSTEM SHALL rifiutarlo con errore CLIENTE_NON_ATTIVO",
+      "given": "validazione di un ordine per un cliente",
+      "when": "il cliente è nullo oppure non attivo",
+      "then": "rifiuto con CLIENTE_NON_ATTIVO",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L28-L29",
+          "quote": "if (cliente == null || !cliente.isAttivo()) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN la partita IVA del cliente è valorizzata e non è valida THE SYSTEM SHALL rifiutare l'ordine con errore PIVA_NON_VALIDA (una partita IVA vuota non viene controllata)",
+      "given": "cliente con partita IVA valorizzata",
+      "when": "la partita IVA non supera il controllo di validità",
+      "then": "rifiuto con PIVA_NON_VALIDA; se la partita IVA è vuota il controllo viene saltato",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L32-L33",
+          "quote": "if (!StringUtil.isBlank(piva) && !isPartitaIvaValida(piva)) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si verifica una partita IVA THE SYSTEM SHALL considerarla valida solo se, tolti gli spazi ai bordi, è composta da esattamente undici cifre (nessun controllo sull'ultima cifra di coerenza)",
+      "given": "una partita IVA da verificare",
+      "when": "se ne controlla la validità",
+      "then": "valida solo se di 11 caratteri tutti numerici; nullo, lunghezza diversa o caratteri non numerici la rendono non valida",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L22",
+          "quote": "private static final int LUNGHEZZA_PARTITA_IVA = 11;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L72",
+          "quote": "if (piva.length() != LUNGHEZZA_PARTITA_IVA) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L76",
+          "quote": "if (!Character.isDigit(piva.charAt(i))) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine non ha righe (lista assente o vuota) THE SYSTEM SHALL rifiutarlo con errore ORDINE_SENZA_RIGHE",
+      "given": "validazione di un ordine",
+      "when": "la lista delle righe è nulla o vuota",
+      "then": "rifiuto con ORDINE_SENZA_RIGHE",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L35-L36",
+          "quote": "if (ordine.getRighe() == null || ordine.getRighe().isEmpty()) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine ha più di 200 righe THE SYSTEM SHALL rifiutarlo con errore TROPPE_RIGHE",
+      "given": "validazione di un ordine con righe",
+      "when": "il numero di righe supera 200",
+      "then": "rifiuto con TROPPE_RIGHE (200 righe sono ammesse)",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L20",
+          "quote": "private static final int MAX_RIGHE_ORDINE = 200;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L38",
+          "quote": "if (ordine.getRighe().size() > MAX_RIGHE_ORDINE) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN lo stesso articolo compare in più righe dello stesso ordine THE SYSTEM SHALL rifiutare l'ordine con errore ARTICOLO_DUPLICATO",
+      "given": "ordine con più righe",
+      "when": "due righe riferiscono lo stesso articolo",
+      "then": "rifiuto con ARTICOLO_DUPLICATO",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L44-L45",
+          "quote": "if (!articoli.add(Long.valueOf(riga.getIdArt()))) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN una riga d'ordine è mancante (nulla) THE SYSTEM SHALL rifiutarla con errore RIGA_NULLA",
+      "given": "validazione di una riga d'ordine",
+      "when": "la riga è nulla",
+      "then": "rifiuto con RIGA_NULLA",
+      "confidence": 0.93,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L51-L52",
+          "quote": "throw new BusinessException(\"RIGA_NULLA\", \"Riga d'ordine mancante\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN una riga d'ordine non indica un articolo (identificativo minore o uguale a zero) THE SYSTEM SHALL rifiutarla con errore ARTICOLO_MANCANTE",
+      "given": "validazione di una riga d'ordine",
+      "when": "l'id articolo è <= 0",
+      "then": "rifiuto con ARTICOLO_MANCANTE",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L54-L55",
+          "quote": "if (riga.getIdArt() <= 0) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN la quantità di una riga è minore o uguale a zero THE SYSTEM SHALL rifiutarla con errore QTA_NON_VALIDA",
+      "given": "validazione di una riga d'ordine",
+      "when": "la quantità è <= 0",
+      "then": "rifiuto con QTA_NON_VALIDA (la quantità deve essere positiva)",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L57-L58",
+          "quote": "if (riga.getQta() <= 0) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN la quantità di una riga supera 999 THE SYSTEM SHALL rifiutarla con errore QTA_ECCESSIVA (oltre la soglia la vendita passa dall'ufficio commerciale)",
+      "given": "validazione di una riga d'ordine",
+      "when": "la quantità è maggiore di 999",
+      "then": "rifiuto con QTA_ECCESSIVA; 999 è ammessa",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L17-L18",
+          "quote": "private static final int MAX_QTA_RIGA = 999;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderValidator.java",
+          "locator": "L60",
+          "quote": "if (riga.getQta() > MAX_QTA_RIGA) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN viene creato un ordine THE SYSTEM SHALL impostarne lo stato iniziale a BOZZA e la data ordine all'istante corrente, e validarlo prima di calcolarne i totali",
+      "given": "richiesta di creazione ordine per un cliente con righe",
+      "when": "l'ordine viene creato",
+      "then": "stato BOZZA, data ordine = adesso, validazione eseguita prima del calcolo degli importi",
+      "confidence": 0.93,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L39",
+          "quote": "ordine.setDtOrdine(new Date());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L40",
+          "quote": "ordine.setStato(OrderStatus.BOZZA);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L42",
+          "quote": "validator.valida(ordine, cliente);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si crea un ordine e un articolo di riga non esiste o non è più in vendita (non attivo) THE SYSTEM SHALL rifiutare l'ordine con errore ARTICOLO_NON_VENDIBILE",
+      "given": "creazione ordine con righe che riferiscono articoli",
+      "when": "il prezzo di listino dell'articolo non è reperibile perché l'articolo non esiste o non è attivo",
+      "then": "rifiuto con ARTICOLO_NON_VENDIBILE",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L48-L50",
+          "quote": "if (prezzo == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L119",
+          "quote": "WHERE ID_ARTICOLO = ? AND FLG_ATTIVO = 'S'"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si crea un ordine THE SYSTEM SHALL assegnare a ogni riga come prezzo unitario il prezzo di listino corrente dell'articolo attivo, ignorando eventuali prezzi presenti nella richiesta",
+      "given": "creazione ordine con righe valide",
+      "when": "per ogni riga si legge il prezzo di listino dell'articolo",
+      "then": "il prezzo unitario della riga è il prezzo di listino",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L47",
+          "quote": "BigDecimal prezzo = orderDao.prezzoListino(con, riga.getIdArt());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L53",
+          "quote": "riga.setPrezzoUnit(prezzo);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si calcola l'importo di una riga d'ordine THE SYSTEM SHALL moltiplicare il prezzo unitario per la quantità e arrotondare a due decimali con arrotondamento HALF_UP",
+      "given": "riga con prezzo di listino e quantità",
+      "when": "si calcola l'importo di riga",
+      "then": "importo = prezzo x quantità, scala 2, arrotondamento HALF_UP",
+      "confidence": 0.98,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L54",
+          "quote": "riga.setImporto(prezzo.multiply(BigDecimal.valueOf(riga.getQta())).setScale(2, RoundingMode.HALF_UP));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si crea un ordine THE SYSTEM SHALL calcolare il totale ordine come somma degli importi di tutte le righe",
+      "given": "ordine con righe con importo calcolato",
+      "when": "si determina il totale dell'ordine",
+      "then": "totale = somma degli importi di riga, a partire da zero",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L44",
+          "quote": "BigDecimal totale = BigDecimal.ZERO;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L55",
+          "quote": "totale = totale.add(riga.getImporto());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L57",
+          "quote": "ordine.setTotOrdine(totale);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si crea un ordine THE SYSTEM SHALL numerare le righe progressivamente a partire da 1 nell'ordine in cui sono ricevute",
+      "given": "ordine con righe valide",
+      "when": "si elaborano le righe in creazione",
+      "then": "NUM_RIGA = 1, 2, 3, ... secondo l'ordine di ricezione",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L45",
+          "quote": "int numRiga = 1;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L52",
+          "quote": "riga.setNumRiga(numRiga++);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si crea un ordine e il totale è calcolato THE SYSTEM SHALL controllare il fido del cliente prima di assegnare numero e id e di inserire testata e righe",
+      "given": "ordine validato con totale calcolato",
+      "when": "si sta per registrare l'ordine",
+      "then": "se il fido è superato l'ordine non viene inserito",
+      "confidence": 0.93,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L58",
+          "quote": "controllaFido(con, cliente, totale);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine viene registrato THE SYSTEM SHALL assegnargli il numero nel formato \"OR\" + anno della data ordine + \"-\" + id ordine",
+      "given": "ordine che ha superato validazione e controllo fido",
+      "when": "si assegna id e numero ordine",
+      "then": "NUM_ORDINE = OR<anno>-<idOrdine>",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L61",
+          "quote": "ordine.setNumOrdine(\"OR\" + DateUtil.year(ordine.getDtOrdine()) + \"-\" + ordine.getIdOrdine());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN l'esposizione del cliente sommata al totale dell'ordine supera il fido (credit limit) THE SYSTEM SHALL rifiutare l'ordine con errore FIDO_SUPERATO (un ordine esattamente pari al fido è ammesso)",
+      "given": "cliente con fido e una certa esposizione",
+      "when": "esposizione + totale ordine > fido",
+      "then": "rifiuto con FIDO_SUPERATO; se la somma è uguale al fido l'ordine passa",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L190",
+          "quote": "Rifiuta l'ordine se l'esposizione del cliente piu' il totale supera il fido."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L196",
+          "quote": "if (esposizione.add(totale).compareTo(creditLimit) > 0) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN il fido del cliente è zero THE SYSTEM SHALL rifiutare ogni ordine con importo maggiore di zero, trattando il fido a zero come \"nessun fido\"",
+      "given": "cliente con fido pari a zero",
+      "when": "si controlla il fido per un ordine con importo",
+      "then": "rifiuto con FIDO_SUPERATO",
+      "confidence": 0.8,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L191",
+          "quote": "Un fido a zero vuol dire \"nessun fido\": ogni ordine con importo viene rifiutato."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L196",
+          "quote": "if (esposizione.add(totale).compareTo(creditLimit) > 0) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si conferma un ordine (BZ -> CF) THE SYSTEM SHALL verificare di nuovo il fido del cliente con il totale dell'ordine prima di cambiare stato, perché nel frattempo il cliente può aver confermato altri ordini",
+      "given": "ordine in bozza da confermare",
+      "when": "viene richiesta la conferma",
+      "then": "controllo del fido con il totale dell'ordine; se superato la conferma è rifiutata e lo stato non cambia",
+      "confidence": 0.93,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L82",
+          "quote": "BZ -> CF. Il fido si controlla di nuovo: fra la creazione e la conferma il cliente puo' aver"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L95",
+          "quote": "controllaFido(con, cliente, ordine.getTotOrdine());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN la conferma dell'ordine va a buon fine (transazione completata) THE SYSTEM SHALL inviare al cliente una notifica di conferma con numero ordine e totale",
+      "given": "ordine confermato e transazione conclusa con commit",
+      "when": "la conferma è completata",
+      "then": "notifica di conferma all'indirizzo email del cliente con numero e totale dell'ordine, inviata dopo il commit",
+      "confidence": 0.88,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L97",
+          "quote": "con.commit();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L107",
+          "quote": "notificationService.inviaConfermaOrdine(cliente.getEmail(), ordine.getNumOrdine(), ordine.getTotOrdine());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine è in stato BOZZA THE SYSTEM SHALL ammettere solo le transizioni verso CONFERMATO e ANNULLATO",
+      "given": "ordine in stato BZ",
+      "when": "si richiede un cambio di stato",
+      "then": "ammessi solo BZ->CF e BZ->AN",
+      "confidence": 0.98,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderStatus.java",
+          "locator": "L34-L35",
+          "quote": "return target == CONFERMATO || target == ANNULLATO;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine è in stato CONFERMATO THE SYSTEM SHALL ammettere solo le transizioni verso EVASO e ANNULLATO",
+      "given": "ordine in stato CF",
+      "when": "si richiede un cambio di stato",
+      "then": "ammessi solo CF->EV e CF->AN",
+      "confidence": 0.98,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderStatus.java",
+          "locator": "L36-L37",
+          "quote": "return target == EVASO || target == ANNULLATO;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine è in stato EVASO THE SYSTEM SHALL ammettere solo la transizione verso FATTURATO, escludendo l'annullamento (serve una nota di credito)",
+      "given": "ordine in stato EV",
+      "when": "si richiede un cambio di stato",
+      "then": "ammessa solo EV->FT; l'annullamento è rifiutato",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderStatus.java",
+          "locator": "L38-L39",
+          "quote": "return target == FATTURATO;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L115",
+          "quote": "Da EV in poi l'annullamento non e' ammesso: serve una nota di credito."
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine è in stato FATTURATO o ANNULLATO THE SYSTEM SHALL rifiutare qualsiasi cambio di stato, essendo stati finali",
+      "given": "ordine in stato FT o AN",
+      "when": "si richiede qualunque transizione",
+      "then": "nessuna transizione ammessa",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderStatus.java",
+          "locator": "L31",
+          "quote": "Transizioni ammesse; FT e AN sono stati finali."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderStatus.java",
+          "locator": "L40-L41",
+          "quote": "default:"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si richiede conferma, evasione o annullamento di un ordine la cui transizione di stato non è ammessa THE SYSTEM SHALL rifiutare l'operazione con errore TRANSIZIONE_NON_AMMESSA",
+      "given": "ordine esistente in un certo stato",
+      "when": "lo stato richiesto non è raggiungibile dallo stato corrente",
+      "then": "rifiuto con TRANSIZIONE_NON_AMMESSA e nessuna modifica dello stato",
+      "confidence": 0.97,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L175-L176",
+          "quote": "if (!ordine.getStato().canMoveTo(nuovo)) {"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si opera su un ordine che non esiste THE SYSTEM SHALL rifiutare l'operazione con errore ORDINE_INESISTENTE",
+      "given": "identificativo ordine fornito",
+      "when": "l'ordine non viene trovato",
+      "then": "rifiuto con ORDINE_INESISTENTE",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L168-L169",
+          "quote": "throw new BusinessException(\"ORDINE_INESISTENTE\", \"Ordine \" + idOrdine + \" inesistente\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si cambia lo stato di un ordine e lo stato in archivio non è più quello letto (modificato da un altro utente) THE SYSTEM SHALL rifiutare il cambio con errore ORDINE_MODIFICATO (blocco ottimistico)",
+      "given": "ordine letto in uno stato atteso",
+      "when": "l'aggiornamento condizionato allo stato atteso non tocca esattamente una riga",
+      "then": "rifiuto con ORDINE_MODIFICATO",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderService.java",
+          "locator": "L183-L184",
+          "quote": "if (orderDao.updateStato(con, ordine.getIdOrdine(), ordine.getStato(), nuovo) != 1) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L181",
+          "quote": "sql += \" WHERE ID_ORDINE = ? AND STATO = ?\";"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine passa allo stato CONFERMATO THE SYSTEM SHALL registrare la data di conferma con la data corrente del database",
+      "given": "transizione verso CF",
+      "when": "lo stato viene aggiornato",
+      "then": "DT_CONFERMA = SYSDATE",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L176-L177",
+          "quote": "sql += \", DT_CONFERMA = SYSDATE\";"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine passa allo stato EVASO THE SYSTEM SHALL registrare la data di evasione con la data corrente del database",
+      "given": "transizione verso EV",
+      "when": "lo stato viene aggiornato",
+      "then": "DT_EVASIONE = SYSDATE",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L178-L179",
+          "quote": "sql += \", DT_EVASIONE = SYSDATE\";"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN si cerca un ordine con una data finale THE SYSTEM SHALL includere gli ordini dell'intero giorno finale, confrontando la data ordine con la mezzanotte del giorno successivo",
+      "given": "ricerca ordini con filtro data 'al'",
+      "when": "il filtro data finale è valorizzato",
+      "then": "DT_ORDINE < giorno finale + 1 giorno, quindi il giorno finale è compreso",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L61-L63",
+          "quote": "il giorno finale e' compreso: si arriva a mezzanotte del giorno dopo"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/ordini/OrderDao.java",
+          "locator": "L63",
+          "quote": "params.add(DateUtil.toTimestamp(DateUtil.addDays(al, 1)));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura viene verificata prima del commit e non ha righe THE SYSTEM SHALL rifiutarla come incoerente (FATTURA_INCOERENTE)",
+      "given": "fattura appena composta",
+      "when": "verifica di coerenza con fattura nulla o senza righe",
+      "then": "errore FATTURA_INCOERENTE 'fattura senza righe'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L17",
+          "quote": "if (fattura == null || fattura.getRighe() == null || fattura.getRighe().isEmpty()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L18",
+          "quote": "fattura senza righe"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L64",
+          "quote": "FATTURA_INCOERENTE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura viene verificata prima del commit e il numero fattura e' assente o non ha il formato FT/<anno a 4 cifre>/<progressivo a 6 cifre> THE SYSTEM SHALL rifiutarla come incoerente",
+      "given": "fattura appena composta",
+      "when": "verifica di coerenza con numero nullo o non conforme al formato FT/AAAA/NNNNNN",
+      "then": "errore FATTURA_INCOERENTE 'numero non conforme'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L21",
+          "quote": "numero.matches(\"FT/"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L22",
+          "quote": "numero non conforme:"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura ha una data di scadenza precedente alla data di emissione THE SYSTEM SHALL rifiutarla come incoerente",
+      "given": "fattura con data di scadenza valorizzata",
+      "when": "verifica di coerenza con scadenza anteriore all'emissione",
+      "then": "errore FATTURA_INCOERENTE 'scadenza precedente alla data di emissione'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L24",
+          "quote": "if (fattura.getDtScadenza() != null && fattura.getDtScadenza().before(fattura.getIssueDate())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L25",
+          "quote": "scadenza precedente alla data di emissione"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una riga di fattura ha quantita' minore o uguale a zero oppure prezzo unitario mancante o negativo THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "riga di fattura in verifica",
+      "when": "quantita' <= 0, prezzo nullo o prezzo negativo",
+      "then": "errore FATTURA_INCOERENTE 'quantita' o prezzo non validi'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L29",
+          "quote": "if (riga.getQta() <= 0 || riga.getPrezzoUnit() == null || riga.getPrezzoUnit().signum() < 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L30",
+          "quote": "con quantita' o prezzo non validi"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una riga di fattura ha lo sconto mancante o negativo THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "riga di fattura in verifica",
+      "when": "sconto nullo o negativo",
+      "then": "errore FATTURA_INCOERENTE 'sconto mancante o negativo'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L32",
+          "quote": "if (riga.getSconto() == null || riga.getSconto().signum() < 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L33",
+          "quote": "con sconto mancante o negativo"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN lo sconto di una riga supera l'importo lordo (prezzo unitario per quantita') THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "riga di fattura in verifica",
+      "when": "sconto > prezzo unitario x quantita'",
+      "then": "errore FATTURA_INCOERENTE 'lo sconto supera l'importo'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L35",
+          "quote": "BigDecimal lordo = riga.getPrezzoUnit().multiply(BigDecimal.valueOf(riga.getQta()));"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L36",
+          "quote": "if (riga.getSconto().compareTo(lordo) > 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L37",
+          "quote": "lo sconto supera l'importo"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN l'imponibile registrato su una riga differisce da quantita' per prezzo meno sconto THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "riga di fattura in verifica",
+      "when": "imponibile di riga assente o diverso dal valore ricalcolato con VatCalculator.imponibileRiga",
+      "then": "errore FATTURA_INCOERENTE 'imponibile diverso da quantita' per prezzo meno sconto'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L39",
+          "quote": "BigDecimal atteso = VatCalculator.imponibileRiga(riga.getQta(), riga.getPrezzoUnit(), riga.getSconto());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L40",
+          "quote": "if (riga.getImponibileRiga() == null || differisce(atteso, riga.getImponibileRiga())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L41",
+          "quote": "imponibile diverso da quantita' per prezzo meno sconto"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una riga di fattura ha un'aliquota IVA non ammessa THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "riga di fattura in verifica",
+      "when": "aliquota IVA non fra quelle ammesse",
+      "then": "errore FATTURA_INCOERENTE 'aliquota IVA non ammessa'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L43",
+          "quote": "if (!VatCalculator.aliquotaAmmessa(riga.getAliqIva())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L44",
+          "quote": "aliquota IVA non ammessa"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN l'imponibile di testata non coincide con la somma degli imponibili di riga THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "fattura con righe valide",
+      "when": "imponibile di testata diverso dalla somma degli imponibili di riga",
+      "then": "errore FATTURA_INCOERENTE 'l'imponibile di testata non e' la somma delle righe'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L46",
+          "quote": "sommaRighe = sommaRighe.add(riga.getImponibileRiga());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L48",
+          "quote": "if (differisce(sommaRighe, fattura.getImponibile())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L49",
+          "quote": "l'imponibile di testata non e' la somma delle righe"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN il totale della fattura non coincide con imponibile piu' IVA THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "fattura con testata valorizzata",
+      "when": "totale diverso da imponibile + importo IVA",
+      "then": "errore FATTURA_INCOERENTE 'il totale non e' imponibile piu' IVA'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L51",
+          "quote": "if (differisce(fattura.getImponibile().add(fattura.getImportoIva()), fattura.getTotale())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L52",
+          "quote": "il totale non e' imponibile piu' IVA"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN il totale della fattura e' negativo THE SYSTEM SHALL rifiutare la fattura come incoerente",
+      "given": "fattura in verifica",
+      "when": "totale < 0",
+      "then": "errore FATTURA_INCOERENTE 'totale negativo'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L54",
+          "quote": "if (fattura.getTotale().signum() < 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L55",
+          "quote": "totale negativo"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la verifica di coerenza confronta due importi THE SYSTEM SHALL considerarli diversi solo se la differenza assoluta supera 0,01 euro",
+      "given": "importi calcolati e importi registrati sulla fattura",
+      "when": "confronto fra importi nei controlli di coerenza",
+      "then": "tolleranza di un centesimo: differenze fino a 0,01 sono accettate",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L11",
+          "quote": "private static final BigDecimal TOLLERANZA = new BigDecimal(\"0.01\");"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceConsistency.java",
+          "locator": "L60",
+          "quote": "return a.subtract(b).abs().compareTo(TOLLERANZA) > 0;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si richiede il numero di una nuova fattura con anno di emissione fuori dall'intervallo 2000-2099 THE SYSTEM SHALL rifiutare la richiesta",
+      "given": "richiesta del prossimo numero fattura",
+      "when": "anno < 2000 oppure anno > 2099",
+      "then": "eccezione 'Anno di emissione fuori intervallo'",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L33",
+          "quote": "if (anno < 2000 || anno > 2099) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L34",
+          "quote": "Anno di emissione fuori intervallo:"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si assegna il numero a una nuova fattura THE SYSTEM SHALL usare il formato FT/<anno>/<progressivo a sei cifre> con progressivo pari al massimo dell'anno di emissione piu' uno, ripartendo da 1 a ogni anno",
+      "given": "anno di emissione della fattura",
+      "when": "emissione di una nuova fattura",
+      "then": "numero FT/AAAA/NNNNNN; la prima fattura dell'anno e' la numero 000001",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L13",
+          "quote": "Il progressivo riparte da 1 a ogni anno"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L21",
+          "quote": "SELECT MAX(TO_NUMBER(SUBSTR(NUM_FATTURA, 9))) FROM FATTURE WHERE NUM_FATTURA LIKE ?"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L44",
+          "quote": "su NULL (nessuna fattura quest'anno) getLong da' 0"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceNumbering.java",
+          "locator": "L46",
+          "quote": "PREFISSO, anno, ultimo + 1"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L69",
+          "quote": "fattura.setNumFattura(InvoiceNumbering.next(con, DateUtil.year(emissione)));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette la fattura di un ordine inesistente THE SYSTEM SHALL rifiutare l'emissione con errore ORDINE_INESISTENTE",
+      "given": "identificativo ordine",
+      "when": "l'ordine non e' presente",
+      "then": "errore ORDINE_INESISTENTE",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L47",
+          "quote": "if (ordine == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L48",
+          "quote": "ORDINE_INESISTENTE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette la fattura di un ordine il cui stato non puo' passare a FATTURATO THE SYSTEM SHALL rifiutare l'emissione con errore ORDINE_NON_FATTURABILE",
+      "given": "ordine esistente",
+      "when": "lo stato corrente non consente la transizione a FATTURATO",
+      "then": "errore ORDINE_NON_FATTURABILE",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L50",
+          "quote": "if (!ordine.getStato().canMoveTo(OrderStatus.FATTURATO)) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L51",
+          "quote": "ORDINE_NON_FATTURABILE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette la fattura di un ordine che ha gia' una fattura THE SYSTEM SHALL rifiutare l'emissione con errore FATTURA_GIA_EMESSA",
+      "given": "ordine fatturabile",
+      "when": "esiste gia' almeno una fattura per lo stesso ordine",
+      "then": "errore FATTURA_GIA_EMESSA (una sola fattura per ordine)",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L54",
+          "quote": "if (invoiceDao.esisteFatturaPerOrdine(con, idOrdine)) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L55",
+          "quote": "FATTURA_GIA_EMESSA"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L64",
+          "quote": "SELECT COUNT(*) FROM FATTURE WHERE ID_ORDINE = ?"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette la fattura di un ordine il cui cliente non esiste o non e' attivo THE SYSTEM SHALL rifiutare l'emissione con errore CLIENTE_NON_FATTURABILE",
+      "given": "ordine fatturabile",
+      "when": "cliente assente o non attivo",
+      "then": "errore CLIENTE_NON_FATTURABILE",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L58",
+          "quote": "if (cliente == null || !cliente.isAttivo()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L59",
+          "quote": "CLIENTE_NON_FATTURABILE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette la fattura di un ordine senza righe THE SYSTEM SHALL rifiutare l'emissione con errore ORDINE_SENZA_RIGHE",
+      "given": "ordine fatturabile con cliente attivo",
+      "when": "l'ordine non ha righe",
+      "then": "errore ORDINE_SENZA_RIGHE",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L62",
+          "quote": "if (righeOrdine.isEmpty()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L63",
+          "quote": "ORDINE_SENZA_RIGHE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette una fattura senza indicare la data di emissione THE SYSTEM SHALL usare la data odierna",
+      "given": "richiesta di emissione",
+      "when": "data di emissione nulla",
+      "then": "data di emissione = oggi",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L66",
+          "quote": "Date emissione = dataEmissione == null ? DateUtil.today() : dataEmissione;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emette una fattura THE SYSTEM SHALL calcolare la data di scadenza in base alla modalita' di pagamento del cliente e alla data di emissione",
+      "given": "cliente con tipo pagamento e data di emissione",
+      "when": "creazione della testata di fattura",
+      "then": "scadenza = PaymentTerms.calcolaScadenza(tipo pagamento del cliente, emissione)",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L73",
+          "quote": "fattura.setDtScadenza(PaymentTerms.calcolaScadenza(cliente.getTipoPag(), emissione));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura viene creata THE SYSTEM SHALL registrarla come aperta (STATO_PAG = 'A') e non ancora esportata (FLG_ESPORTATA = 'N'), con totali iniziali a zero",
+      "given": "emissione di una nuova fattura",
+      "when": "inserimento della testata",
+      "then": "stato pagamento 'A', flag esportata 'N', importi a 0 fino al calcolo dei totali",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L77",
+          "quote": "DT_SCADENZA, STATO_PAG, FLG_ESPORTATA)"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L78",
+          "quote": "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'A', 'N')"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si genera una riga di fattura da una riga d'ordine THE SYSTEM SHALL riprendere quantita' e prezzo unitario dalla riga d'ordine e descrizione e aliquota IVA correnti dall'anagrafica articolo",
+      "given": "riga d'ordine da fatturare",
+      "when": "composizione della riga di fattura",
+      "then": "quantita' e prezzo dall'ordine; descrizione e aliquota IVA dall'articolo",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L105",
+          "quote": "riga.setQta(ro.getQta());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L106",
+          "quote": "riga.setPrezzoUnit(ro.getPrezzoUnit());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L107",
+          "quote": "invoiceDao.completaDaArticolo(con, riga);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L79",
+          "quote": "Descrizione e aliquota IVA correnti dell'articolo, da copiare sulla riga di fattura."
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN l'articolo di una riga d'ordine non e' piu' in anagrafica (aliquota IVA non recuperabile) THE SYSTEM SHALL interrompere l'emissione con errore ARTICOLO_INESISTENTE",
+      "given": "riga d'ordine in fatturazione",
+      "when": "nessuna aliquota IVA ottenuta dall'anagrafica articolo",
+      "then": "errore ARTICOLO_INESISTENTE e annullamento dell'emissione",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L108",
+          "quote": "if (riga.getAliqIva() == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L109",
+          "quote": "ARTICOLO_INESISTENTE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si compone una riga di fattura THE SYSTEM SHALL ottenere lo sconto fedelta' dal package PKG_FATTURAZIONE.CALCOLA_SCONTO (cliente, articolo, importo della riga d'ordine) e usare zero se il valore restituito e' nullo",
+      "given": "riga d'ordine con cliente e articolo",
+      "when": "composizione della riga di fattura",
+      "then": "sconto di riga = importo restituito dal package (0 se nullo); la logica dello sconto e' nel package, non visibile nel payload",
+      "confidence": 0.85,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L91",
+          "quote": "Lo sconto fedelta' lo calcola il package PKG_FATTURAZIONE: restituisce l'importo in euro."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L92",
+          "quote": "PKG_FATTURAZIONE.CALCOLA_SCONTO(?, ?, ?)}"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L114",
+          "quote": "csSconto.setBigDecimal(4, ro.getImporto());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L117",
+          "quote": "riga.setSconto(sconto == null ? BigDecimal.ZERO : sconto);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN tutte le righe sono composte THE SYSTEM SHALL impostare imponibile di testata come somma degli imponibili di riga, IVA calcolata per aliquota, sconto totale come somma degli sconti e totale come imponibile piu' IVA",
+      "given": "righe di fattura composte",
+      "when": "calcolo dei totali di testata",
+      "then": "imponibile, IVA, sconto e totale valorizzati; totale = imponibile + IVA",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L138",
+          "quote": "BigDecimal imponibile = VatCalculator.totaleImponibile(righe);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L139",
+          "quote": "BigDecimal iva = VatCalculator.calcolaIva(righe);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L142",
+          "quote": "fattura.setImportoSconto(VatCalculator.totaleSconto(righe));"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L143",
+          "quote": "fattura.setTotale(imponibile.add(iva));"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L51",
+          "quote": "totale = totale.add(riga.getImponibileRiga());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L61",
+          "quote": "totale = totale.add(riga.getSconto());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN i totali della fattura sono stati composti e prima di scriverli e di fare il commit THE SYSTEM SHALL eseguire la verifica di coerenza della fattura",
+      "given": "fattura con righe e totali composti",
+      "when": "fase finale dell'emissione",
+      "then": "la verifica di coerenza viene eseguita prima dell'aggiornamento dei totali; se fallisce l'emissione non viene confermata",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L145",
+          "quote": "InvoiceConsistency.verifica(fattura);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L148",
+          "quote": "UPDATE FATTURE SET IMPONIBILE = ?, IMPORTO_IVA = ?, IMPORTO_SCONTO = ?, TOTALE = ? WHERE ID_FATTURA = ?"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la fattura viene emessa THE SYSTEM SHALL portare l'ordine dallo stato EV a FT solo se e' ancora in stato EV, altrimenti rifiutare l'emissione con errore ORDINE_MODIFICATO",
+      "given": "fattura composta e verificata",
+      "when": "aggiornamento dello stato dell'ordine",
+      "then": "ordine passa a 'FT' se era 'EV'; se nessuna riga e' aggiornata, errore ORDINE_MODIFICATO (modifica concorrente)",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L160",
+          "quote": "UPDATE ORDINI SET STATO = 'FT' WHERE ID_ORDINE = ? AND STATO = 'EV'"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L163",
+          "quote": "if (psOrdine.executeUpdate() != 1) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L164",
+          "quote": "e' stato modificato da un altro utente"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN l'emissione di una fattura fallisce in qualunque passo THE SYSTEM SHALL annullare (rollback) l'intera transazione, e confermarla (commit) solo se testata, righe, sconti e passaggio dell'ordine a FT sono tutti riusciti",
+      "given": "emissione di fattura in corso",
+      "when": "errore SQL o di business durante l'emissione",
+      "then": "rollback: o c'e' tutto o non c'e' niente",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L38",
+          "quote": "stanno in una sola transazione: o c'e' tutto o non c'e' niente."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L44",
+          "quote": "con.setAutoCommit(false);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L170",
+          "quote": "con.commit();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L177",
+          "quote": "con.rollback();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L186",
+          "quote": "con.rollback();"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura e' stata emessa e confermata THE SYSTEM SHALL inviare al cliente la notifica di fattura emessa con numero fattura e totale",
+      "given": "fattura emessa dopo il commit",
+      "when": "emissione completata",
+      "then": "notifica al cliente (email) con numero e totale",
+      "confidence": 0.85,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L170",
+          "quote": "con.commit();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L172",
+          "quote": "notificationService.inviaFatturaEmessa(cliente.getEmail(), fattura.getNumFattura(), fattura.getTotale());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si emettono le fatture di tutti gli ordini evasi e un ordine non si puo' fatturare (errore di business) THE SYSTEM SHALL saltare quell'ordine, registrarne il codice d'errore e proseguire con gli altri",
+      "given": "elenco degli ordini evasi da fatturare",
+      "when": "emissione massiva con un ordine che genera BusinessException",
+      "then": "ordine saltato, gli altri vengono fatturati",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L197",
+          "quote": "un ordine che non si puo' fatturare non ferma gli altri"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L203",
+          "quote": "catch (BusinessException e)"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L204",
+          "quote": "saltato:"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si cercano gli ordini da fatturare THE SYSTEM SHALL considerare solo gli ordini in stato EVASO",
+      "given": "maschera 'Fatture da emettere'",
+      "when": "lettura degli ordini da fatturare",
+      "then": "elenco degli ordini evasi in attesa di fattura",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L210",
+          "quote": "Ordini evasi in attesa di fattura"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L215",
+          "quote": "return orderDao.search(con, null, OrderStatus.EVASO, null, null);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si legge o si registra il pagamento di una fattura inesistente THE SYSTEM SHALL rifiutare l'operazione con errore FATTURA_INESISTENTE",
+      "given": "identificativo fattura",
+      "when": "la fattura non e' presente",
+      "then": "errore FATTURA_INESISTENTE",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L228",
+          "quote": "if (fattura == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L229",
+          "quote": "FATTURA_INESISTENTE"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L245",
+          "quote": "FATTURA_INESISTENTE"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si registra il pagamento di una fattura che non e' aperta (stato diverso da 'A') THE SYSTEM SHALL rifiutare l'operazione con errore FATTURA_GIA_PAGATA",
+      "given": "fattura esistente",
+      "when": "registrazione pagamento con stato pagamento diverso da 'A'",
+      "then": "errore FATTURA_GIA_PAGATA",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L247",
+          "quote": "if (!fattura.isAperta()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L248",
+          "quote": "FATTURA_GIA_PAGATA"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/Invoice.java",
+          "locator": "L27",
+          "quote": "return \"A\".equals(statoPag);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si registra il pagamento di una fattura aperta THE SYSTEM SHALL portare lo stato pagamento da 'A' a 'P' solo se la fattura e' ancora aperta, altrimenti rifiutare con errore FATTURA_MODIFICATA",
+      "given": "fattura aperta",
+      "when": "registrazione pagamento",
+      "then": "STATO_PAG diventa 'P'; se nessuna riga e' aggiornata, errore FATTURA_MODIFICATA (modifica concorrente)",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L99",
+          "quote": "UPDATE FATTURE SET STATO_PAG = 'P' WHERE ID_FATTURA = ? AND STATO_PAG = 'A'"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L250",
+          "quote": "if (invoiceDao.segnaPagata(con, idFattura) != 1) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceService.java",
+          "locator": "L251",
+          "quote": "e' stata modificata da un altro utente"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si cercano le fatture da passare allo studio contabile THE SYSTEM SHALL selezionare solo quelle con flag esportata 'N', in ordine di data di emissione e poi di identificativo",
+      "given": "fatture presenti",
+      "when": "lettura delle fatture da esportare",
+      "then": "fatture non ancora esportate, ordinate per DT_EMIS e ID_FATTURA",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L44",
+          "quote": "Fatture non ancora passate allo studio contabile, in ordine di emissione."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L47",
+          "quote": "WHERE FLG_ESPORTATA = 'N' ORDER BY DT_EMIS, ID_FATTURA"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una fattura viene segnata come esportata THE SYSTEM SHALL portare il flag esportata da 'N' a 'S' solo se la fattura non e' gia' stata esportata",
+      "given": "fattura passata allo studio contabile",
+      "when": "marcatura come esportata",
+      "then": "FLG_ESPORTATA diventa 'S' solo se era 'N' (nessuna riga aggiornata se gia' esportata)",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/InvoiceDao.java",
+          "locator": "L109",
+          "quote": "UPDATE FATTURE SET FLG_ESPORTATA = 'S' WHERE ID_FATTURA = ? AND FLG_ESPORTATA = 'N'"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la modalita' di pagamento del cliente e' BA o RD THE SYSTEM SHALL fissare la scadenza al giorno stesso dell'emissione, senza spostamenti per sabati, domeniche o festivi",
+      "given": "tipo pagamento BA o RD",
+      "when": "calcolo della scadenza",
+      "then": "scadenza = data di emissione",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L12",
+          "quote": "BA e RD scadono il giorno stesso, BV a 30 giorni, RB a fine mese piu' 30 giorni."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L32",
+          "quote": "return emissione;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la modalita' di pagamento del cliente e' BV THE SYSTEM SHALL fissare la scadenza a 30 giorni dall'emissione, spostata al primo giorno lavorativo successivo se cade in un giorno non lavorativo",
+      "given": "tipo pagamento BV",
+      "when": "calcolo della scadenza",
+      "then": "scadenza = primo giorno lavorativo dal giorno emissione + 30",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L34",
+          "quote": "base = DateUtil.addDays(emissione, 30);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L40",
+          "quote": "return primoGiornoLavorativo(base);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la modalita' di pagamento del cliente e' RB, oppure e' assente THE SYSTEM SHALL fissare la scadenza a fine mese dell'emissione piu' 30 giorni, spostata al primo giorno lavorativo successivo se cade in un giorno non lavorativo",
+      "given": "tipo pagamento RB o nullo (il valore nullo equivale a RB)",
+      "when": "calcolo della scadenza",
+      "then": "scadenza = primo giorno lavorativo dal fine mese + 30 giorni",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L29",
+          "quote": "String tipo = tipoPag == null ? \"RB\" : tipoPag.trim().toUpperCase();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L36",
+          "quote": "base = DateUtil.addDays(DateUtil.endOfMonth(emissione), 30);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L40",
+          "quote": "return primoGiornoLavorativo(base);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN la modalita' di pagamento del cliente non e' fra BA, RD, BV, RB THE SYSTEM SHALL rifiutare il calcolo della scadenza con errore TIPO_PAG_SCONOSCIUTO",
+      "given": "tipo pagamento valorizzato ma sconosciuto",
+      "when": "calcolo della scadenza",
+      "then": "errore TIPO_PAG_SCONOSCIUTO",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L38",
+          "quote": "Modalita' di pagamento sconosciuta:"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN una scadenza a termine cade di sabato, di domenica o in un giorno festivo THE SYSTEM SHALL spostarla in avanti al primo giorno lavorativo",
+      "given": "scadenza calcolata per BV o RB",
+      "when": "la data cade in weekend o festivita'",
+      "then": "data avanzata di un giorno alla volta fino al primo giorno lavorativo",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L13",
+          "quote": "Le scadenze a termine non cadono mai di sabato, di domenica o in un giorno festivo."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L45",
+          "quote": "while (DateUtil.isWeekend(corrente) || isFestivo(corrente)) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L46",
+          "quote": "corrente = DateUtil.addDays(corrente, 1);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si valuta se una data e' festiva THE SYSTEM SHALL considerare festivi il 1/1, 6/1, 25/4, 1/5, 2/6, 15/8, 1/11, 8/12, 25/12, 26/12 e il lunedi' di Pasqua (Pasquetta)",
+      "given": "data di scadenza candidata",
+      "when": "verifica del giorno festivo",
+      "then": "festivo se coincide con una festivita' fissa nazionale o con Pasquetta",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L17",
+          "quote": "Festivita' fisse nazionali come {mese, giorno}; Pasquetta si calcola a parte."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L19",
+          "quote": "{1, 1}, {1, 6}, {4, 25}, {5, 1}, {6, 2}, {8, 15}, {11, 1}, {12, 8}, {12, 25}, {12, 26}"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/PaymentTerms.java",
+          "locator": "L61",
+          "quote": "return DateUtil.sameDay(data, pasquetta(c.get(Calendar.YEAR)));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si calcola l'imponibile di una riga THE SYSTEM SHALL usare quantita' per prezzo unitario meno lo sconto, mai sotto zero, arrotondato a due decimali (HALF_UP), e restituire zero se il prezzo manca o la quantita' non e' positiva",
+      "given": "quantita', prezzo unitario e sconto di riga",
+      "when": "calcolo dell'imponibile di riga",
+      "then": "max(0, quantita' x prezzo - sconto) a due decimali HALF_UP; 0 se prezzo nullo o quantita' <= 0",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L20",
+          "quote": "Imponibile di riga: quantita' per prezzo meno lo sconto, mai sotto zero, a due decimali."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L22",
+          "quote": "if (prezzoUnit == null || qta <= 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L29",
+          "quote": "if (netto.signum() < 0) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L32",
+          "quote": "return netto.setScale(2, RoundingMode.HALF_UP);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si valida un'aliquota IVA THE SYSTEM SHALL ammettere solo 0 (esente), 4, 5, 10 e 22 per cento e rifiutare l'aliquota nulla",
+      "given": "aliquota IVA di una riga",
+      "when": "verifica dell'aliquota",
+      "then": "ammessa solo se 0, 4, 5, 10 o 22",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L35",
+          "quote": "Aliquote in uso: 22, 10, 5 e 4 per cento, piu' lo zero per le operazioni esenti."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L37",
+          "quote": "if (aliquota == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L44",
+          "quote": "aliquota.compareTo(new BigDecimal(\"22\")) == 0;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si calcola l'IVA di una fattura THE SYSTEM SHALL raggruppare gli imponibili per aliquota, applicare l'aliquota al totale del gruppo e arrotondare una sola volta per gruppo a due decimali (HALF_UP), senza imposta per le operazioni esenti",
+      "given": "righe di fattura con imponibile e aliquota",
+      "when": "calcolo dell'IVA di testata",
+      "then": "IVA = somma, per ogni aliquota diversa da zero, di (imponibile del gruppo x aliquota / 100) arrotondato a due decimali",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L12",
+          "quote": "L'IVA si calcola per aliquota sul totale imponibile, non riga per riga."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L67",
+          "quote": "IVA dovuta: raggruppa gli imponibili per aliquota e arrotonda una volta per gruppo."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L83",
+          "quote": "operazioni esenti: nessuna imposta"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L85",
+          "quote": "iva = iva.add(gruppo.getValue().multiply(gruppo.getKey()).divide(CENTO, 2, RoundingMode.HALF_UP));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si calcola l'IVA e una riga ha un'aliquota non ammessa THE SYSTEM SHALL interrompere il calcolo con errore ALIQUOTA_NON_AMMESSA indicando il numero di riga",
+      "given": "riga di fattura con aliquota IVA",
+      "when": "calcolo dell'IVA con aliquota non fra quelle ammesse",
+      "then": "errore ALIQUOTA_NON_AMMESSA",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L72",
+          "quote": "if (!aliquotaAmmessa(aliquota)) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L73",
+          "quote": "ALIQUOTA_NON_AMMESSA"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/fatturazione/VatCalculator.java",
+          "locator": "L74",
+          "quote": "Aliquota IVA non ammessa sulla riga"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN parte l'esportazione notturna THE SYSTEM SHALL selezionare per l'esportazione le fatture con FLG_ESPORTATA = 'N', cioè non ancora passate allo studio contabile",
+      "given": "Esistono fatture nel database; alcune hanno FLG_ESPORTATA = 'N'",
+      "when": "Il job di esportazione viene eseguito",
+      "then": "Vengono prese in carico solo le fatture non ancora esportate",
+      "confidence": 0.8,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L51",
+          "quote": "/** Esporta tutte le fatture con FLG_ESPORTATA = 'N'; restituisce quante ne ha segnate. */"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L56",
+          "quote": "List<Invoice> fatture = invoiceDao.findDaEsportare(con);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN non ci sono fatture da esportare THE SYSTEM SHALL terminare senza produrre file e senza errore, restituendo 0",
+      "given": "Nessuna fattura risulta da esportare",
+      "when": "Il job legge l'elenco delle fatture da esportare",
+      "then": "Il job termina con esito positivo, senza file e senza fatture segnate",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L57",
+          "quote": "if (fatture.isEmpty()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L58",
+          "quote": "System.out.println(\"EsportaFattureJob: nessuna fattura da esportare\");"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L59",
+          "quote": "return 0;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il cliente di una fattura da esportare non esiste THE SYSTEM SHALL interrompere l'intero batch con una BatchAbortException",
+      "given": "Una fattura da esportare fa riferimento a un idCliente non presente",
+      "when": "Il job cerca il cliente della fattura",
+      "then": "Il batch viene interrotto con messaggio che indica fattura e cliente inesistente",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L67",
+          "quote": "if (cliente == null) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L68",
+          "quote": "throw new BatchAbortException(\"Fattura \" + fattura.getNumFattura()"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L69",
+          "quote": "+ \": il cliente \" + fattura.getIdCliente() + \" non esiste\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il cliente di una fattura da esportare non ha la partita IVA (vuota) THE SYSTEM SHALL interrompere l'intero batch con una BatchAbortException",
+      "given": "Una fattura da esportare appartiene a un cliente con partita IVA vuota",
+      "when": "Il job controlla il cliente della fattura",
+      "then": "Il batch viene interrotto con messaggio che indica fattura e cliente senza partita IVA",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L71",
+          "quote": "if (StringUtil.isBlank(cliente.getPartitaIva())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L72",
+          "quote": "throw new BatchAbortException(\"Fattura \" + fattura.getNumFattura()"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L73",
+          "quote": "+ \": il cliente \" + cliente.getIdCliente() + \" non ha la partita IVA\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN ci sono fatture da esportare THE SYSTEM SHALL controllare i clienti di tutte le fatture prima di scrivere qualunque file, così che un errore sui dati non lasci file prodotti",
+      "given": "Esiste almeno una fattura da esportare",
+      "when": "Il job elabora il giro di esportazione",
+      "then": "Prima si validano tutte le fatture, poi si scrivono i file; se la validazione fallisce non esce alcun file",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L62",
+          "quote": "// Prima si controlla tutto il giro, poi si scrive: un cliente senza partita IVA"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L63",
+          "quote": "// fa fermare il batch prima che esca qualunque file."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L78",
+          "quote": "List<File> prodotti = exportService.esporta(records, dir);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN i file di esportazione sono stati prodotti THE SYSTEM SHALL segnare le fatture come esportate in un'unica transazione e annullarla (rollback) se si verifica un errore SQL",
+      "given": "I file di esportazione sono stati scritti senza errori",
+      "when": "Il job aggiorna lo stato delle fatture esportate",
+      "then": "Tutte le fatture vengono segnate con un solo commit; in caso di errore SQL la transazione viene annullata e l'errore propagato",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L79",
+          "quote": "int segnate = segnaEsportate(con, fatture);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L90",
+          "quote": "con.setAutoCommit(false);"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L96",
+          "quote": "con.commit();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L98",
+          "quote": "JdbcUtil.rollbackQuietly(con);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job viene interrotto da una BatchAbortException THE SYSTEM SHALL terminare con codice di uscita 2 (dati da correggere)",
+      "given": "Il job ha rilevato un dato da correggere (cliente inesistente o senza partita IVA)",
+      "when": "La BatchAbortException arriva al main",
+      "then": "Messaggio di interruzione su stderr e uscita con codice 2",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L41",
+          "quote": "} catch (BatchAbortException e) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L43",
+          "quote": "uscita = USCITA_DATI_DA_CORREGGERE;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L30",
+          "quote": "private static final int USCITA_DATI_DA_CORREGGERE = 2;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job fallisce per un errore tecnico (RuntimeException, compresi gli errori di accesso al database) THE SYSTEM SHALL terminare con codice di uscita 1",
+      "given": "Il job incontra un errore tecnico non riconducibile a dati da correggere",
+      "when": "Una RuntimeException diversa da BatchAbortException arriva al main",
+      "then": "Messaggio di fallimento su stderr e uscita con codice 1",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L44",
+          "quote": "} catch (RuntimeException e) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L46",
+          "quote": "uscita = USCITA_ERRORE;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L83",
+          "quote": "throw new IllegalStateException(\"Errore di accesso al database durante l'esportazione\", e);"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN scatta l'orario 23:00 dal lunedì al venerdì THE SYSTEM SHALL lanciare lo script run-export.sh dell'esportazione fatture",
+      "given": "Il crontab dell'utente ofbatch è installato sul server applicativo",
+      "when": "Sono le 23:00 di un giorno feriale (lunedì-venerdì)",
+      "then": "cron avvia /opt/of/batch/run-export.sh",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/crontab",
+          "locator": "L8",
+          "quote": "# minuto ora giorno-del-mese mese giorno-della-settimana comando"
+        },
+        {
+          "source_file": "@of-legacy/batch/crontab",
+          "locator": "L9",
+          "quote": "0 23 * * 1-5 /opt/of/batch/run-export.sh"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job termina con codice 0 e il file FATTURE_<data>.txt esiste THE SYSTEM SHALL spedire il file allo STUDIO-CONTABILE via sftp",
+      "given": "L'esportazione è riuscita e il file .txt del giorno è stato prodotto",
+      "when": "Lo script riceve esito 0 dal job",
+      "then": "Il .txt viene inviato con sftp alla cartella remota dello studio contabile",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L87",
+          "quote": "0) invia_a_studio_contabile ;;"
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L64",
+          "quote": "echo \"put $FILE_TXT $SFTP_DIR_REMOTA/FATTURE_$DATA.txt\" > \"$LOTTO_SFTP\""
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L66",
+          "quote": "sftp -b \"$LOTTO_SFTP\" -i \"$SFTP_CHIAVE\" \"$SFTP_UTENTE@$SFTP_HOST\" >> \"$LOG\" 2>&1"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job termina con codice 0 ma il file FATTURE_<data>.txt non esiste THE SYSTEM SHALL non spedire nulla e concludere l'esportazione con successo",
+      "given": "Il job ha avuto esito 0 senza produrre il file (es. nessuna fattura da esportare)",
+      "when": "Lo script cerca il file .txt da spedire",
+      "then": "Nessuna spedizione, nessun errore, uscita con codice 0",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L60",
+          "quote": "if [ ! -f \"$FILE_TXT\" ]; then"
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L61",
+          "quote": "log \"nessun file $FILE_TXT: niente da spedire\""
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L62",
+          "quote": "return 0"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job termina con codice 2 (dati da correggere) THE SYSTEM SHALL avvisare il CED, non spedire nulla e uscire con codice 2",
+      "given": "Il job si è fermato per dati da correggere",
+      "when": "Lo script riceve esito 2",
+      "then": "Avviso al CED, nessuna spedizione sftp, uscita con codice 2",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L88",
+          "quote": "2) log \"job interrotto: dati da correggere (codice 2)\" ; avvisa \"job interrotto, dati da correggere\" ; exit 2 ;;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN il job termina con un codice diverso da 0 e da 2 THE SYSTEM SHALL avvisare il CED, non spedire nulla e uscire con codice 1",
+      "given": "Il job ha avuto un errore tecnico",
+      "when": "Lo script riceve un esito diverso da 0 e 2",
+      "then": "Avviso al CED con il codice di esito, nessuna spedizione, uscita con codice 1",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L89",
+          "quote": "*) log \"job fallito con codice $ESITO\" ; avvisa \"job fallito, codice $ESITO\" ; exit 1 ;;"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN la spedizione sftp verso lo STUDIO-CONTABILE fallisce THE SYSTEM SHALL avvisare il CED e uscire con codice 1",
+      "given": "Il file .txt esiste ed è in corso la spedizione",
+      "when": "sftp restituisce un codice diverso da 0",
+      "then": "Avviso al CED e uscita con codice 1, senza copia del .csv per l'Amministrazione",
+      "confidence": 1,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L69",
+          "quote": "if [ $RC -ne 0 ]; then"
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L71",
+          "quote": "avvisa \"sftp verso $DESTINATARIO fallito\""
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L72",
+          "quote": "exit 1"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN la spedizione sftp del .txt è riuscita e il file .csv esiste THE SYSTEM SHALL copiare il .csv nella cartella a disposizione dell'Amministrazione",
+      "given": "Il .txt è stato spedito con successo e la copia FATTURE_<data>.csv è presente",
+      "when": "Termina l'invio allo studio contabile",
+      "then": "Il .csv viene copiato in /srv/amministrazione/fatture",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L75",
+          "quote": "if [ -f \"$FILE_CSV\" ]; then"
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L76",
+          "quote": "cp \"$FILE_CSV\" \"$COPIA_AMMINISTRAZIONE/\" >> \"$LOG\" 2>&1"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN l'elenco dei record da esportare è nullo o vuoto THE SYSTEM SHALL rifiutare l'esportazione con l'errore \"Nessuna fattura da esportare\"",
+      "given": "elenco di record assente o senza elementi",
+      "when": "viene richiesta l'esportazione delle fatture",
+      "then": "l'esportazione è rifiutata con IllegalArgumentException e non viene prodotto alcun file",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L32",
+          "quote": "if (records == null || records.isEmpty()) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L33",
+          "quote": "throw new IllegalArgumentException(\"Nessuna fattura da esportare\");"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN si esportano le fatture THE SYSTEM SHALL produrre sempre il file nel tracciato a lunghezza fissa per lo studio contabile, chiamato FATTURE_<yyyyMMdd>.<estensione> con la data di generazione",
+      "given": "almeno una fattura da esportare, indipendentemente dalla configurazione",
+      "when": "viene eseguita l'esportazione",
+      "then": "viene scritto il file del tracciato a lunghezza fissa (FixedWidthFormatter) con nome basato sulla data di generazione, e aggiunto ai file prodotti",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L40",
+          "quote": "String giorno = DateUtil.format(generazione, \"yyyyMMdd\");"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L43",
+          "quote": "ExportFormatter tracciato = new FixedWidthFormatter();"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L44",
+          "quote": "File fileTracciato = new File(dir, \"FATTURE_\" + giorno + \".\" + tracciato.estensione());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN la property export.formatter è valorizzata (non vuota) THE SYSTEM SHALL produrre, oltre al tracciato, una seconda copia con lo stesso nome FATTURE_<yyyyMMdd> e l'estensione del formatter indicato; WHEN è vuota THE SYSTEM SHALL produrre solo il tracciato",
+      "given": "la configurazione contiene o meno la chiave export.formatter con un valore non vuoto",
+      "when": "viene eseguita l'esportazione",
+      "then": "i file restituiti sono il tracciato più, solo se il formatter è configurato, la copia per Amministrazione",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L30",
+          "quote": "Restituisce i file prodotti: sempre il tracciato, in piu' la copia se il formatter e' configurato."
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L48",
+          "quote": "if (!StringUtil.isBlank(props.getProperty(\"export.formatter\"))) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L50-L52",
+          "quote": "File fileCopia = new File(dir, \"FATTURE_\" + giorno + \".\" + copia.estensione());"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN si scrive un file di esportazione THE SYSTEM SHALL scrivere l'intestazione, poi una riga per ciascun record nell'ordine ricevuto, poi la chiusura, con lo stesso contenuto di fatture in tutti i file prodotti",
+      "given": "elenco di record valido e un formatter (tracciato o copia)",
+      "when": "viene scritto il file",
+      "then": "il file contiene intestazione, una riga per fattura/cliente nell'ordine dell'elenco e la riga di chiusura",
+      "confidence": 0.9,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L76",
+          "quote": "riga(w, formatter.intestazione(generazione));"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L79",
+          "quote": "riga(w, formatter.formatta(r.getFattura(), r.getCliente()));"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L82",
+          "quote": "riga(w, formatter.chiusura(records.size(), totale));"
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN si scrive la riga di chiusura THE SYSTEM SHALL riportare il numero di record esportati e il totale ottenuto sommando i totali di tutte le fatture esportate",
+      "given": "record da esportare con fattura e relativo totale",
+      "when": "si scrive la chiusura del file",
+      "then": "alla chiusura sono passati il conteggio dei record e la somma dei totali delle fatture, partendo da zero",
+      "confidence": 0.95,
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L77",
+          "quote": "BigDecimal totale = BigDecimal.ZERO;"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L80",
+          "quote": "totale = totale.add(r.getFattura().getTotale());"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/export/ExportService.java",
+          "locator": "L82",
+          "quote": "riga(w, formatter.chiusura(records.size(), totale));"
+        }
+      ]
+    }
+  ],
+  "dropped": [
+    {
+      "slice": "of-legacy:it.demo.of.ordini",
+      "statement": "WHEN un ordine letto dall'archivio ha totale nullo THE SYSTEM SHALL trattarlo come totale zero",
+      "reason": "È un valore di default per null nel mapper del DAO (plumbing difensivo), senza commento né contesto di business che lo giustifichi, con confidenza bassa."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.fatturazione",
+      "statement": "WHEN si compone una riga di fattura THE SYSTEM SHALL calcolare l'imponibile di riga con VatCalculator.imponibileRiga da quantita', prezzo unitario e sconto",
+      "reason": "E' il punto di chiamata di VatCalculator.imponibileRiga e la formula nel 'then' ripete la regola 44, quindi duplica una regola gia' in lista."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "statement": "WHEN la variabile d'ambiente OF_DB_PASSWORD non è impostata THE SYSTEM SHALL non avviare l'esportazione, avvisare il CED e uscire con codice 1",
+      "reason": "E' un controllo tecnico sulla variabile d'ambiente con la password del DB, cioe' plumbing di configurazione e non una regola di business."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN la cartella di esportazione non esiste e non può essere creata THE SYSTEM SHALL rifiutare l'esportazione con l'errore \"Cartella di esportazione non disponibile\"",
+      "reason": "È plumbing sul filesystem (cartella non esistente e non creabile, IllegalStateException a L35-L36), non una regola di dominio sulle fatture, quindi nel dubbio si scarta."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN la classe indicata in export.formatter non viene trovata, non è istanziabile, non ha un costruttore pubblico o non è un ExportFormatter THE SYSTEM SHALL interrompere l'esportazione con un errore specifico per la causa",
+      "reason": "Descrive la mappatura delle eccezioni della reflection (Class.forName, newInstance, cast) in IllegalStateException, cioè plumbing tecnico del caricamento del formatter e non una regola di business, quindi si scarta."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN il formatter restituisce null per una riga (ad esempio intestazione o chiusura) THE SYSTEM SHALL non scrivere quella riga nel file; WHEN restituisce un contenuto THE SYSTEM SHALL scriverlo terminato da CRLF",
+      "reason": "L92-L94 sono meccanica di scrittura (salta le righe null, terminatore CRLF), plumbing di formato e non regola di business, e la regola accorpa due aspetti distinti."
+    },
+    {
+      "slice": "of-legacy:it.demo.of.export",
+      "statement": "WHEN si scrive un file di esportazione THE SYSTEM SHALL codificarlo in ISO-8859-1",
+      "reason": "La codifica ISO-8859-1 (L28, L75) è un dettaglio tecnico di scrittura del file e non una regola di dominio sulle fatture, e anche la confidence dichiarata è la più bassa, quindi nel dubbio si scarta."
+    }
+  ],
+  "verdicts": [
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "claim_id": "AS-HIST-001",
+      "verdict": "refuted",
+      "rationale": "Il crontab ha un solo lavoro, l'esportazione notturna delle fatture, schedulato con minuto 0 e ora 23 dal lunedì al venerdì (0 23 * * 1-5), quindi alle 23:00 e non alle 02:00. Non c'è nessun'altra schedulazione nel payload.",
+      "citations": [
+        {
+          "source_file": "@of-legacy/batch/crontab",
+          "locator": "L9",
+          "quote": "0 23 * * 1-5 /opt/of/batch/run-export.sh"
+        },
+        {
+          "source_file": "@of-legacy/batch/crontab",
+          "locator": "L8",
+          "quote": "# minuto ora giorno-del-mese mese giorno-della-settimana comando"
+        },
+        {
+          "source_file": "@of-legacy/batch/crontab",
+          "locator": "L3",
+          "quote": "# Un solo lavoro: l'esportazione notturna delle fatture verso lo studio contabile."
+        }
+      ]
+    },
+    {
+      "slice": "of-legacy:it.demo.of.batch",
+      "claim_id": "AS-RISK-001",
+      "verdict": "confirmed",
+      "rationale": "Una partita IVA vuota (StringUtil.isBlank) fa lanciare una BatchAbortException, che interrompe l'intero batch prima che esca qualunque file. Il main esce con codice 2 e lo script non spedisce nulla e avvisa il CED.",
+      "citations": [
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L71",
+          "quote": "if (StringUtil.isBlank(cliente.getPartitaIva())) {"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L72",
+          "quote": "throw new BatchAbortException(\"Fattura \" + fattura.getNumFattura()"
+        },
+        {
+          "source_file": "@of-legacy/be/src/main/java/it/demo/of/batch/EsportaFattureJob.java",
+          "locator": "L41",
+          "quote": "} catch (BatchAbortException e) {"
+        },
+        {
+          "source_file": "@of-legacy/batch/run-export.sh",
+          "locator": "L88",
+          "quote": "2) log \"job interrotto: dati da correggere (codice 2)\" ; avvisa \"job interrotto, dati da correggere\" ; exit 2 ;;"
+        }
+      ]
+    }
+  ],
+  "meta_run": {
+    "slices": 4,
+    "failed": [],
+    "extracted": 107,
+    "kept": 100,
+    "output_tokens": 3470311
+  }
+}

@@ -41,11 +41,14 @@ Anche questa cartella **non va mai data alle skill**.
 |---|---|
 | `phase1/` | `inventory.jsonl`, `graph/layers/scan.{nodes,edges}.csv`, `scan/of-legacy/<pin>-1.0.tsv`, `slice-plan.md` (del secondo scan), `proposals.json` (del primo scan: i due verdetti AS-ARCH-001/002) |
 | `phase3/` | `be/{symbols.jsonl,tx-boundaries.json,jobs.json,dead-code-candidates.csv,extraction-report.json}`, `graph/layers/backend.{nodes,edges}.csv`, `graph/{nodes,edges}.csv` |
+| `phase3-llm/` | `rules.candidate.jsonl` (le 100 regole del pilota con il modello, dopo `apply`), `compare-report.md` (il confronto con le trappole) e `workflow-result.json`: il risultato grezzo del workflow del pilota del 2026-12-22, ingresso del replay di `post_phase3.build`; non si rigenera, perche' il modello non e' deterministico |
 | `REVIEW.md` | una riga per file golden: lo stato della revisione umana (`pending-human-review` finche' nessuno lo ha letto) |
 
 Fuori dal golden, per natura (path di macchina o date): `.work/`, `egress-log.jsonl`, `cost-log.jsonl`,
-`decisions.md`, `slice-selection.json`. Le regole prodotte dal modello (fase 3, ponte LLM) non stanno
-qui: sono un insieme candidato, confrontato con le trappole da `golden.compare_rules`.
+`decisions.md`, `slice-selection.json`. Le regole prodotte dal modello (fase 3, ponte LLM) stanno in `phase3-llm/`
+ma non sono deterministiche e non si confrontano byte per byte: sono un insieme candidato, confrontato con le
+trappole da `golden.compare_rules`. Il risultato grezzo del workflow, rigiocato dal test
+`scripts/tests/context/test_ctx_post_phase3.py`, e' l'ingresso del ledger «dopo la fase 3».
 
 **Rigenerare** (dalla radice del repo; sequenza e comandi nell'intestazione dello script):
 

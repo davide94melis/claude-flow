@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 # .../<plugin>/scripts/tests/context/ctx_helpers.py -> parents[3] = <plugin>
 PLUGIN_ROOT: Path = Path(__file__).resolve().parents[3]
@@ -35,6 +36,20 @@ def _load_inject_asis_common():
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _load_example_module(name: str) -> ModuleType:
+    """Importa `<dataset>/<name>.py` per percorso, come fa chi lo lancia dalla cartella del dataset."""
+    spec = importlib.util.spec_from_file_location(name, DATASET / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    # Niente `__pycache__` dentro il dataset: il test dei fine riga lo leggerebbe come un suo file.
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     return module
 
 

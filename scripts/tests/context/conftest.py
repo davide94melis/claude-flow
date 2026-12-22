@@ -1,15 +1,14 @@
 """Fixture condivise dei test della fase CONTEXT."""
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Callable
 
 import pytest
 
-from ctx_helpers import DATASET, PLUGIN_ROOT
+from ctx_helpers import PLUGIN_ROOT, _load_example_module
+from post_phase3 import build
 
 
 @pytest.fixture
@@ -29,20 +28,6 @@ def skill_text(skills_dir: Path) -> Callable[[str], str]:
     return _read
 
 
-def _load_example_module(name: str) -> ModuleType:
-    """Importa `<dataset>/<name>.py` per percorso, come fa chi lo lancia dalla cartella del dataset."""
-    spec = importlib.util.spec_from_file_location(name, DATASET / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    # Niente `__pycache__` dentro il dataset: il test dei fine riga lo leggerebbe come un suo file.
-    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = previous
-    return module
-
-
 @pytest.fixture(scope="session")
 def regen_golden() -> ModuleType:
     """Il modulo `regen_golden.py` del dataset demo (la sequenza che produce il golden)."""
@@ -58,3 +43,14 @@ def pilot_run(regen_golden: ModuleType, tmp_path_factory: pytest.TempPathFactory
     """
     out_dir = tmp_path_factory.mktemp("pilot")
     return out_dir, regen_golden.run_pipeline(out_dir)
+
+
+@pytest.fixture(scope="session")
+def post_phase3_project(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Il ledger «dopo la fase 3»: il pilota del 2026-12-22 rigiocato UNA volta per sessione (DP28).
+
+    Restituisce la radice `of-specs` del progetto, con `apply --accept all` gia' fatto. Non e' il progetto di
+    `pilot_run`: quello si ferma a `backend-extract`, e i test del golden ci lanciano `backend-prepare`.
+    I test che usano il ledger rigiocato stanno in `tests/context/`, vicino a questa fixture.
+    """
+    return build(tmp_path_factory.mktemp("post_phase3"))
