@@ -24,6 +24,11 @@ BACKEND_RULES = WORKFLOWS / "sdlc-asis-backend-rules.js"
 
 SLICE = "backend:it.demo.of.order"
 
+# The dry-run budget stub (workflow-harness.mjs): `budget.spent()` starts at HARNESS_SPENT_BASE, as if the turn had
+# already spent that much before the script, and grows by HARNESS_AGENT_TOKENS at every `agent()` call.
+HARNESS_SPENT_BASE = 1000
+HARNESS_AGENT_TOKENS = 250
+
 
 def _need_node() -> None:
     if NODE is None:
@@ -177,8 +182,37 @@ def test_backend_rules_dry_run_returns_partial_proposals(tmp_path) -> None:
         "failed": [],
         "extracted": 2,
         "kept": 1,
-        "output_tokens": 1234,
+        "output_tokens": 2 * HARNESS_AGENT_TOKENS,  # extract + critique: the delta, not the counter of the turn
     }
+
+
+def test_backend_rules_output_tokens_is_the_delta_since_the_start(tmp_path) -> None:
+    """`budget.spent()` counts the whole turn: the workflow reports what was spent after it started."""
+    _need_node()
+    extract = {"rules": [_rule("WHEN a THE SYSTEM SHALL b")], "verdicts": []}
+    critique = {"reviews": [{"index": 0, "keep": True, "reason": "ok"}]}
+    proc, calls = _dry_run(tmp_path, _args(), _responses(extract, critique), calls=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    spent = json.loads(proc.stdout)["meta_run"]["output_tokens"]
+    # The turn-wide counter ends at HARNESS_SPENT_BASE + 2 * HARNESS_AGENT_TOKENS; only the second term is reported.
+    assert spent == HARNESS_AGENT_TOKENS * len(calls) == 2 * HARNESS_AGENT_TOKENS
+
+
+def test_backend_rules_output_tokens_counts_only_the_agents_that_ran(tmp_path) -> None:
+    _need_node()
+    proc, calls = _dry_run(tmp_path, _args(), _responses(None, None), calls=True)  # extract dies: no critique
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls) == 1
+    assert json.loads(proc.stdout)["meta_run"]["output_tokens"] == HARNESS_AGENT_TOKENS
+
+
+def test_backend_rules_without_slices_reports_zero_output_tokens(tmp_path) -> None:
+    _need_node()
+    proc, _ = _dry_run(tmp_path, _args(slices=[]), _responses(None, None))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["meta_run"]["slices"] == 0
+    assert out["meta_run"]["output_tokens"] == 0  # the counter of the turn is already at HARNESS_SPENT_BASE
 
 
 def test_backend_rules_ignores_unknown_top_level_args(tmp_path) -> None:

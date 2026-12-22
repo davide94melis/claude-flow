@@ -7,6 +7,11 @@ export const meta = {
   ],
 }
 
+// `budget.spent()` conta i token dell'INTERO turno (loop principale e tutti i workflow lanciati in questo turno),
+// non quelli di questo script: lo leggo all'avvio e riporto la differenza in `meta_run.output_tokens`. Resta una
+// misura approssimata: i token che il loop principale produce mentre il workflow gira sono inclusi.
+const SPENT_AT_START = budget.spent()
+
 // ---------------------------------------------------------------------------
 // args (preparati da `sdlc-asis.py`, fase 3; le chiavi sconosciute si ignorano):
 //   prompt_version: string                 language: 'it' | 'en' | ...        model: string | null
@@ -141,7 +146,7 @@ if (!slices.length) {
   return {
     partial: true, prompt_version: promptVersion,
     rules: [], dropped: [], verdicts: [],
-    meta_run: { slices: 0, failed: [], extracted: 0, kept: 0, output_tokens: budget.spent() },
+    meta_run: { slices: 0, failed: [], extracted: 0, kept: 0, output_tokens: budget.spent() - SPENT_AT_START },
   }
 }
 
@@ -217,5 +222,5 @@ return {
   rules,
   dropped,
   verdicts,
-  meta_run: { slices: slices.length, failed, extracted: extractedCount, kept: rules.length, output_tokens: budget.spent() },
+  meta_run: { slices: slices.length, failed, extracted: extractedCount, kept: rules.length, output_tokens: budget.spent() - SPENT_AT_START },
 }

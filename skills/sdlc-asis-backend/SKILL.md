@@ -124,7 +124,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposal
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-**10. Costo stimato contro costo effettivo.** Leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
+**10. Costo stimato contro costo effettivo.** Leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. `output_tokens` è l'output del workflow (la differenza fra il contatore di budget alla fine e all'avvio dello script, non il contatore dell'intero turno) ed è approssimato: include i token che il loop principale produce mentre il workflow gira. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
 
 **11. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, escludendo i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e `as-is/.work`; committa solo su conferma, e il push è una conferma separata.
 

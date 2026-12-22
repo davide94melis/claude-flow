@@ -68,11 +68,20 @@ function parseFlags(argv) {
   return flags
 }
 
+// Budget finto. Nel Workflow tool `budget.spent()` conta l'INTERO turno (loop principale e tutti i workflow): uno
+// script che vuole i propri token legge il contatore all'avvio e riporta la differenza. Il finto lo permette:
+// parte da SPENT_BASE (quanto il turno aveva gia' speso prima dello script) e cresce di AGENT_TOKENS a ogni
+// chiamata ad `agent()`, cosi' una differenza corretta vale AGENT_TOKENS * (numero di agenti lanciati).
+const SPENT_BASE = 1000
+const AGENT_TOKENS = 250
+
 function makeStubs(responses, calls) {
   const rules = (responses && Array.isArray(responses.responses)) ? responses.responses : []
   const compiled = rules.map(r => ({ re: new RegExp(r.match), value: r.value }))
+  let spent = SPENT_BASE
 
   const agent = async (prompt, opts = {}) => {
+    spent += AGENT_TOKENS
     const label = opts.label === undefined ? '' : String(opts.label)
     calls.push({
       label,
@@ -98,7 +107,7 @@ function makeStubs(responses, calls) {
   }))
   const phase = title => process.stderr.write(`[phase] ${title}\n`)
   const log = msg => process.stderr.write(`[log] ${msg}\n`)
-  const budget = { total: null, spent: () => 1234, remaining: () => Infinity }
+  const budget = { total: null, spent: () => spent, remaining: () => Infinity }
   const workflow = async () => null
   return { agent, parallel, pipeline, phase, log, budget, workflow }
 }
