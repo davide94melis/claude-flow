@@ -53,7 +53,7 @@ from .writer import (
 )
 
 PROMPT_NAME = "backend-rules"
-PROMPT_VERSION = "1.0"
+PROMPT_VERSION = "1.1"
 WORK_DIR = "as-is/.work/backend"
 ARGS_PATH = f"{WORK_DIR}/args.json"
 PROPOSALS_PATH = f"{WORK_DIR}/proposals.json"

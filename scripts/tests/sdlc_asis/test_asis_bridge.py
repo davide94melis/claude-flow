@@ -65,7 +65,7 @@ def _write_result(root: Path, *, rules=(), verdicts=(), output_tokens: int = 123
     path = root / WORK / "result.json"
     path.write_text(
         json.dumps({
-            "partial": True, "prompt_version": "1.0", "rules": list(rules), "dropped": [], "verdicts": list(verdicts),
+            "partial": True, "prompt_version": "1.1", "rules": list(rules), "dropped": [], "verdicts": list(verdicts),
             "meta_run": {"slices": 1, "failed": [], "extracted": len(rules), "kept": len(rules), "output_tokens": output_tokens},
         }),
         encoding="utf-8",
@@ -118,7 +118,7 @@ def test_prepare_payload_has_no_personal_data_and_logs(make_backend_project):
     log = (root / "as-is/egress-log.jsonl").read_text("utf-8")
     assert EMAIL not in log and CRON_EMAIL not in log
     entry = next(row for row in map(json.loads, log.splitlines()) if row["prompt"] == "backend-rules")
-    assert entry["at"] == "2026-12-02T09:30:00Z" and entry["prompt"] == "backend-rules" and entry["prompt_version"] == "1.0"
+    assert entry["at"] == "2026-12-02T09:30:00Z" and entry["prompt"] == "backend-rules" and entry["prompt_version"] == "1.1"
     assert entry["payload_sha256"] == item["payload_sha256"] and entry["blocked"] is False
     assert entry["redactions"] == {"EMAIL": 2} and entry["sources"] == item["sources"]
 
@@ -163,7 +163,7 @@ def test_args_match_the_workflow_contract(make_backend_project):
     args = _args(root)
     contract = {"prompt_version", "language", "model", "slices", "declared"}
     assert contract <= set(args) and set(args) - contract == {"skipped", "estimates"}  # ruling R22
-    assert args["prompt_version"] == "1.0" and args["language"] == "it" and args["model"] is None
+    assert args["prompt_version"] == "1.1" and args["language"] == "it" and args["model"] is None
     assert all(set(item) == {"slice", "payload_path", "payload_sha256", "sources"} for item in args["slices"])
     assert all(set(item) == {"id", "statement", "slices"} for item in args["declared"])
     assert all(set(item) == {"slice", "reason"} for item in args["skipped"])
@@ -354,8 +354,8 @@ def test_apply_then_render_rules_and_card_hash(make_backend_project):
     )
     assert rendered == expected
     manifest = json.loads((root / "as-is/manifest.json").read_text("utf-8"))
-    assert manifest["card_hashes"][RULES] == card_hash(expected, "1.0")
-    assert manifest["prompt_versions"]["backend-rules"] == "1.0"
+    assert manifest["card_hashes"][RULES] == card_hash(expected, "1.1")
+    assert manifest["prompt_versions"]["backend-rules"] == "1.1"
     assert last["AS-RISK-001"]["status"] == "confirmed"
     assert bridge.render_rules(root) == 3 and check_project_report(root).violations == []
     first = (root / RULES).read_bytes()
@@ -400,7 +400,7 @@ def test_prepare_logs_the_declared_statements_through_the_egress_builder(make_ba
     (entry,) = [row for row in rows if row["prompt"] == "backend-rules:declared"]  # ONE line for all the statements
     assert entry["sources"] == [f"as-is/claims.jsonl#{claim_id}" for claim_id in ("AS-ARCH-003", "AS-RISK-001", "AS-RISK-004")]
     assert entry["redactions"] == {"EMAIL": 1} and entry["blocked"] is False
-    assert entry["prompt_version"] == "1.0" and entry["at"] == "2026-12-02T09:30:00Z"
+    assert entry["prompt_version"] == "1.1" and entry["at"] == "2026-12-02T09:30:00Z"
     assert len(rows) == 2  # the payload of the slice and the statements
 
 
