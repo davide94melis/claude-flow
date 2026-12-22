@@ -15,6 +15,10 @@
     "as-is/graph/edges.csv",
     "as-is/slice-plan.md",
     "as-is/slice-selection.json",
+    "as-is/claims.jsonl",
+    "as-is/evidence.ndjson",
+    "as-is/decisions.md",
+    "as-is/.gitignore",
     "as-is/manifest.json"
   ],
   "gate": true,

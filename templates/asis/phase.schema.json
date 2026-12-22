@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "As-is phase contract (schema v1)",
-  "description": "templates/asis/phases/<phase>.json: what one as-is phase is called, which commands drive it and which files it reads and writes (plan 02b, decision DP24). The skill tests read it; so do the conductor and the skeleton generator. The cross-field rules that draft-07 cannot state without a block per phase (the file is named after phase; number is the position of phase in the order discovery, scan, db, backend, frontend, integrations, capabilities, spec; skill is sdlc-asis-<phase>; slash is /<skill>; label is 'fase <number> as-is'; work_dir is as-is/.work/<phase>/) are checked by sdlc_asis.phases.load_contracts.",
+  "description": "templates/asis/phases/<phase>.json: what one as-is phase is called, which commands drive it and which files it reads and writes (plan 02b, decision DP24). The skill tests read it; so do the conductor and the skeleton generator. The cross-field rules that draft-07 cannot state without a block per phase (the file is named after phase; number is the position of phase in the order discovery, scan, db, backend, frontend, integrations, capabilities, spec; skill is sdlc-asis-<phase>; slash is /<skill>; label is 'fase <number> as-is'; work_dir is as-is/.work/<phase>/) are checked by sdlc_asis.phases.validate_contract, which load_contracts runs on every file.",
   "type": "object",
   "additionalProperties": false,
   "required": ["phase", "number", "skill", "slash", "label", "commands", "work_dir", "entry", "exit", "gate", "graph_layer"],
@@ -51,7 +51,7 @@
         "type": "string",
         "pattern": "^\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*(/\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$(?!\\n)"
       },
-      "description": "The files the phase needs before it starts, relative to the project root: POSIX separators, no leading slash, no empty, '.' or '..' segment. May be empty."
+      "description": "The files at a fixed path that the phase needs before it starts, relative to the project root: POSIX separators, no leading slash, no empty, '.' or '..' segment. May be empty."
     },
     "exit": {
       "type": "array",
@@ -60,7 +60,7 @@
         "type": "string",
         "pattern": "^\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*(/\\.?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$(?!\\n)"
       },
-      "description": "The files the phase writes for the next phases to read, relative to the project root, same grammar as entry. The scratch files under work_dir are not listed. May be empty."
+      "description": "The files the phase writes at a fixed path, relative to the project root, same grammar as entry: its outputs, the ledger files its apply step appends to, the manifest. Outputs whose names vary (for example the per-repo measurement files under as-is/scan/) are not listed, and neither are the scratch files under work_dir. May be empty."
     },
     "gate": {
       "type": "boolean",

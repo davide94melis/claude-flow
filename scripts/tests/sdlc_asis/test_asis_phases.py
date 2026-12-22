@@ -16,10 +16,10 @@ from typing import Any, Callable
 
 import pytest
 
-from sdlc_asis import backend, bridge, inventory, scan
+from sdlc_asis import backend, bridge, egress, inventory, rules, scan, writer
 from sdlc_asis.__main__ import _build
 from sdlc_asis.graph import LAYER_ORDER
-from sdlc_asis.phases import PHASE_ORDER, contract_for_skill, load_contracts
+from sdlc_asis.phases import PHASE_ORDER, contract_for_skill, load_contracts, validate_contract
 from sdlc_asis.rules import LANDSCAPE_PATH
 from sdlc_asis.schemas import SCHEMAS_DIR, load_schema, validate_document
 
@@ -243,6 +243,14 @@ def test_scan_and_backend_values() -> None:
     assert scan_contract["gate"] is True and backend_contract["gate"] is True
 
 
+def _graph_paths(layer: str) -> set[str]:
+    """The files of the graph a phase writes: its own layer and the merged render (see ``graph.write_layer``)."""
+    return {
+        f"as-is/graph/layers/{layer}.nodes.csv", f"as-is/graph/layers/{layer}.edges.csv",
+        "as-is/graph/nodes.csv", "as-is/graph/edges.csv",
+    }
+
+
 def test_scan_and_backend_follow_the_code_constants() -> None:
     contracts = real_contracts()
     scan_contract, backend_contract = contracts["scan"], contracts["backend"]
@@ -253,24 +261,21 @@ def test_scan_and_backend_follow_the_code_constants() -> None:
     assert scan.PROPOSALS_PATH.startswith(scan_contract["work_dir"])
     assert bridge.WORK_DIR + "/" == backend_contract["work_dir"]
     assert bridge.PROPOSALS_PATH.startswith(backend_contract["work_dir"])
-    # what the phases read
+    # what the phases read: the backend needs the selection, the inventory ("run `scan` first") and the landscape
+    # (the gate of backend-extract and backend-prepare), in this order
     assert scan_contract["entry"] == [LANDSCAPE_PATH]
-    assert backend_contract["entry"] == [scan.SELECTION_PATH]
-    # what the phases write
-    for layer, contract in (("scan", scan_contract), ("backend", backend_contract)):
-        for path in (
-            f"as-is/graph/layers/{layer}.nodes.csv", f"as-is/graph/layers/{layer}.edges.csv",
-            "as-is/graph/nodes.csv", "as-is/graph/edges.csv", MANIFEST_PATH,
-        ):
-            assert path in contract["exit"], (layer, path)
-    for path in (inventory.INVENTORY_PATH, scan.SLICE_PLAN_PATH, scan.SELECTION_PATH):
-        assert path in scan_contract["exit"], path
-    for path in (
-        backend.SYMBOLS_PATH, backend.REPORT_PATH, backend.TX_PATH, backend.JOBS_PATH, backend.DEAD_PATH,
-        bridge.RULES_PATH, bridge.COST_LOG_PATH,
-    ):
-        assert path in backend_contract["exit"], path
-    assert backend.MANIFEST_PATH == MANIFEST_PATH
+    assert backend_contract["entry"] == [scan.SELECTION_PATH, inventory.INVENTORY_PATH, LANDSCAPE_PATH]
+    # what the phases write at a fixed path: the whole list, not a sample, so that an omission fails as well
+    assert backend.MANIFEST_PATH == MANIFEST_PATH == rules.MANIFEST_PATH
+    ledger = {rules.CLAIMS_PATH, rules.EVIDENCE_PATH, writer.DECISIONS_PATH}  # `apply` in both phases
+    assert set(scan_contract["exit"]) == ledger | {
+        inventory.INVENTORY_PATH, *_graph_paths("scan"), scan.SLICE_PLAN_PATH, scan.SELECTION_PATH,
+        scan.GITIGNORE_PATH, MANIFEST_PATH,
+    }
+    assert set(backend_contract["exit"]) == ledger | {
+        backend.SYMBOLS_PATH, backend.TX_PATH, backend.JOBS_PATH, backend.DEAD_PATH, backend.REPORT_PATH,
+        bridge.RULES_PATH, *_graph_paths("backend"), egress.EGRESS_LOG, bridge.COST_LOG_PATH, MANIFEST_PATH,
+    }
     # the work folder holds scratch files, never an output the next phase reads
     for contract in (scan_contract, backend_contract):
         assert not any(path.startswith(contract["work_dir"]) for path in contract["exit"]), contract["phase"]
@@ -295,6 +300,22 @@ def test_load_contracts_reads_every_file_keyed_by_phase(tmp_path: Path) -> None:
     contracts = load_contracts(tmp_path)
     assert list(contracts) == ["db", "scan"]  # sorted by file name
     assert contracts["scan"] == make_contract("scan", gate=True)
+
+
+def test_load_contracts_keeps_file_name_order_whatever_order_the_folder_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # os.scandir order is arbitrary: a folder that lists the files in reverse must not change the result
+    for phase in ("scan", "backend", "db"):
+        write_contract(tmp_path, phase, make_contract(phase))
+    real_glob = Path.glob
+
+    def reversed_glob(self: Path, pattern: str, *args: Any, **kwargs: Any):
+        return iter(sorted(real_glob(self, pattern, *args, **kwargs), reverse=True))
+
+    monkeypatch.setattr(Path, "glob", reversed_glob)
+    assert [path.name for path in (tmp_path / "phases").glob("*.json")] == ["scan.json", "db.json", "backend.json"]
+    assert list(load_contracts(tmp_path)) == ["backend", "db", "scan"]
 
 
 def test_load_contracts_accepts_a_str_path(tmp_path: Path) -> None:
@@ -401,6 +422,51 @@ def test_load_contracts_validates_a_copy_of_the_real_ones(tmp_path: Path) -> Non
     for name, contract in real_contracts().items():
         write_contract(tmp_path, name, copy.deepcopy(contract))
     assert load_contracts(tmp_path) == real_contracts()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# validate_contract: what load_contracts runs on every file, public so that the generator can check a contract
+# it is about to write
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_validate_contract_accepts_a_consistent_contract() -> None:
+    assert validate_contract(make_contract("db"), "db.json") is None
+    for phase, contract in real_contracts().items():
+        assert validate_contract(contract, f"{phase}.json") is None, phase
+
+
+def test_validate_contract_starts_the_message_with_the_name_it_is_given() -> None:
+    # the schema fails first
+    broken = make_contract("db")
+    del broken["gate"]
+    with pytest.raises(ValueError) as info:
+        validate_contract(broken, "phases/db.json")
+    assert str(info.value).startswith("phases/db.json: ")
+    assert "gate" in str(info.value)
+    # a root that is not an object is a schema failure too, not a TypeError
+    with pytest.raises(ValueError, match=r"^db\.json: .*<root>"):
+        validate_contract([], "db.json")  # type: ignore[arg-type]
+
+
+def test_validate_contract_checks_the_fields_the_phase_implies() -> None:
+    # the name of the file decides the phase; a directory in front of it does not matter
+    with pytest.raises(ValueError) as info:
+        validate_contract(make_contract("scan"), "plugin/templates/asis/phases/db.json")
+    assert str(info.value).startswith("plugin/templates/asis/phases/db.json: 'phase' is 'scan', expected 'db'")
+    assert validate_contract(make_contract("db"), "plugin/templates/asis/phases/db.json") is None
+    # number, then the names that follow from it
+    with pytest.raises(ValueError, match=r"^db\.json: 'number' is 5, expected 2"):
+        validate_contract(make_contract("db", number=5), "db.json")
+    with pytest.raises(ValueError, match=r"^db\.json: 'label' is 'fase 1 as-is', expected 'fase 2 as-is'"):
+        validate_contract(make_contract("db", label="fase 1 as-is"), "db.json")
+
+
+def test_validate_contract_leaves_the_contract_untouched() -> None:
+    contract = make_contract("db", commands=["validate", "apply"])
+    before = copy.deepcopy(contract)
+    validate_contract(contract, "db.json")
+    assert contract == before
 
 
 # ---------------------------------------------------------------------------------------------------------------

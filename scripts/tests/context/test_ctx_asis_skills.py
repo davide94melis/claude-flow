@@ -40,6 +40,7 @@ RULES = (
 
 # Slash command, etichetta di fase e comandi che ogni skill deve usare (nell'ordine dei passi) si leggono dal
 # contratto di fase `templates/asis/phases/<fase>.json`, indicizzati per nome di skill.
+# Li importa anche `test_ctx_phase_contracts.py`: tenere esportati questi tre nomi.
 SLASH, PHASE, COMMANDS = contract_views(load_contracts(PLUGIN_ROOT / "templates" / "asis"))
 
 
