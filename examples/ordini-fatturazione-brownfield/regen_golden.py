@@ -168,7 +168,7 @@ def _read_review(path: Path) -> dict[str, list[str]]:
         if not line.startswith("|"):
             continue
         cells = _review_cells(line)
-        if cells[0] not in ("File", "---"):
+        if cells[0] and cells[0] not in ("File", "---"):  # an empty first cell is a stray line, not a file
             rows[cells[0]] = cells
     return rows
 

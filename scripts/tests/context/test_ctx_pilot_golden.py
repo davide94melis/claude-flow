@@ -203,6 +203,25 @@ def test_write_golden_keeps_what_lives_outside_phase1_and_phase3(pilot_run, rege
     assert _read(review) == text, "a second regeneration changes nothing"
 
 
+def test_read_review_skips_a_line_with_no_file_cell(regen_golden, tmp_path):
+    review = tmp_path / "REVIEW.md"
+    review.write_bytes(
+        (
+            "| File | Status | Reviewer | Date | Notes |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| a/real.txt | reviewed | Jane | 2026-12-22 | ok |\n"
+            "|\n"
+            "| | pending-human-review | | | orphan |\n"
+            "|  |  |  |  |  |\n"
+        ).encode("utf-8")
+    )
+
+    recorded = regen_golden._read_review(review)
+
+    assert list(recorded) == ["a/real.txt"], "a stray pipe line must not become a phantom row"
+    assert "|  |" not in regen_golden._review_text([], recorded).split("| --- | --- | --- | --- | --- |")[1]
+
+
 def test_read_review_keeps_a_row_whose_notes_contain_pipes(regen_golden, tmp_path):
     review = tmp_path / "REVIEW.md"
     review.write_bytes(
