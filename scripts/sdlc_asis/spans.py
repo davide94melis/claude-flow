@@ -29,9 +29,9 @@ from pathlib import Path
 _LOCATOR_RE = re.compile(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?")
 _BOM = "\ufeff"
 # Same grammar as the second alternative of `source_file` in the evidence schema: `@<repo_id>/`,
-# then a path with no leading slash, no `..` and no line break. `fullmatch` on purpose: `$`
-# would accept a trailing newline.
-_REPO_SOURCE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_.-]*)/((?!/)(?!.*\.\.)[^\r\n]+)")
+# then a path with no leading slash, no `..` as a whole segment (a name such as `a..b` is fine) and no line
+# break. `fullmatch` on purpose: `$` would accept a trailing newline.
+_REPO_SOURCE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_.-]*)/((?!/)(?!(?:[^\r\n]*/)?\.\.(?:/|$))[^\r\n]+)")
 
 
 def normalize_text(raw: bytes) -> str:

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -235,7 +236,7 @@ def test_scan_missing_checkout_writes_nothing(make_scan_project, tmp_path):
         scan(root, checkouts_dir=partial)
     message = str(missing.value)
     assert "app" in message
-    assert f"git clone --no-checkout https://git.example.com/ba/app.git {(partial / 'app').as_posix()}" in message
+    assert f"git clone --no-checkout -- 'https://git.example.com/ba/app.git' '{(partial / 'app').as_posix()}'" in message
     assert _tree(root) == before
 
     done = _run_cli("scan", root, "--checkouts-dir", partial)
@@ -608,7 +609,7 @@ def test_only_the_kinds_that_a_clone_cures_get_the_clone_command():
         return scan_module._environment_message(target, Path("/x/r"), RepoError("whatever it says", kind=kind))
 
     for kind in ("missing", "not-a-repo", "commit-missing", "shallow"):
-        assert "git clone --no-checkout https://example.invalid/r.git" in message(kind), kind
+        assert f"git clone --no-checkout -- 'https://example.invalid/r.git' '{Path('/x/r').absolute().as_posix()}'" in message(kind), kind
     for kind in ("git-missing", "other"):
         assert "git clone" not in message(kind), kind
     assert "whatever it says" in message("git-missing")
@@ -686,3 +687,33 @@ def test_select_without_a_landscape_is_a_refusal_not_a_crash(make_scan_project, 
     (root / LANDSCAPE).unlink()
     assert main(["select", str(root), "--slices", SLICE_A, "--by", "Rossi"]) == 1
     assert "landscape.yaml" in capsys.readouterr().err
+
+
+def test_the_clone_command_quotes_the_url_and_ends_the_options_with_a_double_dash():
+    target = scan_module._Target("r", "https://example.invalid/it's;rm -rf x.git", "abc1234")
+    message = scan_module._environment_message(
+        target, Path("/x/my repo"), RepoError("no folder", kind="missing")
+    )
+    command = message.split("git clone", 1)[1]
+    # a shell reads the URL and the path as ONE word each, whatever they hold
+    assert shlex.split("git clone" + command) == [
+        "git", "clone", "--no-checkout", "--", "https://example.invalid/it's;rm -rf x.git", Path("/x/my repo").absolute().as_posix(),
+    ]
+
+
+@pytest.mark.parametrize("url", ["--upload-pack=touch /tmp/x", "-oProxyCommand=x", "ext::sh -c 'touch /tmp/x'", "fd::3"])
+def test_a_url_that_git_would_read_as_an_option_or_a_helper_has_no_clone_command(url):
+    target = scan_module._Target("r", url, "abc1234")
+    for kind in ("missing", "not-a-repo", "commit-missing", "shallow"):
+        message = scan_module._environment_message(target, Path("/x/r"), RepoError("no folder", kind=kind))
+        assert "git clone" not in message and "landscape.yaml" in message, kind
+
+
+@pytest.mark.parametrize("url", ["--upload-pack=touch", "-oProxyCommand=x", "ext::sh -c x", "fd::3", "https://h/r::x.git"])
+def test_repos_reports_error_for_an_unsafe_url_even_when_the_checkout_is_missing(make_scan_project, tmp_path, url):
+    root = make_scan_project
+    landscape = _text(root, LANDSCAPE).replace("https://git.example.com/ba/app.git", url)
+    assert landscape != _text(root, LANDSCAPE)
+    (root / LANDSCAPE).write_bytes(landscape.encode("utf-8"))
+    rows = {row[0]: row[4] for row in repo_status(root, checkouts_dir=tmp_path / "nowhere")}
+    assert rows == {BACK_END: "missing", "app": "error"}

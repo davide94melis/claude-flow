@@ -299,7 +299,19 @@ def repo_status(
     return rows
 
 
+def _unsafe_url(url: str) -> bool:
+    """A URL that ``git clone`` could read as an option (starts with ``-``) or that names a transport helper (``ext::``, ``fd::``)."""
+    return url.startswith("-") or "::" in url
+
+
+def _quoted(word: str) -> str:
+    """``word`` as one single-quoted shell word."""
+    return "'" + word.replace("'", "'\"'\"'") + "'"
+
+
 def _probe(target: _Target, checkout: Path, git_installed: bool) -> str:
+    if _unsafe_url(target.url):
+        return STATUS_ERROR  # the clone the skill would propose is not safe: `scan` explains
     if not git_installed:
         return STATUS_GIT_MISSING
     if not checkout.is_dir():
@@ -320,9 +332,14 @@ def _environment_message(target: _Target, checkout: Path, error: Exception) -> s
     reason = f"repo {target.id}: {_one_line(str(error))}"
     if not isinstance(error, RepoError) or error.kind not in _KINDS_CURED_BY_A_CLONE:
         return reason  # a clone would not help (git is missing, or the failure is of another kind)
+    if _unsafe_url(target.url):
+        return (
+            f"{reason}. Its url in landscape.yaml starts with '-' or holds '::', which git would read as an option or "
+            "a transport helper: correct landscape.yaml before cloning anything"
+        )
     return (
         f"{reason}. To get it, clone it with its full history: "
-        f"git clone --no-checkout {target.url} {checkout.absolute().as_posix()}"
+        f"git clone --no-checkout -- {_quoted(target.url)} {_quoted(checkout.absolute().as_posix())}"
     )
 
 

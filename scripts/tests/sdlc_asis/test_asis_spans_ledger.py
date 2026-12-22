@@ -224,6 +224,14 @@ def test_split_repo_source_gives_none_for_what_is_not_a_code_anchor(value):
     assert split_repo_source(value) is None
 
 
+def test_split_repo_source_rejects_dot_dot_only_as_a_whole_path_segment():
+    assert split_repo_source("@r/a..b/c.java") == ("r", "a..b/c.java")
+    assert split_repo_source("@r/a../c..java") == ("r", "a../c..java")
+    assert split_repo_source("@r/.../c.java") == ("r", ".../c.java")
+    for climbing in ("@r/a/../c.java", "@r/../c.java", "@r/..", "@r/a/..", "@r/a/b/../../c.java"):
+        assert split_repo_source(climbing) is None, climbing
+
+
 def test_split_repo_source_does_not_accept_a_trailing_newline():
     assert split_repo_source("@r/a.java\n") is None  # `$` would have let it through
 

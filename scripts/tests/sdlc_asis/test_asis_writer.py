@@ -848,7 +848,7 @@ def test_cli_apply_exit_codes(make_project, tmp_path):
         ("apply", root, "--proposals", path),  # --by is required
         ("apply", root, "--by", "x"),  # --proposals is required
         ("apply", root, "--proposals", path, "--by", "x", "--date", "21/12/2026"),
-        ("apply", root, "--proposals", path, "--by", "x", "--accept", ""),
+        ("apply", root, "--proposals", path, "--by", "x", "--accept", ","),  # separators and no id
         ("apply", tmp_path / "not-a-folder", "--proposals", path, "--by", "x"),
     ):
         assert _run_cli(*args).returncode == 2, args
@@ -905,3 +905,19 @@ def test_cli_apply_reports_the_new_violations_on_stderr_and_restores(make_projec
     assert result.returncode == 1
     assert _err(result)[0].startswith("error: ") and any("SPAN_MISMATCH" in line for line in _err(result))
     assert _bytes(root) == before
+
+
+@pytest.mark.parametrize("accept", ["none", "NONE", "", "  "])
+def test_cli_apply_accept_none_rejects_every_proposal_and_logs_each_one(make_project, accept):
+    root = make_project
+    path = _write_set(root, *_three_proposals(root))
+    before = {rel: (root / rel).read_bytes() for rel in ("as-is/claims.jsonl", "as-is/evidence.ndjson")}
+    result = _run_cli("apply", root, "--proposals", path, "--by", "Mario Rossi", "--accept", accept, "--date", "2026-12-21")
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    assert _out(result) == ["applied 0 proposal(s)", "rejected 3 proposal(s): P1, P2, P3"]
+    assert {rel: (root / rel).read_bytes() for rel in before} == before  # the ledger is untouched
+    decisions = _lines(root, DECISIONS)
+    assert [line.split(" · ")[2:5] for line in decisions] == [
+        ["P1", "rejected", "Mario Rossi"], ["P2", "rejected", "Mario Rossi"], ["P3", "rejected", "Mario Rossi"],
+    ]
+    assert check_project_report(root).violations == []

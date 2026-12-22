@@ -3,7 +3,7 @@
     python plugins/sdlc-suite/scripts/sdlc-asis.py validate <project_root> [--sdlc-local PATH]
                                                    [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py apply <project_root> --proposals PATH --by NAME
-                                                   [--accept all|ID,ID] [--date YYYY-MM-DD]
+                                                   [--accept all|none|ID,ID] [--date YYYY-MM-DD]
                                                    [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py repos <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
     python plugins/sdlc-suite/scripts/sdlc-asis.py scan <project_root> [--sdlc-local PATH] [--checkouts-dir DIR]
@@ -22,7 +22,8 @@ comparison) go to stderr as ``note: <text>``. Exit status: 0 no violations, 1 vi
 2 wrong arguments or a ``project_root`` that is not a directory.
 
 ``apply`` is the only command that writes the ledger (see ``writer``): it applies the proposals
-of a proposals file, all of them or the ones named by ``--accept``, and logs every decision in
+of a proposals file, all of them or the ones named by ``--accept`` (``--accept none``, or an empty value, rejects
+every proposal: the ledger stays as it is and each rejection leaves its line), and logs every decision in
 ``as-is/decisions.md``. A relative ``--proposals`` path is looked up under ``<project_root>`` first
 (``as-is/.work/scan/proposals.json`` works from anywhere), then under the current directory. On
 success it prints ``applied N proposal(s): ids`` and ``rejected M proposal(s): ids`` on stdout and
@@ -83,6 +84,7 @@ EXIT_VIOLATIONS = 1
 EXIT_REFUSED = 1  # `apply`: refused or undone
 EXIT_USAGE = 2
 ACCEPT_ALL = "all"
+ACCEPT_NONE = "none"
 
 
 def _force_utf8(stream: TextIO) -> None:
@@ -107,12 +109,17 @@ def _format(violation: Violation) -> str:
 
 
 def _accept_arg(value: str) -> set[str] | None:
-    """``all`` is ``None`` (every proposal); otherwise a comma-separated list of proposal ids."""
+    """``all`` is ``None`` (every proposal); ``none`` (or an empty value) is the empty set: every proposal is
+    rejected and logged; otherwise a comma-separated list of proposal ids."""
     if value == ACCEPT_ALL:
         return None
+    if value.strip().lower() == ACCEPT_NONE or not value.strip():
+        return set()
     ids = {part.strip() for part in value.split(",") if part.strip()}
     if not ids:
-        raise argparse.ArgumentTypeError(f"expected '{ACCEPT_ALL}' or a comma-separated list of proposal ids")
+        raise argparse.ArgumentTypeError(
+            f"expected '{ACCEPT_ALL}', '{ACCEPT_NONE}' or a comma-separated list of proposal ids"
+        )
     return ids
 
 
@@ -161,8 +168,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--accept",
         default=ACCEPT_ALL,
         type=_accept_arg,
-        metavar="all|ID,ID",
-        help="the proposals to apply; the others are rejected (default: all)",
+        metavar="all|none|ID,ID",
+        help="the proposals to apply; the others are rejected and logged (default: all; none rejects every proposal)",
     )
     apply.add_argument(
         "--date", type=_date_arg, metavar="YYYY-MM-DD", help="date of the decision (default: today)"

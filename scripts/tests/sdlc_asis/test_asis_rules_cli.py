@@ -1158,3 +1158,14 @@ def test_cli_checkouts_dir_option(make_code_project):
     with_flag = _run_cli("validate", root, "--checkouts-dir", root / "as-is/.checkouts")
     assert with_flag.returncode == 0, with_flag.stdout.decode("utf-8")
     assert _stdout_lines(with_flag) == ["OK"]
+
+
+def test_the_launcher_docstring_lists_every_command_of_the_cli():
+    from sdlc_asis.__main__ import _build_parser
+
+    commands = next(action for action in _build_parser()._actions if getattr(action, "choices", None)).choices
+    docstring = LAUNCHER.read_text("utf-8")
+    for name in commands:
+        assert f"sdlc-asis.py {name} " in docstring, name
+    assert {"backend-extract", "backend-prepare", "backend-ingest"} <= set(commands)
+    assert "--accept all|none|ID,ID" in docstring

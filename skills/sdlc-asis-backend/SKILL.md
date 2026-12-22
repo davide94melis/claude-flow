@@ -87,7 +87,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" backend-prepare "$CTX_ROOT"
 
 Exit 1: il gate, un'impostazione o un payload che la guardia di egress blocca (il messaggio riporta solo conteggi, mai i valori).
 
-**4. ⏸ Stima di costo.** Mostra token stimati in ingresso e in uscita e il costo in dollari per slice e in totale, più le slice saltate col motivo. Chiedi conferma con `AskUserQuestion` prima di lanciare il passo LLM.
+**4. ⏸ Stima di costo.** `backend-prepare` stampa due righe: la stima sul **solo payload** (token in ingresso e in uscita, costo in dollari) e `with agent context: about N tokens`, che aggiunge il contesto fisso degli agenti (per lo più input in cache). Mostra all'umano **entrambe** (per slice leggi `estimates` in `"$CTX_ROOT/as-is/.work/backend/args.json"`, e in totale), più le slice saltate col motivo, e dì che **i dollari coprono solo il payload**: in modalità `deep` ogni slice lancia 2 agenti (estrazione e critica) da circa 100.000 token di contesto ciascuno (calibrazione del pilota: 858.996 token effettivi contro 47.252 stimati sul payload). Chiedi conferma con `AskUserQuestion` prima di lanciare il passo LLM.
 
 **5. Passo LLM** — solo sui payload.
 
@@ -116,7 +116,7 @@ Stampa `created N, revised M, rejected K` e una riga `rejected: <cosa> -- <perch
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/backend/proposals.json" --by "<nome>" --accept "<id1>,<id2>"
 ```
 
-`--accept all` solo se li accetta tutti. **Attenzione:** le proposte lasciate fuori da `--accept` vengono respinte e registrate in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. `apply` rende anche `as-is/be/rules.jsonl`. Exit 1 = rifiutato o annullato (ledger cambiato dopo `backend-ingest`: rifai dal passo 7).
+`--accept all` solo se li accetta tutti; `--accept none` se li respinge tutti (il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`). **Attenzione:** le proposte lasciate fuori da `--accept` vengono respinte e registrate in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. `apply` rende anche `as-is/be/rules.jsonl`. Exit 1 = rifiutato o annullato (ledger cambiato dopo `backend-ingest`: rifai dal passo 7).
 
 **9. `validate`**
 

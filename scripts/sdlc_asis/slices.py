@@ -36,6 +36,11 @@ from .writer import Proposal, make_fact, revise
 METRICS_HEADER = "module\tfiles\tloc\tcomplexity\tchurn_90d\tfan_in\tfan_out\tpurchasable"
 PASSES = 2
 OUTPUT_RATIO = Fraction(1, 4)
+# The fixed context of ONE agent call (system prompt, tools, instructions), mostly cached input: calibrated on the
+# pilot, 858,996 tokens over 8 agents against a payload estimate of 37,800 + 9,452, (858,996 - 47,252) / 8 = about 101k.
+# A slice of the deep mode runs 2 agents (extract, critique). It is a term of the cost gate, apart from the USD estimate.
+AGENT_CONTEXT_TOKENS = 100_000
+AGENTS_PER_SLICE = 2
 _CHARS_PER_TOKEN = 4
 _MILLION = 10**6
 _CRITICALITY_LEVELS = range(0, 4)
@@ -565,6 +570,11 @@ class Estimate:
     tokens_in: int
     tokens_out: int
     usd: Fraction
+
+
+def tokens_with_agent_context(estimate: Estimate, agents: int = AGENTS_PER_SLICE) -> int:
+    """The payload tokens (in and out) of ``estimate`` plus the fixed context of ``agents`` agent calls."""
+    return estimate.tokens_in + estimate.tokens_out + agents * AGENT_CONTEXT_TOKENS
 
 
 def estimate_cost(chars_by_slice: Mapping[str, int], usd_in: Fraction, usd_out: Fraction) -> dict[str, Estimate]:

@@ -28,7 +28,7 @@ from sdlc_asis.egress import EgressBlocked, Payload
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.render_slices import _fixed
 from sdlc_asis.rules import check_project_report
-from sdlc_asis.slices import estimate_cost
+from sdlc_asis.slices import AGENT_CONTEXT_TOKENS, AGENTS_PER_SLICE, estimate_cost
 from sdlc_asis.spans import span_sha256_of_text
 from sdlc_asis.writer import CLAIM_KEY_ORDER, append_lines, card_hash, dumps_line, refresh_manifest
 
@@ -156,6 +156,9 @@ def test_prepare_estimates_use_the_characters_of_the_sources_before_redaction(ma
     got = _args(root)["estimates"][SLICE]
     assert (got["tokens_in"], got["tokens_out"]) == (expected.tokens_in, expected.tokens_out)
     assert got["usd"] == _fixed(expected.usd, 4)
+    # the payload estimate stays as it was; the per-agent context is a separate, calibrated term (final review I4)
+    assert got["agents"] == AGENTS_PER_SLICE == 2
+    assert got["tokens_with_agent_context"] == expected.tokens_in + expected.tokens_out + 2 * AGENT_CONTEXT_TOKENS
 
 
 def test_args_match_the_workflow_contract(make_backend_project):
@@ -203,6 +206,7 @@ def test_prepare_cli_prints_the_path_the_estimate_and_the_skipped_slices(make_ba
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     stdout = done.stdout.decode("utf-8")
     assert f"wrote {ARGS}" in stdout and "estimate" in stdout and "skipped ba-back-end:ops" in stdout
+    assert "with agent context: about 200," in stdout and "(mostly cached input; payload-only USD above)" in stdout
 
 
 # -- backend-ingest --------------------------------------------------------------------------------------
@@ -447,3 +451,28 @@ def test_a_quote_made_of_placeholders_anchors_nothing(make_backend_project):
     assert "quote too short" in why["two placeholders"]
     assert "quote too short" in why["placeholder and too few"] and "5 non-space" in why["placeholder and too few"]
     assert "placeholder and a few words" not in why and result.created == 1
+
+
+def _estimates(count: int) -> dict:
+    item = {
+        "tokens_in": 4000, "tokens_out": 1000, "usd": "0.0270", "agents": AGENTS_PER_SLICE,
+        "tokens_with_agent_context": 5000 + AGENTS_PER_SLICE * AGENT_CONTEXT_TOKENS,
+    }
+    return {
+        "slices": [{"slice": f"r:s{n}"} for n in range(count)],
+        "estimates": {f"r:s{n}": dict(item) for n in range(count)},
+    }
+
+
+def test_summary_shows_the_payload_estimate_and_a_second_line_with_the_agent_context():
+    lines = bridge.summary_lines(_estimates(3))
+    assert lines[0] == "estimate: 3 slice(s), 12,000 tokens in / 3,000 out, about 0.08 USD"
+    assert lines[1] == "with agent context: about 615,000 tokens (mostly cached input; payload-only USD above)"
+    one = bridge.summary_lines(_estimates(1))[1]
+    assert one == "with agent context: about 205,000 tokens (mostly cached input; payload-only USD above)"
+    # each slice adds its payload tokens and 2 agents of AGENT_CONTEXT_TOKENS
+    assert 615_000 - 205_000 == 2 * (5000 + 2 * AGENT_CONTEXT_TOKENS)
+
+
+def test_summary_without_slices_has_a_zero_agent_context_line():
+    assert bridge.summary_lines({"slices": [], "estimates": {}})[1].startswith("with agent context: about 0 tokens")

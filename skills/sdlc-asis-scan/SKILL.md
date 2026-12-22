@@ -85,10 +85,10 @@ Per ogni repo con `status` diverso da `ok`, proponi l'azione e **eseguila solo d
 
 | status | cosa fare |
 |---|---|
-| `missing` | proponi `git clone --no-checkout <url> <checkout>` |
+| `missing` | proponi `git clone --no-checkout -- "<url>" "<checkout>"` (URL tra virgolette, `--` prima dell'URL) |
 | `commit-missing` | proponi `git -C <checkout> fetch` |
 | `shallow` | proponi `git -C <checkout> fetch --unshallow` |
-| `not-a-repo`, `error`, `git-missing` | **fermati e spiega**: una cartella che non è un repo non si tocca, `git` va installato, `error` si diagnostica con `scan` |
+| `not-a-repo`, `error`, `git-missing` | **fermati e spiega**: una cartella che non è un repo non si tocca, `git` va installato, `error` si diagnostica con `scan` (anche un URL che inizia con `-` o contiene `::`: non si clona, si corregge `landscape.yaml`) |
 
 Mai clonare sopra una cartella esistente. Dopo le azioni, rilancia `repos` finché tutti i repo letti sono `ok`.
 
@@ -114,7 +114,7 @@ Segnala i repo non letti (senza accesso o senza pin) e le avvertenze di `scan`.
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/scan/proposals.json" --by "<nome>" --accept "<id1>,<id2>"
 ```
 
-`--accept all` solo se l'umano li accetta tutti; quelli non accettati vengono respinti e registrati in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. Exit 1 = `apply` rifiutato o annullato (ledger cambiato nel frattempo, violazioni nuove): riporta l'errore.
+`--accept all` solo se l'umano li accetta tutti; `--accept none` se li respinge tutti (il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`); quelli non accettati vengono respinti e registrati in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. Exit 1 = `apply` rifiutato o annullato (ledger cambiato nel frattempo, violazioni nuove): riporta l'errore.
 
 **6. `scan` di nuovo.** Il ledger è cambiato: il ranking B, la divergenza e le proposte vanno ricalcolati sul ledger nuovo.
 

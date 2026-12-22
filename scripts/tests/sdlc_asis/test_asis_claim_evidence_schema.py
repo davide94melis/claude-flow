@@ -462,6 +462,12 @@ SOURCE_FILE_FORMS = [
     ("@/abs", False),
     ("@r/../x", False),
     ("@r/a/../b", False),
+    ("@r/..", False),
+    ("@r/a/..", False),
+    ("@r/a..b/c.java", True),  # `..` inside a name is a name; only a whole segment climbs
+    ("@r/a../c.java", True),
+    ("@r/..a/c.java", True),
+    ("@r/.../c.java", True),
     ("@r", False),
     ("@r/", False),
     ("@r//x", False),

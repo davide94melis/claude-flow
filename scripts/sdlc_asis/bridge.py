@@ -46,7 +46,7 @@ from .rules import CLAIMS_PATH
 from .scan import (
     SELECTION_PATH, ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _open, _settings, _Target, _targets,
 )
-from .slices import estimate_cost, scope_intersects, slice_id
+from .slices import AGENTS_PER_SLICE, estimate_cost, scope_intersects, slice_id, tokens_with_agent_context
 from .spans import parse_locator, repo_source, span_sha256_of_text, split_repo_source
 from .writer import (
     CLAIM_KEY_ORDER, Proposal, append_lines, card_hash, dumps_line, ledger_sha256, make_fact, next_claim_id,
@@ -237,7 +237,10 @@ def _slice_rows(
 
 def _estimate_lines(estimates: dict[str, Any]) -> dict[str, dict]:
     return {
-        name: {"tokens_in": item.tokens_in, "tokens_out": item.tokens_out, "usd": _fixed(item.usd, USD_PLACES)}
+        name: {
+            "tokens_in": item.tokens_in, "tokens_out": item.tokens_out, "usd": _fixed(item.usd, USD_PLACES),
+            "agents": AGENTS_PER_SLICE, "tokens_with_agent_context": tokens_with_agent_context(item),
+        }
         for name, item in estimates.items()
     }
 
@@ -344,12 +347,17 @@ def _build_payloads(
 
 
 def summary_lines(args: dict) -> list[str]:
-    """The lines the command prints after ``prepare``: the estimate of the slices sent and the slices skipped."""
+    """The lines the command prints after ``prepare``: the payload estimate (tokens and USD) of the slices sent, the same
+    with the fixed context of the agents (tokens only: it is mostly cached input), and the slices skipped."""
     estimates = args.get("estimates", {})
     tokens_in = sum(item["tokens_in"] for item in estimates.values())
     tokens_out = sum(item["tokens_out"] for item in estimates.values())
     usd = _fixed(sum((Fraction(item["usd"]) for item in estimates.values()), Fraction(0)), 2)
-    lines = [f"estimate: {len(args.get('slices', []))} slice(s), {tokens_in:,} tokens in / {tokens_out:,} out, about {usd} USD"]
+    with_context = sum(item["tokens_with_agent_context"] for item in estimates.values())
+    lines = [
+        f"estimate: {len(args.get('slices', []))} slice(s), {tokens_in:,} tokens in / {tokens_out:,} out, about {usd} USD",
+        f"with agent context: about {with_context:,} tokens (mostly cached input; payload-only USD above)",
+    ]
     lines += [f"skipped {item['slice']}: {item['reason']}" for item in args.get("skipped", [])]
     return lines
 

@@ -14,6 +14,8 @@ from sdlc_asis.graph import Edge, evidence_ref, file_node_id
 from sdlc_asis.schemas import validate_document
 from sdlc_asis.slices import (
     METRICS_HEADER,
+    AGENT_CONTEXT_TOKENS,
+    AGENTS_PER_SLICE,
     OUTPUT_RATIO,
     PASSES,
     Criticality,
@@ -30,6 +32,7 @@ from sdlc_asis.slices import (
     ranking_a,
     ranking_b,
     scope_intersects,
+    tokens_with_agent_context,
     session_contamination,
     slice_criticality,
     slice_metrics,
@@ -678,3 +681,11 @@ def test_estimate_cost_is_exact():
 def test_estimate_cost_refuses_a_negative_size():
     with pytest.raises(ValueError, match="r:a"):
         estimate_cost({"r:a": -1}, Fraction(3), Fraction(15))
+
+
+def test_the_agent_context_term_is_the_pilot_calibration():
+    # pilot: 858,996 tokens over 8 agents against a payload estimate of 37,800 + 9,452 -> about 101k per agent call
+    assert (AGENT_CONTEXT_TOKENS, AGENTS_PER_SLICE) == (100_000, 2)
+    assert round((858_996 - (37_800 + 9_452)) / 8, -3) == 101_000
+    assert tokens_with_agent_context(Estimate(2000, 500, Fraction(0))) == 2000 + 500 + 2 * 100_000
+    assert tokens_with_agent_context(Estimate(0, 0, Fraction(0)), agents=3) == 300_000

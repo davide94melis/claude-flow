@@ -293,3 +293,23 @@ def test_scan_gates_on_landscape_and_records_the_ranking(skill_text):
 def test_backend_apply_warns_that_unaccepted_proposals_are_rejected(skill_text):
     steps = _passi(skill_text("sdlc-asis-backend"))
     assert "lasciate fuori da `--accept`" in steps and "in modo permanente" in steps
+
+
+@pytest.mark.parametrize("name", ASIS_SKILLS)
+def test_apply_step_offers_a_reject_all(skill_text, name):
+    steps = _passi(skill_text(name))
+    assert "--accept none" in steps and "ogni rifiuto lascia la sua riga" in steps
+
+
+def test_backend_cost_gate_shows_both_estimates_and_says_the_usd_is_payload_only(skill_text):
+    steps = _passi(skill_text("sdlc-asis-backend"))
+    gate = steps[steps.index("**4. ⏸ Stima di costo.**"):steps.index("**5. Passo LLM**")]
+    assert "with agent context" in gate and "entrambe" in gate
+    assert "i dollari coprono solo il payload" in gate and "100.000 token" in gate and "2 agenti" in gate
+
+
+def test_scan_clone_command_quotes_the_url_and_ends_the_options(skill_text):
+    steps = _passi(skill_text("sdlc-asis-scan"))
+    assert 'git clone --no-checkout -- "<url>" "<checkout>"' in steps
+    assert "git clone --no-checkout <url>" not in steps
+    assert "inizia con `-` o contiene `::`" in steps
