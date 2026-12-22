@@ -10,6 +10,7 @@ cwd temporanea e senza `PYTHON*` nell'ambiente (R19).
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -398,7 +399,8 @@ def test_demo_common_payload_redacts_hidden_bcc(pilot_run):
     result = _run_cli("backend-prepare", of_specs, "--slices", "of-legacy:it.demo.of.common")
     assert result.returncode == 0, result.stderr.decode("utf-8")
     work = _asis(of_specs) / ".work" / "backend"
-    payload = _read(work / "of-legacy_it.demo.of.common.payload.md")
+    suffix = hashlib.sha256(b"of-legacy:it.demo.of.common").hexdigest()[:8]  # the file name carries a hash of the slice id
+    payload = _read(work / f"of-legacy_it.demo.of.common-{suffix}.payload.md")
     assert email not in payload
     assert "‹EMAIL#1›" in payload
     assert "Bcc:" in payload, "the redaction keeps the line, only the value goes"

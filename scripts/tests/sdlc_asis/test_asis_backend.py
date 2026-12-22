@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from sdlc_asis.backend import BackendResult, extract_backend, write_backend
+from sdlc_asis.backend_sql import sql_uses, string_groups
 from sdlc_asis.graph import dangling_targets, merge_layers, write_layer
 from sdlc_asis.inventory import inventory_rows
 from sdlc_asis.repos import RepoSnapshot
@@ -829,3 +830,75 @@ def test_a_commit_in_a_loop_is_not_a_single_transaction(txjobs):
     assert _tx(txjobs)["M:p.Svc#unbraced/1"]["single_transaction"] is False  # for (..) con.commit();
     after = _tx(txjobs)["M:p.Svc#afterTheLoop/1"]
     assert (after["single_transaction"], after["writes"]) == (True, ["LOOP_T"])  # loops that end before the commit do not count
+
+
+# ---------------------------------------------------------------------------
+# final-review wave (I2): a literal joined across `;` only when the receiver is the same
+# ---------------------------------------------------------------------------
+
+
+def _groups(source: str) -> list[str]:
+    return [value for _offset, value in string_groups(source, source, 0, len(source))]
+
+
+def _reads_of(source: str) -> list[str]:
+    return [table for value in _groups(source) for table in sql_uses(value)[0]]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'sb.append("SELECT a FROM ORDERS"); log.append("loaded from cache");',
+        'String q = "SELECT a FROM ORDERS"; msg += "loaded from cache";',
+        'String q = "SELECT a FROM ORDERS"; msg = msg + "loaded from cache";',
+        'String q = "SELECT a FROM ORDERS"; q = other + "loaded from cache";',
+        'run("SELECT a FROM ORDERS"); sb.append("loaded from cache");',
+        'sb.append("SELECT a FROM ORDERS").append(" WHERE 1 = 1"); log.append("loaded from cache");',
+    ],
+)
+def test_literals_of_two_unrelated_receivers_are_not_one_statement(source):
+    assert "CACHE" not in _reads_of(source) and _reads_of(source) == ["ORDERS"]
+    assert len(_groups(source)) >= 2
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'sb.append("SELECT a "); sb.append("FROM ORDERS");',
+        'this.sb.append("SELECT a "); this.sb.append("FROM ORDERS");',
+        'sb.append("SELECT a ").append("x "); sb.append("FROM ORDERS");',
+        'String q = "SELECT a "; q += "FROM ORDERS";',
+        'String q = "SELECT a "; q = q + "FROM ORDERS";',
+        'q = prefix + "SELECT a "; q += "FROM ORDERS";',
+        'StringBuilder sb = new StringBuilder("SELECT a "); sb.append("FROM ORDERS");',
+    ],
+)
+def test_literals_of_one_receiver_across_statements_are_still_one_statement(source):
+    assert _reads_of(source) == ["ORDERS"] and len(_groups(source)) == 1
+
+
+def test_a_chain_is_joined_but_the_next_receiver_is_not():
+    source = 'sb.append("SELECT a ").append("FROM ORDERS"); log.append("from cache"); log.append("x");'
+    assert _groups(source) == ["SELECT a  FROM ORDERS", "from cache x"]
+
+
+SECRET_CRON = {
+    JAVA + "p/Main.java": "package p;\n\npublic class Main {\n    public static void main(String[] args) { }\n}\n",
+    "ops/crontab": "0 2 * * * PGPASSWORD=Sup3rS3cret /opt/x/run.sh --password=Hunter2xx --user=bob\n"
+                   "30 3 * * * /opt/x/other.sh --token=Hunter2xx\n",
+}
+
+
+@pytest.fixture(scope="module")
+def secretcron(tmp_path_factory, git_run) -> BackendResult:
+    return _build_repo(tmp_path_factory, git_run, "backend-secretcron", SECRET_CRON)
+
+
+def test_the_command_of_a_job_is_redacted_but_its_schedule_and_id_are_not(secretcron):
+    jobs = {job["id"]: job for job in secretcron.jobs["jobs"]}
+    assert set(jobs) == {"JOB:cron:run.sh", "JOB:cron:other.sh"}  # the id comes from the first non-assignment word
+    run, other = jobs["JOB:cron:run.sh"], jobs["JOB:cron:other.sh"]
+    assert run["command"] == "PGPASSWORD=‹SECRET#1› /opt/x/run.sh --password=‹SECRET#2› --user=bob"
+    assert other["command"] == "/opt/x/other.sh --token=‹SECRET#2›"  # the same value is the same placeholder
+    assert (run["schedule"], other["schedule"]) == ("0 2 * * *", "30 3 * * *")
+    assert not any(leak in json.dumps(secretcron.jobs, ensure_ascii=False) for leak in ("Sup3rS3cret", "Hunter2xx"))

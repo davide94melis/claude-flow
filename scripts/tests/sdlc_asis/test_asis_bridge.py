@@ -24,7 +24,7 @@ from backend_data import (
 from sdlc_asis import bridge
 from sdlc_asis.__main__ import main
 from sdlc_asis.config import read_sdlc_local, usd_per_mtok
-from sdlc_asis.egress import EgressBlocked
+from sdlc_asis.egress import EgressBlocked, Payload
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.render_slices import _fixed
 from sdlc_asis.rules import check_project_report
@@ -98,7 +98,8 @@ def test_prepare_builds_payloads_for_java_slices_only(make_backend_project):
     payload = Path(item["payload_path"])
     # ruling R53: absolute, so that a subagent that does not run in the project root reads it as it is
     assert payload.is_absolute() and "\\" not in item["payload_path"] and payload.is_file()
-    assert payload == (root / WORK / "ba-back-end_it.demo.job.payload.md").resolve()
+    assert payload == (root / WORK / bridge.payload_file_name(SLICE)).resolve()
+    assert payload.name == f"ba-back-end_it.demo.job-{hashlib.sha256(SLICE.encode('utf-8')).hexdigest()[:8]}.payload.md"
     assert item["payload_sha256"] == hashlib.sha256(payload.read_bytes()).hexdigest()
     assert item["sources"][0] == JAVA
     assert payload.read_text("utf-8").startswith(f"=== {JAVA} ===\n1| // Rif. ultima modifica: TKT-100\n")
@@ -418,3 +419,31 @@ def test_a_blocked_declared_statement_stops_prepare_before_any_file(make_backend
         bridge.prepare(root, now=lambda: AT)
     assert not (root / ARGS).exists()
     assert not (root / WORK).exists() or not list((root / WORK).glob("*.payload.md"))
+
+
+def test_slices_whose_names_differ_only_in_a_separator_get_different_payload_files(tmp_path):
+    first, second = "repo:a/b", "repo:a_b"
+    assert bridge.payload_file_name(first) != bridge.payload_file_name(second)
+    assert bridge.payload_file_name(first).startswith("repo_a_b-") and bridge.payload_file_name(first).endswith(".payload.md")
+    built = {first: Payload("one", "s1", ("@r/A.java",), {}), second: Payload("two", "s2", ("@r/B.java",), {})}
+    entries = bridge._write_payloads(tmp_path, built)
+    paths = [Path(entry["payload_path"]) for entry in entries]
+    assert len(set(paths)) == 2
+    assert [path.read_text("utf-8") for path in paths] == ["one", "two"]
+
+
+def test_a_quote_made_of_placeholders_anchors_nothing(make_backend_project):
+    root = make_backend_project
+    bridge.prepare(root, now=lambda: AT)
+    rules = [
+        _rule("only a placeholder", [_cite(JAVA, "L5", "‹EMAIL#1›")]),  # 9 characters, none of them the model's evidence
+        _rule("two placeholders", [_cite(JAVA, "L5", "‹EMAIL#1› ‹VALUES›")]),
+        _rule("placeholder and a few words", [_cite(JAVA, "L5", 'ALERT_TO = "‹EMAIL#1›"')]),  # 'ALERT_TO=""' is 12: enough
+        _rule("placeholder and too few", [_cite(JAVA, "L5", 'TO = "‹EMAIL#1›"')]),  # 'TO=""' is 5
+    ]
+    result = bridge.ingest(root, _write_result(root, rules=rules, verdicts=[]), now=lambda: AT)
+    why = {description: reason for description, reason in result.rejected}
+    assert "quote too short" in why["only a placeholder"] and "0 non-space" in why["only a placeholder"]
+    assert "quote too short" in why["two placeholders"]
+    assert "quote too short" in why["placeholder and too few"] and "5 non-space" in why["placeholder and too few"]
+    assert "placeholder and a few words" not in why and result.created == 1

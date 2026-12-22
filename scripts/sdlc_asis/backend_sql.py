@@ -11,7 +11,8 @@ statement); ``sql_uses`` reads one statement. Both are regular-expression engine
   (upper-cased): ``M:PKG.ROUTINE`` or, outside a package, ``M:ROUTINE`` (R48).
 * Literals of one statement are joined when ADJACENT: by ``+`` (also through plain operands: ``"a" + x + "b"``), by
   ``.append(..)`` / ``.concat(..)`` chains, by consecutive ``sb.append(..);`` statements and by ``s += ..`` /
-  ``s = s + ..``. A statement spread over unrelated code is not rebuilt.
+  ``s = s + ..`` (the last three only when the statements name the same variable: ``sb.append(..); log.append(..)``
+  is two statements). A statement spread over unrelated code is not rebuilt.
 """
 from __future__ import annotations
 
@@ -67,14 +68,37 @@ _JOINER = re.compile(  # what may stand between two literals of ONE statement (c
     rf"\s*(?:\+\s*(?:{_OPERAND}\+\s*)*"
     r"|\.\s*concat\s*\(\s*"
     rf"|\)\s*{_APPEND}\s*(?:{_OPERAND}\)\s*{_APPEND}\s*)*"
-    rf"|\)\s*;\s*[\w$.]+\s*{_APPEND}\s*"
-    r"|;\s*[\w$.]+\s*\+=\s*"
-    r"|;\s*[\w$.]+\s*=\s*[\w$.]+\s*\+\s*)"
+    # the three forms that cross a `;` name their receiver: it must be the one of the first literal of the group
+    rf"|\)\s*;\s*(?P<appended>[\w$.]+)\s*{_APPEND}\s*"
+    r"|;\s*(?P<extended>[\w$.]+)\s*\+=\s*"
+    r"|;\s*(?P<assigned>[\w$.]+)\s*=\s*(?P=assigned)\s*\+\s*)"
 )
+# What stands before the first literal of a group: `sb.append(`, `q = `, `q += `, `q = prefix + ` or
+# `sb = new StringBuilder(`. Its group `r` is the receiver the later statements must name to extend the group.
+_RECEIVER_BEFORE = re.compile(
+    r"(?<![\w$.])(?P<r>[\w$.]+)\s*(?:(?:\.\s*(?:append|concat)\s*\(|\+?=)\s*(?:[\w$.]+\s*\+\s*)?"
+    r"|=\s*new\s+String(?:Builder|Buffer)\s*\(\s*)\Z"
+)
+_RECEIVER_WINDOW = 120
 
 
 def _unescape(value: str) -> str:
     return _ESCAPE.sub(lambda found: _ESCAPED_SPACE.get(found.group(1), found.group(1)), value)
+
+
+def _same_receiver(masked: str, start: int, first_literal: int, joiner: re.Match[str]) -> bool:
+    """Whether the ``joiner`` that crosses a ``;`` names the receiver of the group that begins at ``first_literal``.
+
+    A joiner with no ``;`` is one expression, so it always joins. With one, ``sb.append("a"); log.append("b")`` is
+    two statements that happen to be adjacent, and only ``sb.append("a"); sb.append("b")`` is one: the receiver is
+    the identifier before the first literal of the group (``sb.append(``, ``q =``, ``q +=``, ``new StringBuilder(``).
+    A group whose first literal has no such receiver (an argument of another call) is not extended across a ``;``.
+    """
+    named = joiner.group("appended") or joiner.group("extended") or joiner.group("assigned")
+    if named is None:
+        return True
+    before = _RECEIVER_BEFORE.search(masked, max(start, first_literal - _RECEIVER_WINDOW), first_literal)
+    return before is not None and before.group("r") == named
 
 
 def string_groups(text: str, masked: str, start: int, end: int) -> list[tuple[int, str]]:
@@ -82,7 +106,8 @@ def string_groups(text: str, masked: str, start: int, end: int) -> list[tuple[in
 
     ``start`` must be a code position (a method's opening brace). Literals separated only by ``+`` (and
     blanks or comments, which ``masked`` blanks) are one value; any other expression between two literals
-    splits them. Comments and character literals are skipped.
+    splits them. Comments and character literals are skipped. Across a ``;`` literals join only when the
+    statements name the same receiver (``sb.append(..); sb.append(..)``, ``q = ..; q += ..``).
     """
     groups: list[tuple[int, str]] = []
     last_end = -1
@@ -91,7 +116,8 @@ def string_groups(text: str, masked: str, start: int, end: int) -> list[tuple[in
         if value is None:
             continue
         value = _unescape(value)
-        if groups and _JOINER.fullmatch(masked, last_end, found.start()) is not None:
+        joiner = _JOINER.fullmatch(masked, last_end, found.start()) if groups else None
+        if joiner is not None and _same_receiver(masked, start, groups[-1][0], joiner):
             offset, joined = groups[-1]
             groups[-1] = (offset, joined + " " + value)  # a blank, so that two words never run together
         else:

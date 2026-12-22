@@ -24,6 +24,7 @@ only by ``apply``). On one claim ``refuted`` wins over ``confirmed`` and ``refut
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -64,7 +65,7 @@ EXTRACTOR = "regex+llm"
 EXTRACTOR_VERSION = "1.0"
 METHOD = "static-read"
 DECLARED_PROMPT = f"{PROMPT_NAME}:declared"  # the egress-log name of the declared statements
-MIN_QUOTE_CHARS = 8  # non-space characters: a `}` or a `;` quoted over a whole-file locator anchors nothing
+MIN_QUOTE_CHARS = 8  # non-space characters, placeholders not counted: a `}` or a `;` over a whole-file locator anchors nothing
 MAX_SPAN_LINES = 60
 VERDICT_CONFIDENCE = 0.8  # a verdict carries no confidence from the model: a fixed, middling one
 DECLARED_TOPICS = frozenset({"architecture", "risk", "history"})
@@ -72,6 +73,7 @@ FALLBACK_AREA = "BE"
 MAX_AREA_LENGTH = 12
 USD_PLACES = 4
 _PLACEHOLDER_NUMBER = re.compile(r"‹([A-Z]+)#[0-9]+›")
+_ANY_PLACEHOLDER = re.compile(r"‹[A-Z]+(?:#[0-9]+)?›")  # `‹EMAIL#1›` and `‹VALUES›`
 _NOT_AREA = re.compile(r"[^A-Z0-9]")
 _SEGMENT = re.compile(r"[./]")
 _VERDICTS = ("confirmed", "refuted")
@@ -293,8 +295,14 @@ def prepare(
     return path
 
 
+def payload_file_name(slice_name: str) -> str:
+    """``<slice with ':' and '/' replaced by '_'>-<8 hex of sha256(slice)>.payload.md``: the hash keeps ``repo:a/b`` and ``repo:a_b`` apart."""
+    readable = slice_name.replace(":", "_").replace("/", "_")
+    return f"{readable}-{hashlib.sha256(slice_name.encode('utf-8')).hexdigest()[:8]}.payload.md"
+
+
 def _write_payloads(root: Path, built: dict[str, Any]) -> list[dict]:
-    """Write ``<WORK_DIR>/<slice with ':' and '/' replaced by '_'>.payload.md`` for each payload; the ``slices`` of args.
+    """Write ``<WORK_DIR>/<payload_file_name(slice)>`` for each payload; the ``slices`` of args.
 
     ``payload_path`` is ABSOLUTE (ruling R53): the subagents of the workflow read it as it is and do not run in the
     project root.
@@ -302,7 +310,7 @@ def _write_payloads(root: Path, built: dict[str, Any]) -> list[dict]:
     (root / WORK_DIR).mkdir(parents=True, exist_ok=True)
     entries = []
     for name, payload in built.items():
-        target = root / WORK_DIR / f"{name.replace(':', '_').replace('/', '_')}.payload.md"
+        target = root / WORK_DIR / payload_file_name(name)
         target.write_bytes(payload.text.encode("utf-8"))
         entries.append({
             "slice": name, "payload_path": target.resolve().as_posix(), "payload_sha256": payload.sha256,
@@ -410,7 +418,7 @@ def _check_citation(citation: Any, sent: set[str], sources: _Sources, confidence
     text, lines = loaded
     if end > len(lines):
         return None, f"locator out of range: {locator} (the file has {len(lines)} line(s))"
-    significant = len("".join(quote.split()))
+    significant = len("".join(_ANY_PLACEHOLDER.sub("", quote).split()))  # a placeholder anchors nothing
     if significant < MIN_QUOTE_CHARS:
         return None, f"quote too short: {significant} non-space character(s) (at least {MIN_QUOTE_CHARS} anchor a rule)"
     wanted = _normalized(quote)

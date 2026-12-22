@@ -17,7 +17,8 @@ types of the repo with a ``public static void main(String[])`` whose fully quali
 script (a comment counts: it is a mention) or in the command itself. Edges: ``SCHEDULES`` job -> script file 1.0 and
 ``CALLS`` script file -> ``main`` 0.9 (a job whose command names the class directly points at the ``main`` itself).
 A job id is ``JOB:cron:<base name of the command>``; two lines of one crontab that give the same name take the suffix
-``#L<line>`` each.
+``#L<line>`` each. The ``command`` written to ``jobs.json`` is passed through the egress redaction (a ``PGPASSWORD=..`` or a
+``--token=..`` becomes a placeholder): the schedule, the id and the analysis of the raw command are untouched.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from .backend_calls import CodeIndex, LineMap, method_id
+from .egress import ValueNumbering, redact
 from .graph import Edge, Node, evidence_ref, file_node_id
 from .importgraph import _DOTTED_RE, _READABLE, _suffix_index, _suffix_matches, _text_of
 from .java import JavaFile
@@ -267,6 +269,7 @@ def scheduled_jobs(
     readable = {row["path"] for row in rows if row["content"] in _READABLE}
     launched_by: dict[str, list[str]] = defaultdict(list)
     texts: dict[str, str | None] = {}
+    numbering = ValueNumbering()  # one numbering for the whole crontab set: the same secret is the same placeholder
     for row in sorted(rows, key=lambda item: item["path"]):
         if row["language"] != "crontab" or row["path"] not in readable:
             continue
@@ -278,7 +281,8 @@ def scheduled_jobs(
             launches = _launched(texts[script], mains) if script and texts[script] else {}
             direct = _launched(command, mains)
             result.jobs.append({
-                "id": job_id, "scheduler": "cron", "schedule": schedule, "command": command, "line": line,
+                "id": job_id, "scheduler": "cron", "schedule": schedule,
+                "command": redact(command, language="crontab", numbering=numbering).text, "line": line,
                 "source": repo_source(repo, row["path"]), "script": repo_source(repo, script) if script else None,
                 "launches": sorted({*launches, *direct}),
             })
