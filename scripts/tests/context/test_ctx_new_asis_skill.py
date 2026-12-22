@@ -354,13 +354,18 @@ def test_no_phase_is_a_usage_error(tmp_path):
     assert "usage:" in out.stderr
 
 
-def test_an_invalid_contract_is_refused_before_the_first_write(tmp_path):
-    copy = _fresh_copy(tmp_path, "db")
+def _require_zzz(copy: Path) -> None:
+    """Lo schema della copia pretende un campo `zzz` che il contratto generato non ha: lo respinge."""
     schema_path = copy / "templates" / "asis" / "phase.schema.json"
     schema = json.loads(_read(schema_path))
-    schema["required"].append("zzz")  # il contratto generato non ha `zzz`: lo schema della copia lo respinge
+    schema["required"].append("zzz")
     schema["properties"]["zzz"] = {"type": "string"}
     schema_path.write_bytes(json.dumps(schema).encode("utf-8"))
+
+
+def test_an_invalid_contract_is_refused_before_the_first_write(tmp_path):
+    copy = _fresh_copy(tmp_path, "db")
+    _require_zzz(copy)
     before = _snapshot(copy)
     out = _run(copy, "db")
     assert out.returncode == 2, out.stdout + out.stderr
@@ -378,18 +383,66 @@ def test_a_missing_stub_is_refused_before_the_first_write(tmp_path):
     assert _snapshot(copy) == before
 
 
+def test_a_missing_inject_script_is_refused_before_the_first_write(tmp_path):
+    copy = _fresh_copy(tmp_path, "db")
+    (copy / "scripts" / "inject-asis-common.py").unlink()
+    before = _snapshot(copy)
+    out = _run(copy, "db")
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert out.stderr.startswith("error:") and "inject-asis-common.py" in out.stderr
+    assert _snapshot(copy) == before
+
+
+@pytest.mark.parametrize(
+    ("breakage", "reason"),
+    [("missing-schema", "FileNotFoundError"), ("malformed-schema", "Expecting value"), ("syntax-error", "SyntaxError")],
+)
+def test_a_root_with_a_broken_package_or_schema_is_refused_before_the_first_write(tmp_path, breakage, reason):
+    copy = _fresh_copy(tmp_path, "db")
+    schema = copy / "templates" / "asis" / "phase.schema.json"
+    if breakage == "missing-schema":
+        schema.unlink()
+    elif breakage == "malformed-schema":
+        schema.write_bytes(b"not json\n")
+    else:
+        (copy / "scripts" / "sdlc_asis" / "phases.py").write_bytes(b"def broken(:\n")
+    before = _snapshot(copy)
+    out = _run(copy, "db")
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert out.stderr.startswith("error:") and reason in out.stderr
+    assert "Traceback" not in out.stderr
+    assert _snapshot(copy) == before
+
+
 # --- --plugin-root e inject che fallisce -------------------------------------------------------------------------
 
 
-def test_plugin_root_selects_the_tree_that_receives_the_files(tmp_path):
+def test_plugin_root_supplies_the_stub_and_the_inject_script_and_receives_the_files(tmp_path):
     runner = _fresh_copy(tmp_path, "db", name="runner")
     target = _fresh_copy(tmp_path, "db", name="target")
+    # i due alberi DIFFERISCONO: cosa esce dice quale dei due ha dato lo stub e lo script di inject
+    stub = target / "templates" / "asis" / "skill-stub.md"
+    stub.write_bytes(stub.read_bytes() + b"\nTARGET-STUB-MARKER\n")
+    (target / "scripts" / "inject-asis-common.py").write_bytes(b"print('TARGET-INJECT-RAN')\n")
     runner_before = _snapshot(runner)
     out = _run(runner, "db", "--plugin-root", str(target))
     assert out.returncode == 0, out.stdout + out.stderr
+    assert "TARGET-INJECT-RAN" in out.stdout
+    assert "TARGET-STUB-MARKER" in _read(_artifacts(target, "db")["skill"])
     assert all(path.is_file() for path in _artifacts(target, "db").values())
     assert not any(path.exists() for path in _artifacts(runner, "db").values())
     assert _snapshot(runner) == runner_before
+
+
+def test_plugin_root_supplies_the_package_and_the_schema_that_validate_the_contract(tmp_path):
+    runner = _fresh_copy(tmp_path, "db", name="runner")
+    target = _fresh_copy(tmp_path, "db", name="target")
+    _require_zzz(target)  # solo il bersaglio: se il pacchetto fosse quello dell'esecutore il contratto passerebbe
+    runner_before, target_before = _snapshot(runner), _snapshot(target)
+    out = _run(runner, "db", "--plugin-root", str(target))
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert out.stderr.startswith("error:") and "zzz" in out.stderr
+    assert (_snapshot(runner), _snapshot(target)) == (runner_before, target_before)
 
 
 def test_a_folder_that_is_not_a_plugin_root_is_a_usage_error(tmp_path):

@@ -478,6 +478,7 @@ def test_contract_for_skill() -> None:
     contracts = real_contracts()
     assert contract_for_skill(contracts, "sdlc-asis-scan") is contracts["scan"]
     assert contract_for_skill(contracts, "sdlc-asis-backend") is contracts["backend"]
-    assert contract_for_skill(contracts, "sdlc-asis-db") is None
+    # a name that can never be a phase skill: `new-asis-skill.py` adds sdlc-asis-db & c. without editing this test
+    assert contract_for_skill(contracts, "sdlc-asis-no-such-phase") is None
     assert contract_for_skill(contracts, "sdlc-analyzer") is None
     assert contract_for_skill({}, "sdlc-asis-scan") is None
