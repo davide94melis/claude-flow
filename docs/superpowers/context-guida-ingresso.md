@@ -1,7 +1,7 @@
 # Guida d'ingresso alla fase CONTEXT — il lavoro in due corsie
 
-> Fase CONTEXT · piano 02b, Task 9 · 2026-12-22.
-> Per chi arriva e non ha visto i piani 01 e 02: è la prima cosa da leggere. Dice che cosa c'è, come si lavora e che cosa non si fa. Ogni regola che passa da una corsia all'altra sta nel [documento dei contratti](specs/2026-12-22-context-contratti.md) e qui non si ripete: si rimanda.
+> Fase CONTEXT · piano 02b · 2026-12-22.
+> Per chi arriva e non ha visto i piani 01 e 02: è la prima cosa da leggere. Dice che cosa c'è, come si lavora e che cosa non si fa. Ogni regola che passa da una corsia all'altra sta nel [documento dei contratti](specs/2026-12-22-context-contratti.md) e qui non si ripete: si rimanda. Le decisioni e i ruling che vincolano i piani 03-07 sono nell'[estratto delle decisioni vincolanti](context-decisioni-vincolanti.md).
 
 ## Di che cosa si tratta
 
@@ -27,28 +27,38 @@ La fase CONTEXT costruisce un motore **brownfield «as-is»**: legge il codice d
 
 La corsia A è di Davide; la B è del collega, che costruisce nell'ordine **04d, 04e, 04b, 06**. La tabella vincolante è quella dei contratti.
 
+**Sei parole che servono.**
+
+- **slice**: un modulo di un repo (id `<repo>:<modulo>`; il modulo è il package Java o la cartella). È l'unità che si «compra»: al gate della fase 1 una persona sceglie quali slice far interpretare dal modello, e una slice è *acquistabile* se ha almeno un file di codice.
+- **pin**: il commit di un repo scritto in `landscape.yaml`. Il codice si legge sempre a quel commit, mai dall'albero di lavoro.
+- **landscape** (`landscape.yaml`): il perimetro dichiarato (repo, database, interfacce, batch) con, per ogni asset, l'accesso (`access: granted` e simili). Lo scrive la fase 0, lo leggono tutte le altre.
+- **gate**: il punto in cui la catena si ferma e decide una persona (fase 0: `landscape.yaml` valido; fase 1: quali slice; fase 2: le chiavi esterne inferite; fase 7: gli esperti, via CLARIFY).
+- **golden**: l'uscita attesa di una fase sul demo, congelata in `expected/golden/` e confrontata byte per byte; quella del modello non è deterministica ed è solo un insieme candidato.
+- **fatto e claim**: un *fatto* (`evidence.ndjson`) ancora uno span di un file con il suo hash; un *claim* (`claims.jsonl`) è un'affermazione del ledger che cita almeno un fatto.
+
 ## 1. Setup
 
-1. **Clone** del repo del marketplace (`claude-marketplace-engineering-ped`) e checkout del branch `feat/context-phase`. Si lavora su branch brevi che atterrano lì (contratti §8).
-2. **Python 3.12** con `pytest`, `jsonschema` e `pyyaml`: `python -m pip install pytest jsonschema pyyaml`. Nient'altro: stdlib e questi tre sono le uniche dipendenze ammesse. La CI gira su Python 3.11 (e installa anche `openpyxl`, che serve ad altri test e non a questa fase): niente che esista solo in 3.12.
-3. **Node**, solo per i workflow `.js` (cartella `plugins/sdlc-suite/workflows/`, harness `plugins/sdlc-suite/scripts/workflow-harness.mjs`, che usa la sola libreria standard). Senza `node` i test dei workflow si saltano in locale e **falliscono** quando è impostata la variabile `CI`.
-4. **Claude Code con il plugin `superpowers`**: il processo (§3) usa le sue skill.
-5. **Prima prova**, dalla radice del plugin (`plugins/sdlc-suite`, la cartella che contiene `skills/` e `scripts/`):
+1. **Clone** del repo del marketplace (`claude-marketplace-engineering-ped`) e checkout del branch `feat/context-phase`: chiedi l'accesso a Davide. Si lavora su branch brevi che atterrano lì (contratti §8).
+2. **Python 3.12** con `pytest`, `jsonschema` e `pyyaml`: `python -m pip install pytest jsonschema pyyaml`. Nient'altro: la libreria standard e questi tre sono le uniche dipendenze ammesse. La CI gira su Python 3.11: niente che esista solo in 3.12.
+3. **git ≥ 2.32**: il pacchetto legge il codice dai repo con `git`, e `RepoSnapshot` isola `GIT_CONFIG_GLOBAL`, che esiste da quella versione.
+4. **Node ≥ 18** (moduli ES e import `node:`), solo per i workflow `.js` (cartella `workflows/`, harness `scripts/workflow-harness.mjs`, che usa la sola libreria standard). Senza `node` i test dei workflow si saltano in locale e **falliscono** quando è impostata la variabile `CI`.
+5. **Claude Code con il plugin `superpowers`**: il processo (§3) usa le sue skill.
+6. **Prima prova**, dalla radice del plugin (`plugins/sdlc-suite`, la cartella che contiene `skills/` e `scripts/`):
 
    ```
    python -m pytest scripts/tests -q
    python scripts/sdlc-asis.py --help
    ```
 
-   La suite deve essere verde; il numero dei test cresce a ogni task, quindi l'unico criterio è «nessun fallimento». `--help` elenca i sottocomandi.
+   La suite impiega circa 6 minuti e deve essere verde; il numero dei test cresce a ogni piano, quindi l'unico criterio è «nessun fallimento». `--help` elenca i sottocomandi.
 
-I percorsi si calcolano sempre dalla **radice del plugin**, mai dalla radice git: in `claude-flow` (§6) la radice del plugin *è* la radice del repo, e i test devono girare identici in entrambi.
+I percorsi si calcolano sempre dalla **radice del plugin**, mai dalla radice git: in `claude-flow` (§6) la radice del plugin *è* la radice del repo, e i test devono girare identici in entrambi. Da qui in poi i percorsi di questa guida partono dalla radice del plugin, salvo dove è scritto altrimenti.
 
 **`PYTHONPATH` non conta.** L'interprete Python locale di Davide (la versione embeddable, con `python312._pth`) lo ignora. Per questo i test importano il pacchetto da `conftest.py` e i sottoprocessi passano da un launcher (`scripts/sdlc-asis.py`) che mette in testa a `sys.path` la propria cartella. Non appoggiarti a `PYTHONPATH`, né nei test né negli script.
 
 ## 2. Mappa del pacchetto `sdlc_asis`
 
-Il pacchetto sta in `plugins/sdlc-suite/scripts/sdlc_asis/`; il launcher è `plugins/sdlc-suite/scripts/sdlc-asis.py`. Il testo che il pacchetto produce (messaggi, docstring, artefatti) è in inglese; `SKILL.md`, documenti e prompt sono in italiano.
+Il pacchetto sta in `scripts/sdlc_asis/`; il launcher è `scripts/sdlc-asis.py`. Il testo che il pacchetto produce (messaggi, docstring, artefatti) è in inglese; `SKILL.md`, documenti e prompt sono in italiano.
 
 ### I tre principi
 
@@ -62,7 +72,7 @@ Due regole tengono insieme i tre. **Deterministico prima, modello dopo** (invari
 
 ### I moduli
 
-Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha in testa una docstring che dice di più: leggila prima di toccarlo.
+Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha in testa una docstring che dice di più: leggila prima di toccarlo. I numeri `DP` e `R` che le docstring citano (`R40`, `DP17`) sono spiegati nell'[estratto delle decisioni vincolanti](context-decisioni-vincolanti.md).
 
 **Riga di comando e registro**
 
@@ -113,7 +123,7 @@ Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha
 
 - `egress.py` è il filtro del principio 2: `redact`, `findings` e `build_payload`. È della corsia A (contratti §6): una modifica è un commit `core:`.
 - `bridge.py` è il ponte LLM della fase 3: `prepare` costruisce i payload filtrati e gli argomenti del workflow, `ingest` verifica ogni citazione del risultato e scrive le proposte, `render_rules` rende `be/rules.jsonl` dopo `apply`.
-- `bridge_common.py` è la parte del ponte che non dipende dalla fase, parametrizzata da un `PhaseBridge` immutabile (`read_args`, `check_citation`, `ingest_document`, `log_cost`); `bridge.py` ne è il consumatore di riferimento e costruisce il proprio `PhaseBridge`. Le metà LLM delle fasi 2, 4, 5, 6 e 7 si appoggiano qui (tre dei cinque consumatori, 04b, 04d e 04e, sono della corsia B). Atterra con il Task 6 del piano 02b: se il file manca nel tuo clone, il Task 6 non è ancora atterrato.
+- `bridge_common.py` è la parte del ponte che non dipende dalla fase, parametrizzata da un `PhaseBridge` immutabile (`read_args`, `check_citation`, `ingest_document`, `log_cost`); `bridge.py` ne è il consumatore di riferimento e costruisce il proprio `PhaseBridge`. Le metà LLM delle fasi 2, 4, 5, 6 e 7 si appoggiano qui (tre dei cinque consumatori, 04b, 04d e 04e, sono della corsia B).
 
 **Misura**
 
@@ -121,30 +131,31 @@ Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha
 
 ### Fuori dal pacchetto
 
-- `plugins/sdlc-suite/scripts/new-asis-skill.py <fase>` è il generatore dello scheletro di una fase (§4). `inject-asis-common.py` inietta in ogni `SKILL.md` il blocco condiviso «Contesto as-is».
-- `plugins/sdlc-suite/templates/asis/` contiene gli schemi, `phases/<fase>.json` (i contratti di fase) e `skill-stub.md` (lo stampo della `SKILL.md` generata).
-- `plugins/sdlc-suite/workflows/` contiene gli script del Workflow tool; oggi `sdlc-asis-backend-rules.js` è quello della metà LLM della fase 3.
-- `plugins/sdlc-suite/examples/ordini-fatturazione-brownfield/` è il codebase demo: `build_demo.py` costruisce i due repo che le skill vedono, `regen_golden.py` rigenera i golden, `expected/golden/` li contiene (`phase1/`, `phase3/` deterministici, `phase3-llm/` insieme candidato del modello), `expected/traps.yaml` elenca le trappole. Il README del demo spiega le regole d'uso.
-- I test stanno in `plugins/sdlc-suite/scripts/tests/`. In `sdlc_asis/` quelli unitari del pacchetto (un `test_asis_<area>.py` per area). In `context/` quelli della fase: struttura delle skill, contratti di fase, demo, golden, workflow, generatore, con le fixture condivise in `conftest.py` e gli helper in `ctx_helpers.py`.
-- `scripts/tests/context/post_phase3.py` e il fixture di sessione `post_phase3_project` (in `scripts/tests/context/conftest.py`) danno il **ledger dopo la fase 3**, rigiocato dal pilota del 2026-12-22: `build(out_dir)` esegue la pipeline deterministica, `backend-prepare` e `backend-ingest` sul risultato del workflow salvato in `expected/golden/phase3-llm/workflow-result.json`, poi `apply --accept all`. Nessuna regola scritta a mano. È l'ingresso dei piani 04d, 04e e 05, e atterra con il Task 7 del piano 02b. I test che lo usano stanno in `scripts/tests/context/` (un fixture di `context/conftest.py` non si vede dai test sotto `scripts/tests/sdlc_asis/`).
+- `scripts/new-asis-skill.py <fase>` è il generatore dello scheletro di una fase (§4). `scripts/inject-asis-common.py` inietta in ogni `SKILL.md` il blocco condiviso «Contesto as-is».
+- `templates/asis/` contiene gli schemi, `phases/<fase>.json` (i contratti di fase) e `skill-stub.md` (lo stampo della `SKILL.md` generata).
+- `workflows/` contiene gli script del Workflow tool; oggi `sdlc-asis-backend-rules.js` è quello della metà LLM della fase 3.
+- `examples/ordini-fatturazione-brownfield/` è il codebase demo: `build_demo.py` costruisce i due repo che le skill vedono, `regen_golden.py` rigenera i golden, `expected/golden/` li contiene (`phase1/`, `phase3/` deterministici, `phase3-llm/` insieme candidato del modello), `expected/traps.yaml` elenca le trappole. Il README del demo spiega le regole d'uso.
+- I test stanno in `scripts/tests/`. In `sdlc_asis/` quelli unitari del pacchetto (un `test_asis_<area>.py` per area). In `context/` quelli della fase: struttura delle skill, contratti di fase, demo, golden, workflow, generatore, con le fixture condivise in `conftest.py` e gli helper in `ctx_helpers.py`.
+- Il **ledger dopo la fase 3** si ottiene rigiocando il pilota del 2026-12-22. `scripts/tests/context/post_phase3.py` ha `build(out_dir)`, che esegue `regen_golden.run_pipeline`, `backend-prepare`, `backend-ingest` sul risultato del workflow salvato in `examples/ordini-fatturazione-brownfield/expected/golden/phase3-llm/workflow-result.json` e `apply --accept all`, e restituisce la radice `of-specs` del progetto; `replay_counts(of_specs)` dice quante regole sono nate, quanti verdetti ci sono e quante citazioni sono state rifiutate. Il fixture di sessione `post_phase3_project`, in `scripts/tests/context/conftest.py`, esegue il replay **una volta per sessione**. Nessuna regola è scritta a mano. `test_ctx_post_phase3.py` fissa i conteggi (100 regole create, 2 verdetti, 2 citazioni rifiutate): se un cambio al filtro egress o al ponte ne fa perdere una, il test fallisce con i numeri nuovi. È l'ingresso dei piani 04d, 04e e 05. Il progetto restituito è condiviso da tutti i test della sessione: trattalo come sola lettura e copialo prima di scriverci. I test che lo usano stanno in `scripts/tests/context/` (un fixture di `context/conftest.py` non si vede dai test sotto `scripts/tests/sdlc_asis/`).
 
 ## 3. Il processo
 
 **Un piano per volta, con superpowers.**
 
-1. **`superpowers:writing-plans`** produce il piano in `docs/superpowers/plans/<data>-context-<piano>-<nome>.md`, sullo stampo dei piani [01](plans/2026-12-19-context-01-base.md), [02](plans/2026-12-21-context-02-pilota.md) e [02b](plans/2026-12-22-context-02b-preludio-parallelo.md): obiettivo, architettura, Global Constraints, decisioni di piano numerate, punti di attenzione per la revisione, task in TDD con `Files`, `Interfaces` e passi. Un piano cita nomi, campi e firme che il precedente ha già fissato: si scrive **quando le sue dipendenze sono chiuse** (colonna «Dipende da» dell'indice). Il 04d è l'eccezione già decisa: si scrive appena atterrano i Task 4 e 7 del piano 02b.
+1. **`superpowers:writing-plans`** produce il piano in `docs/superpowers/plans/<data>-context-<piano>-<nome>.md` (dalla radice del repo), sullo stampo dei piani [01](plans/2026-12-19-context-01-base.md), [02](plans/2026-12-21-context-02-pilota.md) e [02b](plans/2026-12-22-context-02b-preludio-parallelo.md): obiettivo, architettura, Global Constraints, decisioni di piano numerate, punti di attenzione per la revisione, task in TDD con `Files`, `Interfaces` e passi. Un piano cita nomi, campi e firme che il precedente ha già fissato: si scrive **quando le sue dipendenze sono chiuse** (colonna «Dipende da» dell'indice).
+   - **Numerazione.** Da piano 03 in poi decisioni e ruling si qualificano con il piano: `DP<piano>-<n>` e `R<piano>-<n>` (`DP04d-1`, `R04d-3`; il piano 03 usa `DP03-1`). I numeri esistenti (`DP1`-`DP28`, gli `R` già coniati) non cambiano; una citazione di un altro piano lo nomina quando è ambigua («DP26 del piano 02b»). È il ruling R87, scritto nei contratti §8.
 2. **`superpowers:subagent-driven-development`** lo esegue: un sottoagente per task, implementazione e revisione con `model: sonnet` (preferenza di Davide, per la velocità), revisione finale compresa, **un solo implementatore alla volta**. Prima i test che falliscono, poi l'implementazione, poi la suite completa verde.
-3. **Il registro** di un piano è `.superpowers/sdd/<piano>/progress.md`: stato di ogni task, commit, decisioni prese in corsa, rilievi della revisione. È una cartella locale e oggi non è versionata: ogni corsia tiene la propria.
+3. **Il registro** di un piano è `.superpowers/sdd/<piano>/progress.md`: stato di ogni task, commit, decisioni prese in corsa, rilievi della revisione. È una cartella locale e non è versionata: ogni corsia tiene il proprio. Ciò che un ruling decide e vincola i piani seguenti non può restare solo lì: va nell'[estratto delle decisioni vincolanti](context-decisioni-vincolanti.md), nello stesso commit.
 4. **Ogni task chiude con la suite completa verde** dalla radice del plugin e con **un commit** che contiene solo i file del task (`git add <percorsi>`, mai `git add -A`: il repo ha molti file non tracciati che non sono tuoi). Messaggio `<tipo>(<ambito>): <descrizione>` (tipi `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`), chiuso dalla riga `Co-Authored-By: Claude <noreply@anthropic.com>`.
 
-**Le regole di ogni piano** sono nei Global Constraints dei piani 01, 02 e 02b, e valgono tutte. Le sei che si dimenticano:
+**Le regole di ogni piano.** I Global Constraints dei piani 01, 02 e 02b mescolano regole generali e vincoli del solo piano che li scrive (per esempio, «zero cambi di comportamento» è del 02b, un refactor puro). Le generali sono le sei qui sotto. Le **decisioni** (`DP<n>`) stanno nelle tabelle dei piani; i **ruling** del controllore (`R<n>`: punti che un piano lasciava aperti, sciolti durante l'esecuzione) stanno nell'[estratto delle decisioni vincolanti](context-decisioni-vincolanti.md), perché i registri originali sono locali. Leggilo prima di scrivere il primo piano, copia nei Global Constraints del tuo piano solo ciò che vale in generale, e cita il numero quando applichi una regola.
 
-- gli schemi sono draft-07 senza `$ref`, `definitions` né `oneOf`; i pattern ancorati finiscono con `$(?!\n)` e le cifre sono `[0-9]`, mai `\d`;
+- gli schemi sono draft-07 senza `$ref`, `definitions` né `oneOf`; i pattern ancorati finiscono con `$(?!\n)` e le cifre sono `[0-9]`, mai `\d` (R13);
 - le uscite sono deterministiche byte per byte: UTF-8 senza BOM, fine riga LF, hash su testo normalizzato;
 - il codice si legge solo da `RepoSnapshot`;
 - nessun file oltre le 800 righe fra quelli che un task tocca; una `SKILL.md` di fase resta sotto le 400 righe (lo verifica un test);
 - una `SKILL.md` di fase ha le sette sezioni fisse e le quattro regole fondamentali: lo scheletro generato (§4) le ha già, e un test strutturale le controlla;
-- un piano **aggiunge** file e non cambia i comportamenti esistenti: `--help`, messaggi, codici d'uscita e golden dei piani precedenti restano identici byte per byte, salvo che il piano lo dica.
+- i comandi esistenti conservano il testo di `--help`, i messaggi, i codici d'uscita e i golden, **salvo che il piano dichiari un cambio**. L'elenco dei sottocomandi invece cresce a ogni `cli_<nome>.py` nuovo, ed è previsto; l'unico cambio di golden già previsto è il retrofit di frontiera e conteggio degli archi sulle fasi 1 e 3, nel piano 05 (contratti §4). «Zero cambi di comportamento» era il vincolo del 02b, non una regola degli altri piani.
 
 ## 4. Le corsie
 
@@ -158,24 +169,25 @@ Le regole delle due corsie stanno nel [documento dei contratti](specs/2026-12-22
 | aggiungere un sottocomando, scegliere nomi e cartelle, costruire una metà LLM | §5 |
 | toccare un file che non è della tua corsia | §6 |
 | sapere quale fase giudica un claim | §7 |
-| atterrare e fare il push | §8 |
+| atterrare, fare il push, numerare decisioni e ruling | §8 |
 | scrivere golden, righe di `REVIEW.md`, il README del demo | §9 |
 
-Quattro cose, in breve, perché si usano dal primo giorno:
+Cinque cose, in breve, perché si usano dal primo giorno:
 
-- **Il primo commit di ogni piano che costruisce una fase è lo scheletro.** Per i piani 03 e 04a-e: `python plugins/sdlc-suite/scripts/new-asis-skill.py <fase>`. Scrive `skills/sdlc-asis-<fase>/SKILL.md` (conforme ai test strutturali, lancia solo `validate`), `templates/asis/phases/<fase>.json` e `sdlc_asis/cli_<fase>.py` (un `register` che non registra niente), poi lancia `inject-asis-common.py` senza `--replace`. Rifiuta senza scrivere nulla se uno dei tre file esiste già. Il commit si fa con la suite verde, e da lì il piano riempie i tre file senza toccare nessun file comune. I piani 05 e 06 non costruiscono una fase e non hanno scheletro (contratti §8).
+- **Il primo commit di ogni piano che costruisce una fase è lo scheletro.** Per i piani 03 e 04a-e: `python scripts/new-asis-skill.py <fase>` dalla radice del plugin. Scrive `skills/sdlc-asis-<fase>/SKILL.md` (conforme ai test strutturali, lancia solo `validate`), `templates/asis/phases/<fase>.json` e `scripts/sdlc_asis/cli_<fase>.py` (un `register` che non registra niente), poi lancia `inject-asis-common.py` senza `--replace`. Rifiuta senza scrivere nulla se uno dei tre file esiste già. Il commit si fa con la suite verde, e da lì il piano riempie i tre file senza toccare nessun file comune. I piani 05 e 06 non costruiscono una fase e non hanno scheletro (contratti §8).
 - **Proprietà dei file.** Un file è della corsia del piano che lo crea; ciò che nessun piano crea e i contratti non elencano è della A. Una modifica a un file dell'altra corsia è un **commit a sé**, con soggetto che comincia per `core:`, il consenso dell'altra corsia *prima* di atterrare e una riga `Consenso: <chi>, <data>` nel corpo (contratti §6). Per la B i punti prevedibili sono `bridge_common.py`, `regen_golden.py`, `scripts/tests/context/conftest.py` e `ctx_helpers.py`: chiedi presto.
 - **Atterraggio.** Branch brevi `ctx/b-<piano>-<n>`; rebase su `feat/context-phase` aggiornato, suite completa verde dalla radice del plugin, `git merge --ff-only`, push; almeno due volte al giorno, perché due corsie che non atterrano divergono (contratti §8). Il push è uno dei punti che i contratti segnano «da confermare con Davide»: chiedi prima del primo.
+- **Numerazione.** Decisioni e ruling del tuo piano si numerano `DP<piano>-<n>` e `R<piano>-<n>` (§3, R87): le due corsie non coniano mai lo stesso numero.
 - **Un punto dei contratti che scopri sbagliato non si aggira in silenzio.** Si cambia il documento, in un commit `docs(context):`, con il consenso scritto dell'altra corsia, *prima* di scriverlo nel codice.
 
 ## 5. Cosa non fare mai
 
-- **Lanciare i test o `sdlc-asis.py` con `python -I`.** L'isolated mode nasconde i pacchetti utente, dove sta PyYAML, e l'interprete locale ignora già `PYTHONPATH`. I test di CLI lanciano `[sys.executable, LAUNCHER, ...]` da una cartella temporanea, con `PYTHONPATH`, `PYTHONIOENCODING` e `PYTHONUTF8` tolti dall'ambiente (`ctx_helpers.clean_env`).
+- **Lanciare qualcosa con `python -I`**: né i test, né `sdlc-asis.py`, né gli script del plugin. L'isolated mode nasconde i pacchetti utente, dove sta PyYAML, e l'interprete locale ignora già `PYTHONPATH`. I test di CLI lanciano `[sys.executable, LAUNCHER, ...]` da una cartella temporanea, con `PYTHONPATH`, `PYTHONIOENCODING` e `PYTHONUTF8` tolti dall'ambiente (`ctx_helpers.clean_env`). Una cosa può confonderti: le righe d'uso in testa a `inject-asis-common.py` mostrano ancora `python -I`. Quello script usa solo la libreria standard e la cosa è tollerata, ma tu lanciane le opzioni senza `-I`; correggere quelle righe è un commit della corsia A.
 - **Scrivere nei checkout** (dove sono clonati i repo di codice: `as-is/.checkouts/` per default) **o nel demo.** Sotto `examples/ordini-fatturazione-brownfield/`, `code/` e `specs/` sono congelati: le skill vedono solo la copia che costruisce `build_demo.py`. E `expected/` non si dà mai a una skill, o la prova non misura più nulla.
 - **Lanciare** `dualize-paths.py`, `inject-orchestration.py --replace` o `sync-installed.sh --apply`: scrivono fuori dal repo o fanno regredire le skill. `inject-asis-common.py` si lancia solo **senza** `--replace` (con `--check` è sola lettura).
-- **Toccare `solaria-agents/` e gli schemi del contratto AFU** (`plugins/sdlc-suite/templates/afu-manifest.schema.json`, `solaria-agents/contract/`). Sono di un altro team: l'estensione del contratto AFU è fuori da questa finestra (indice dei piani, «Fuori da questa finestra»).
+- **Toccare `solaria-agents/` e gli schemi del contratto AFU** (`templates/afu-manifest.schema.json`, `solaria-agents/contract/`). Sono di un altro team: l'estensione del contratto AFU è fuori da questa finestra (indice dei piani, «Fuori da questa finestra»).
 - **Modificare a mano ciò che è un render o un golden:** `claims.jsonl`, `evidence.ndjson`, `graph/nodes.csv`, `graph/edges.csv`, i file sotto `expected/golden/`. I golden si rigenerano con lo script del piano e si rileggono a mano. Segnare `reviewed` una riga di `REVIEW.md` spetta solo a Davide (contratti §9).
-- **Scrivere nomi di clienti o percorsi assoluti in un file versionato.** Spec e piani arrivano su un repo pubblico (§6): il codice è identico e i documenti hanno i nomi resi generici, quindi il modo sicuro è non scriverli.
+- **Scrivere nomi di clienti o percorsi assoluti in un file versionato.** Spec, piani e questi documenti arrivano su un repo pubblico (§6): il codice è identico e i documenti hanno i nomi resi generici, quindi il modo sicuro è non scriverli.
 - **Usare `git add -A`**, o fare il push di `claude-flow`: la replica e il suo push sono della corsia A, su conferma di Davide (§6).
 
 ## 6. `claude-flow`
@@ -191,7 +203,11 @@ Per la B ne seguono tre cose:
 ## 7. Da dove cominciare (corsia B)
 
 1. **Setup** (§1) e la prima prova: suite verde e `sdlc-asis.py --help`.
-2. **Leggi**, in quest'ordine: questa guida; il [documento dei contratti](specs/2026-12-22-context-contratti.md) per intero; la [spec](specs/2026-09-15-brownfield-asis-design.md) (§3, §4.1 con i sette invarianti, §4.2 e le sezioni delle tue fasi).
-3. **Guarda lo stampo.** Il pilota è il modello di ogni fase: `skills/sdlc-asis-scan/SKILL.md` e `skills/sdlc-asis-backend/SKILL.md`, `cli_backend.py` e `bridge.py`, il README del demo e le cartelle `expected/golden/phase1/` e `phase3/`, che mostrano che cosa scrive una fase.
-4. **Il tuo ordine** è 04d, 04e, 04b, 06, un piano per volta. Il piano **04d** si può scrivere appena atterrano i Task 4 e 7 del piano 02b (il generatore dello scheletro e il ledger dopo la fase 3): da quel momento le due corsie usano lo stesso fixture `post_phase3_project`, e 04d e 04e partono da lì. Il piano **06** dipende dal 05, che è della corsia A: si scrive quando il 05 è chiuso.
-5. **Il primo commit** del tuo primo piano è lo scheletro (`new-asis-skill.py capabilities`, §4).
+2. **Leggi**, in quest'ordine: questa guida; il [documento dei contratti](specs/2026-12-22-context-contratti.md) per intero; l'[estratto delle decisioni vincolanti](context-decisioni-vincolanti.md); la [spec](specs/2026-09-15-brownfield-asis-design.md) (§3, §4.1 con i sette invarianti, §4.2 e le sezioni delle tue fasi).
+3. **Guarda lo stampo.** Il pilota è il modello di ogni fase: `skills/sdlc-asis-scan/SKILL.md` e `skills/sdlc-asis-backend/SKILL.md`, `scripts/sdlc_asis/cli_backend.py`, il README del demo e le cartelle `expected/golden/phase1/` e `phase3/`, che mostrano che cosa scrive una fase. Le fasi con una **metà LLM** (04b, 04d e 04e sono tutte tue) copiano in più:
+   - `workflows/sdlc-asis-backend-rules.js`, lo script del Workflow tool, con `scripts/workflow-harness.mjs` e `scripts/tests/context/test_ctx_workflows.py`, che lo provano senza lanciare agenti veri;
+   - `templates/asis/phases/backend.json`, un contratto con `entry` ed `exit` completi: i piani 04-06 lo prendono a precedente;
+   - `scripts/sdlc_asis/bridge.py` e `scripts/sdlc_asis/bridge_common.py`: la parte di fase e la parte comune del ponte.
+4. **Il tuo ordine** è 04d, 04e, 04b, 06, un piano per volta. Il piano **04d** si può scrivere subito: dipende dal piano 02b (registro dei sottocomandi, generatore dello scheletro, ledger dopo la fase 3), che c'è già, e le due corsie usano lo stesso fixture `post_phase3_project`; 04d e 04e partono da lì. Il piano **06** dipende dal 05, che è della corsia A: si scrive quando il 05 è chiuso.
+   - **Input che un'altra corsia ancora non ha scritto.** 04d legge `as-is/db/relations.accepted.yaml` (lo fissa 04a) e 04d e 04e leggono `as-is/int/file-interfaces.csv` (lo fissa 04c): contratti §2 e §5. Prendi i campi da quel piano, oppure concordali con la corsia A con una modifica `docs(context)` ai contratti: non inventarli.
+5. **Il primo commit** del tuo primo piano è lo scheletro (`python scripts/new-asis-skill.py capabilities`, §4).
