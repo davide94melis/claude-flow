@@ -1212,6 +1212,21 @@ _CALL_SECRETS = [
     ('@Value("${db.password:changeme}")', '@Value("${db.password:‹SECRET#1›}")'),
     ('@Value("${service.API_KEY:abcd1234}")', '@Value("${service.API_KEY:‹SECRET#1›}")'),
     ('@Value("${auth.token:Bearer_abc}")', '@Value("${auth.token:‹SECRET#1›}")'),
+    # the usual wrapped layout and a call in an earlier argument (final-wave re-review, R62)
+    (
+        'DriverManager.getConnection(\n    "jdbc:h2:mem:t",\n    "scott",\n    "tiger");',
+        'DriverManager.getConnection(\n    "jdbc:h2:mem:t",\n    "scott",\n    "‹SECRET#1›");',
+    ),
+    ('getConnection(getUrl(), "scott", "tiger");', 'getConnection(getUrl(), "scott", "‹SECRET#1›");'),
+    (
+        'getConnection(cfg.get("url"), cfg.get("user"), "tiger");',
+        'getConnection(cfg.get("url"), cfg.get("user"), "‹SECRET#1›");',
+    ),
+    (
+        'new PasswordAuthentication(\n    "bob",\n    "Sup3rS3cret".toCharArray())',
+        'new PasswordAuthentication(\n    "bob",\n    "‹SECRET#1›".toCharArray())',
+    ),
+    ('new PasswordAuthentication(getUser(), "Sup3rS3cret")', 'new PasswordAuthentication(getUser(), "‹SECRET#1›")'),
 ]
 
 
@@ -1267,8 +1282,14 @@ def test_a_call_that_holds_no_credential_literal_is_untouched(source):
         "jdbc:a:b:u/" + "p" * 200_000,
         "${" + "password" * 25_000,
         "${" + "a:" * 100_000,
+        "getConnection(" + "f(\n" * 60_000,
+        "getConnection(" + "\n" * 200_000 + ",",
+        "PasswordAuthentication(" + "g()\n" * 60_000,
     ],
-    ids=["setter-blanks", "getConnection-commas", "getConnection-blanks", "auth-commas", "jdbc-user", "jdbc-pass", "spring-keys", "spring-colons"],
+    ids=[
+        "setter-blanks", "getConnection-commas", "getConnection-blanks", "auth-commas", "jdbc-user", "jdbc-pass",
+        "spring-keys", "spring-colons", "getConnection-open-parens", "getConnection-newlines", "auth-calls",
+    ],
 )
 def test_the_call_forms_of_a_secret_are_scanned_in_linear_time(text):
     started = time.perf_counter()

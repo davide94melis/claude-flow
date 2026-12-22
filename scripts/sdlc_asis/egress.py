@@ -76,7 +76,12 @@ role: it becomes ``‹VALUES›`` on its first line and empty lines after it (sa
 with the data rule of ``VALUES`` and blocks the payload if a tuple still holds a data literal.
 
 Known limits, on purpose: embedded seed data that is not an ``INSERT ... VALUES`` (a CSV in a text block, an array
-of arrays of names) is not shaped, only the PII and secret detectors apply to it (plan 04). The names in a payload
+of arrays of names) is not shaped, only the PII and secret detectors apply to it (plan 04). In a backslash-dialect
+text with several statements, a tuple of one statement that the standard reading closes inside the next
+statement leaves the rest of the next statement in clear, and the residual check does not see it either:
+``INSERT INTO t VALUES ('(\\'a');`` followed by ``INSERT INTO t VALUES (1), ('a)Luigi Bianchi');`` lets
+``Luigi Bianchi');`` through (about 6% of an adversarial quote fuzz, none on mysqldump-style or
+Windows-path corpora; plan 04, ruling R62). The names in a payload
 header (``=== <source_file> ===``) are not redacted (the citations map back through them) but are checked,
 ``EMAIL`` excluded since a path may hold ``@``
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
@@ -143,9 +148,12 @@ _KEY_TAIL = re.compile(r"[\w.-]*")
 _KEY_SEPARATOR = re.compile(r"""(?P<closing>(?:\\?["'])?)\s*(?P<separator>::?=|[?+]=|[:=,(])\s*""")
 # The call forms of a credential, where the key is a method name or a type and the value an argument:
 # `x.setPassword("v")` and `.password("v")` are read through `_KEY_SEPARATOR` (the separator `(`); these are the
-# ones that name the position of the argument. An argument is any run with no comma, paren or quote, or a
-# quoted literal, so the pattern has one way to match and no backtracking beyond the run itself.
-_CALL_ARGUMENT = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^,()"'\n])*"""
+# ones that name the position of the argument. An argument is any run with no comma, paren or quote (line
+# breaks included: the wrapped one-argument-per-line layout is the usual one), a quoted literal, or one level
+# of parenthesised call such as `getUrl()` or `cfg.get("url")`. Each alternative starts on a character the
+# others exclude, so the pattern has one way to match and no backtracking beyond the run itself.
+_CALL_GROUP = r"""\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^()"'])*\)"""
+_CALL_ARGUMENT = rf"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|{_CALL_GROUP}|[^,()"'])*"""
 _CALL_LITERAL = r"""(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)"""
 _PASSWORD_AUTHENTICATION = re.compile(rf"PasswordAuthentication\s*\({_CALL_ARGUMENT},\s*{_CALL_LITERAL}", re.IGNORECASE)
 _GET_CONNECTION = re.compile(rf"getConnection\s*\({_CALL_ARGUMENT},{_CALL_ARGUMENT},\s*{_CALL_LITERAL}", re.IGNORECASE)
