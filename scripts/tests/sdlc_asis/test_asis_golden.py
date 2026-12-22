@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sdlc_asis.golden import CompareReport, compare_rules, load_rules, load_traps, render_compare
+from sdlc_asis.golden import CompareReport, compare_rules, load_rules, load_traps, recall, render_compare
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 DEMO = PLUGIN_ROOT / "examples" / "ordini-fatturazione-brownfield"
@@ -185,6 +185,49 @@ def test_a_zero_width_anchor_is_the_whole_file(dataset):
     assert report.trap_spans == {"T-LOOK": "whole file"}
 
 
+def test_a_zero_width_match_after_the_start_is_a_point_span(dataset):
+    # Only a zero-width match at offset 0 is a whole-file anchor: a lookbehind/lookahead further down is a point.
+    point = {**TRAP_B, "id": "T-POINT", "pattern": r"(?<=\n)(?=        commit\(\);)"}
+    near = _rule("R-near", _fact("@of-legacy/be/Foo.java", "L9"))
+    far = _rule("R-far", _fact("@of-legacy/be/Foo.java", "L10-L11"))
+
+    report = compare_rules([point], [near, far], dataset_root=dataset)
+
+    assert report.trap_spans == {"T-POINT": "L9"}
+    assert report.hits == [("T-POINT", "R-near")]
+    assert report.unlisted == ["R-far"]
+
+
+def test_a_zero_width_match_at_the_end_of_the_file_is_the_last_line(dataset):
+    at_end = {**TRAP_B, "id": "T-END", "pattern": r"\Z"}  # offset == len(text), after the final newline
+
+    report = compare_rules([at_end], [_rule("R-1", _fact("@of-legacy/be/Foo.java", "L11"))], dataset_root=dataset)
+
+    assert report.trap_spans == {"T-END": "L11"}
+    assert report.hits == [("T-END", "R-1")]
+
+
+def test_a_pattern_ending_in_a_newline_ends_on_the_line_of_that_newline(dataset):
+    ends_in_newline = {**TRAP_B, "id": "T-NL", "pattern": r"commit\(\);\n"}
+    on_the_line = _rule("R-on", _fact("@of-legacy/be/Foo.java", "L9"))
+    next_line = _rule("R-next", _fact("@of-legacy/be/Foo.java", "L10"))
+
+    report = compare_rules([ends_in_newline], [on_the_line, next_line], dataset_root=dataset)
+
+    assert report.trap_spans == {"T-NL": "L9"}
+    assert report.hits == [("T-NL", "R-on")]
+    assert report.unlisted == ["R-next"]
+
+
+def test_a_rule_ending_just_before_the_trap_span_misses(dataset):
+    before = _rule("R-before", _fact("@of-legacy/be/Foo.java", "L2-L3"))  # the trap starts on line 4
+
+    report = compare_rules([TRAP_A], [before], dataset_root=dataset)
+
+    assert report.hits == []
+    assert report.misses == ["T-A"]
+
+
 def test_a_consuming_match_reports_its_line_range(dataset):
     report = compare_rules([TRAP_A, TRAP_B], [], dataset_root=dataset)
 
@@ -247,6 +290,26 @@ def test_a_rule_with_an_unresolved_fact_id_is_refused(dataset):
         compare_rules([TRAP_A], [raw], dataset_root=dataset)
 
 
+@pytest.mark.parametrize("evidence", ["f#deadbeef", {"fact_id": "f#1"}, 7, None])
+def test_a_rule_whose_evidence_is_not_a_list_is_refused(dataset, evidence):
+    with pytest.raises(ValueError, match="R-1.*evidence"):
+        compare_rules([TRAP_A], [{"id": "R-1", "evidence": evidence}], dataset_root=dataset)
+
+
+def test_duplicate_trap_ids_are_a_dataset_error(dataset):
+    clone = {**TRAP_B, "id": "T-A"}
+
+    with pytest.raises(ValueError, match="T-A"):
+        compare_rules([TRAP_A, clone], [], dataset_root=dataset)
+
+
+def test_duplicate_ids_of_traps_that_do_not_count_are_an_error_too(dataset):
+    ignored = {**TRAP_A, "id": "T-DUP", "phase": 2}
+
+    with pytest.raises(ValueError, match="T-DUP"):
+        compare_rules([ignored, dict(ignored)], [], dataset_root=dataset)
+
+
 def test_a_rule_without_id_is_refused(dataset):
     with pytest.raises(ValueError, match="id"):
         compare_rules([TRAP_A], [{"evidence": []}], dataset_root=dataset)
@@ -277,18 +340,44 @@ def test_render_compare_reports_recall_hits_misses_and_unlisted():
     text = render_compare(report)
 
     assert text.endswith("\n") and "\r" not in text
-    assert "1/3" in text  # recall = trapped hit / eligible traps (a trap hit by two rules counts once)
+    assert "Recall on the traps: **1/3" in text  # a trap hit by two rules counts once
     assert "| T-A | OF-ORD-001 | L4-L5 |" in text
-    assert "T-B" in text.split("## Misses")[1].split("## ")[0]
-    assert "T-C" in text.split("## Misses")[1].split("## ")[0]
+    misses = text.split("## Misses")[1].split("## ")[0]
+    assert "- T-B (whole file)" in misses
+    assert "- T-C (L9)" in misses
     unlisted = text.split("## unlisted — needs human verdict")[1]
     assert "OF-ORD-002" in unlisted
+
+
+def test_render_compare_splits_the_recall_into_span_level_and_file_level_traps():
+    report = CompareReport(
+        hits=[("T-A", "R-1"), ("T-B", "R-1"), ("T-C", "R-2")],
+        misses=["T-D", "T-E", "T-F"],
+        unlisted=[],
+        trap_spans={"T-A": "L4-L5", "T-B": "whole file", "T-C": "whole file", "T-D": "L9", "T-E": "whole file", "T-F": "L1"},
+    )
+
+    lines = render_compare(report).split("\n")
+
+    assert any(line.startswith("Recall on the traps: **3/6") for line in lines)
+    assert "- span-level traps: 1/3" in lines  # T-A hit; T-D, T-F missed
+    assert "- file-level traps (upper bound — a hit only means the rule cites the file): 2/3" in lines
+    assert "upper bound" in "\n".join(lines)
+
+
+def test_render_compare_without_spans_calls_every_trap_file_level():
+    report = CompareReport(hits=[("T-A", "R-1")], misses=["T-B"], unlisted=[])
+
+    lines = render_compare(report).split("\n")
+
+    assert "- span-level traps: 0/0" in lines
+    assert "- file-level traps (upper bound — a hit only means the rule cites the file): 1/2" in lines
 
 
 def test_render_compare_counts_a_trap_hit_twice_once():
     report = CompareReport(hits=[("T-A", "R-1"), ("T-A", "R-2")], misses=["T-B"], unlisted=[])
 
-    assert "1/2" in render_compare(report)
+    assert "**1/2" in render_compare(report)
 
 
 def test_render_compare_of_an_empty_report_is_well_formed():
@@ -297,6 +386,55 @@ def test_render_compare_of_an_empty_report_is_well_formed():
     assert "0/0" in text
     assert "## unlisted — needs human verdict" in text
     assert render_compare(CompareReport(hits=[], misses=[], unlisted=[])) == text
+
+
+def test_render_compare_with_a_focus_adds_the_recall_on_those_traps():
+    report = CompareReport(
+        hits=[("T-A", "R-1"), ("T-C", "R-1")], misses=["T-B", "T-D"], unlisted=[],
+        trap_spans={"T-A": "L4", "T-B": "L5", "T-C": "whole file", "T-D": "whole file"},
+    )
+
+    focused = render_compare(report, focus=["T-A", "T-B", "T-C"]).split("\n")
+    plain = render_compare(report).split("\n")
+
+    assert "- focus traps (T-A, T-B, T-C): 2/3" in focused
+    assert not any(line.startswith("- focus traps") for line in plain)
+    assert any(line.startswith("Recall on the traps: **2/4") for line in focused)  # the overall line stays
+
+
+def test_render_compare_refuses_a_focus_on_a_trap_that_is_not_counted():
+    report = CompareReport(hits=[("T-A", "R-1")], misses=[], unlisted=[])
+
+    with pytest.raises(ValueError, match="T-NOPE"):
+        render_compare(report, focus=["T-A", "T-NOPE"])
+
+
+# --- recall -----------------------------------------------------------------------------------------
+
+
+def test_recall_is_hit_traps_over_counted_traps():
+    report = CompareReport(hits=[("T-A", "R-1"), ("T-A", "R-2")], misses=["T-B", "T-C"], unlisted=[])
+
+    assert recall(report) == (1, 3)
+
+
+def test_recall_can_be_restricted_to_some_traps():
+    report = CompareReport(hits=[("T-A", "R-1"), ("T-C", "R-1")], misses=["T-B", "T-D"], unlisted=[])
+
+    assert recall(report, ["T-A", "T-B"]) == (1, 2)
+    assert recall(report, iter(["T-C"])) == (1, 1)  # any iterable
+    assert recall(report, []) == (0, 0)
+
+
+def test_recall_refuses_an_id_that_is_not_a_counted_trap():
+    report = CompareReport(hits=[("T-A", "R-1")], misses=["T-B"], unlisted=[])
+
+    with pytest.raises(ValueError, match="T-NOPE"):
+        recall(report, ["T-A", "T-NOPE"])
+
+
+def test_recall_of_an_empty_report_is_zero_over_zero():
+    assert recall(CompareReport(hits=[], misses=[], unlisted=[])) == (0, 0)
 
 
 # --- loading --------------------------------------------------------------------------------------
@@ -348,6 +486,14 @@ def test_load_rules_refuses_a_fact_id_missing_from_the_ledger(tmp_path):
     _write_project(tmp_path, [{"id": "R-1", "evidence": ["f#deadbeef"]}], [])
 
     with pytest.raises(ValueError, match="R-1.*f#deadbeef"):
+        load_rules(tmp_path)
+
+
+@pytest.mark.parametrize("evidence", [None, "f#aaaaaaaa", 3])
+def test_load_rules_refuses_an_evidence_that_is_not_a_list(tmp_path, evidence):
+    _write_project(tmp_path, [{"id": "R-1", "evidence": evidence}], [])
+
+    with pytest.raises(ValueError, match="R-1.*evidence"):
         load_rules(tmp_path)
 
 
