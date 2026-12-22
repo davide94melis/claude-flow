@@ -67,7 +67,8 @@ alto (T-BE-02), `emettiFattura` in un'unica transazione (T-BE-07), il job `run-e
 (T-BAT-01), il grafo senza archi pendenti, `validate` a OK e la copia nascosta di T-BE-09 redatta nel payload.
 
 Nota di lettura: `extraction-report.json` riporta `calls.unresolved: 1`; e' il `Class.forName(DRIVER)` di
-`DbConnectionFactory` (il driver JDBC, una classe di libreria, non del progetto), non una chiamata persa del codice.
+`DbConnectionFactory` (il driver JDBC, una classe di libreria, non del progetto) ed e' irrisolto per costruzione:
+l'argomento e' un identificatore di costante, non un letterale ne' la lettura di una property, e il motore non segue le costanti.
 
 ## Verifica
 

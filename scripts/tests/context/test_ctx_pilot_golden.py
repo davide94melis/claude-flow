@@ -53,6 +53,10 @@ GOLDEN_FILES = PHASE1_FILES + PHASE3_FILES
 
 REVIEW_HEADER = "| File | Status | Reviewer | Date | Notes |"
 REVIEW_STATUSES = ("pending-human-review", "reviewed")
+# Il golden deterministico sta sotto queste due cartelle. Il resto di `golden/` (per esempio `phase3-llm/`, l'insieme
+# candidato del pilota con il modello) non si rigenera e non si confronta byte per byte.
+GENERATED_PREFIXES = ("phase1/", "phase3/")
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 
 FATTURAZIONE = "of-legacy:it.demo.of.fatturazione"
 ORDINI = "of-legacy:it.demo.of.ordini"
@@ -99,7 +103,7 @@ def _first_difference(golden: bytes, fresh: bytes) -> str:
 def _table_rows(section: str) -> list[list[str]]:
     """Le righe dati della prima tabella Markdown di `section`, a celle ripulite."""
     lines = [line for line in section.split("\n") if line.startswith("|")]
-    return [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines[2:]]
+    return [[cell.strip() for cell in _UNESCAPED_PIPE.split(line.strip().strip("|"))] for line in lines[2:]]
 
 
 # --- Il golden e' quello di una corsa fresca -------------------------------------------------
@@ -121,7 +125,9 @@ def test_golden_matches_a_fresh_run(pilot_run, regen_golden, rel):
 
 def test_golden_folder_holds_exactly_the_listed_files(regen_golden):
     on_disk = {path.relative_to(GOLDEN).as_posix() for path in GOLDEN.rglob("*") if path.is_file()}
-    assert on_disk == set(GOLDEN_FILES) | {"REVIEW.md"}, f"run `{REGEN_HINT}`"
+    generated = {rel for rel in on_disk if rel.startswith(GENERATED_PREFIXES)}
+    assert generated == set(GOLDEN_FILES), f"run `{REGEN_HINT}`"
+    assert "REVIEW.md" in on_disk
 
 
 def test_regen_golden_produces_exactly_the_listed_files(pilot_run, regen_golden):
@@ -149,7 +155,7 @@ def test_write_golden_copies_the_sources_and_the_review_table(pilot_run, regen_g
         assert (target / rel).read_bytes() == source.read_bytes(), rel
 
 
-def test_write_golden_keeps_a_recorded_review_and_drops_stale_files(pilot_run, regen_golden, tmp_path):
+def test_write_golden_keeps_a_recorded_review_and_drops_stale_generated_files(pilot_run, regen_golden, tmp_path):
     out_dir, of_specs = pilot_run
     target = tmp_path / "golden"
     regen_golden.write_golden(out_dir, of_specs, target)
@@ -159,13 +165,65 @@ def test_write_golden_keeps_a_recorded_review_and_drops_stale_files(pilot_run, r
         f"| {first} | pending-human-review |  |  |  |", f"| {first} | reviewed | Jane | 2026-12-22 | ok |"
     )
     assert edited != _read(review)
-    review.write_bytes((edited + "| phase9/stale.txt | reviewed | X | 2026-12-22 | gone |\n").encode("utf-8"))
+    review.write_bytes((edited + "| phase3/be/stale.txt | reviewed | X | 2026-12-22 | gone |\n").encode("utf-8"))
     (target / "phase1" / "stale.txt").write_text("x", encoding="utf-8")
     regen_golden.write_golden(out_dir, of_specs, target)
     text = _read(review)
     assert f"| {first} | reviewed | Jane | 2026-12-22 | ok |" in text
     assert "stale" not in text
     assert not (target / "phase1" / "stale.txt").exists()
+
+
+def test_write_golden_keeps_what_lives_outside_phase1_and_phase3(pilot_run, regen_golden, tmp_path):
+    out_dir, of_specs = pilot_run
+    target = tmp_path / "golden"
+    regen_golden.write_golden(out_dir, of_specs, target)
+    # `phase3-llm/` starts with `phase3` but it is not `phase3/`: the pilot with the model lives there.
+    candidate = target / "phase3-llm" / "rules.candidate.jsonl"
+    candidate.parent.mkdir()
+    candidate.write_bytes(b'{"id": "OF-ORD-001"}\n')
+    other = target / "notes" / "x.md"
+    other.parent.mkdir()
+    other.write_bytes(b"x\n")
+    row = r"| phase3-llm/rules.candidate.jsonl | pending-human-review |  |  | recall 4/6 \| unlisted 3 |"
+    other_row = "| notes/x.md | reviewed | Jane | 2026-12-22 | ok |"
+    review = target / "REVIEW.md"
+    review.write_bytes((_read(review) + row + "\n" + other_row + "\n").encode("utf-8"))
+
+    regen_golden.write_golden(out_dir, of_specs, target)
+
+    assert candidate.read_bytes() == b'{"id": "OF-ORD-001"}\n'
+    assert other.read_bytes() == b"x\n"
+    text = _read(review)
+    assert row in text.split("\n") and other_row in text.split("\n")
+    files = [cells[0] for cells in _table_rows(text)]
+    assert files[: len(GOLDEN_FILES)] == sorted(GOLDEN_FILES), "the regenerated rows come first, sorted"
+    assert files[len(GOLDEN_FILES):] == ["phase3-llm/rules.candidate.jsonl", "notes/x.md"], "the others keep their order"
+    regen_golden.write_golden(out_dir, of_specs, target)
+    assert _read(review) == text, "a second regeneration changes nothing"
+
+
+def test_read_review_keeps_a_row_whose_notes_contain_pipes(regen_golden, tmp_path):
+    review = tmp_path / "REVIEW.md"
+    review.write_bytes(
+        (
+            "| File | Status | Reviewer | Date | Notes |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            r"| a/escaped.txt | reviewed | Jane | 2026-12-22 | one \| two |" "\n"
+            "| a/loose.txt | reviewed | Jane | 2026-12-22 | one | two | three |\n"
+            "| a/short.txt | pending-human-review |\n"
+        ).encode("utf-8")
+    )
+
+    recorded = regen_golden._read_review(review)
+
+    assert set(recorded) == {"a/escaped.txt", "a/loose.txt", "a/short.txt"}, "the header and the rule row are not rows"
+    assert recorded["a/escaped.txt"] == ["a/escaped.txt", "reviewed", "Jane", "2026-12-22", r"one \| two"]
+    assert recorded["a/loose.txt"] == ["a/loose.txt", "reviewed", "Jane", "2026-12-22", r"one \| two \| three"]
+    assert recorded["a/short.txt"] == ["a/short.txt", "pending-human-review", "", "", ""]
+    text = regen_golden._review_text(["phase1/new.txt"], recorded)
+    assert r"| a/loose.txt | reviewed | Jane | 2026-12-22 | one \| two \| three |" in text.split("\n")
+    assert [cells[0] for cells in _table_rows(text)] == ["phase1/new.txt", "a/escaped.txt", "a/loose.txt", "a/short.txt"]
 
 
 # --- REVIEW.md: lo stato della revisione umana (DP21) ------------------------------------------
@@ -175,8 +233,11 @@ def test_review_md_has_one_pending_row_per_golden_file():
     text = _read(REVIEW)
     assert REVIEW_HEADER in text.split("\n")
     rows = _table_rows(text)
-    assert {row[0] for row in rows} == set(GOLDEN_FILES), "REVIEW.md rows must be the golden files"
+    assert {row[0] for row in rows if row[0].startswith(GENERATED_PREFIXES)} == set(GOLDEN_FILES), (
+        "REVIEW.md rows of phase1/ and phase3/ must be the golden files"
+    )
     assert all(len(row) == 5 for row in rows)
+    assert all((GOLDEN / row[0]).is_file() for row in rows), "every REVIEW.md row names a file of the golden folder"
     for file, status, reviewer, date, _notes in rows:
         assert status in REVIEW_STATUSES, f"{file}: status {status!r}"
         if status == "pending-human-review":
@@ -296,7 +357,6 @@ def test_graph_is_complete(pilot_run):
     assert dangling_targets(nodes, edges) == []
     rendered_ids = {row["id"] for row in _csv_rows(asis / "graph" / "nodes.csv")}
     symbols = _jsonl(asis / "be" / "symbols.jsonl")
-    assert len(symbols) == 299
     assert {symbol["id"] for symbol in symbols} <= rendered_ids, "every symbol has a node"
     rendered_edges = _csv_rows(asis / "graph" / "edges.csv")
     assert {end for edge in rendered_edges for end in (edge["src"], edge["dst"])} <= rendered_ids

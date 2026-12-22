@@ -16,8 +16,13 @@ temporary cwd, without ``PYTHONPATH``/``PYTHONIOENCODING``/``PYTHONUTF8`` in the
 
 ``out_dir`` receives ``phase1/``, ``phase3/`` and ``REVIEW.md``. The review table is the state of
 the human review of the golden (DP21): a regeneration keeps the recorded rows of the files that
-are still in the golden, adds the new ones as ``pending-human-review`` and drops the rest. A file
-whose content changed keeps its old row: look at the diff and re-review it by hand.
+are still in the golden, adds the new ones as ``pending-human-review`` and drops the rows of
+``phase1/`` and ``phase3/`` that are no longer produced. A file whose content changed keeps its
+old row: look at the diff and re-review it by hand.
+
+Only ``phase1/`` and ``phase3/`` belong to this script. Anything else under ``out_dir`` (the
+``phase3-llm/`` folder of the pilot with the model, for one) is left alone, and so are its rows of
+the review table, which follow the regenerated ones in the order they were recorded.
 
 Not golden, by nature: ``.work/``, the egress and cost logs, ``decisions.md`` and
 ``slice-selection.json`` (machine paths or dates).
@@ -29,6 +34,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +59,11 @@ FIRST_PROPOSALS = "first-scan-proposals.json"
 REVIEW_HEADER = "| File | Status | Reviewer | Date | Notes |"
 REVIEW_RULE = "| --- | --- | --- | --- | --- |"
 PENDING = "pending-human-review"
+# The folders this script owns: it rewrites them and the review rows of their files, and nothing else.
+# `phase3-llm/` starts with `phase3` but is not `phase3/`, hence the trailing slash.
+GENERATED_PREFIXES = ("phase1/", "phase3/")
+REVIEW_COLUMNS = 5
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 _REMOVED_ENV = ("PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8")
 
 _PHASE1 = (
@@ -132,22 +143,45 @@ def golden_sources(out_dir: Path, of_specs: Path) -> dict[str, Path]:
     return sources
 
 
+def _review_cells(line: str) -> list[str]:
+    """The five cells of a review row, always.
+
+    Cells are split on the pipes that are not escaped (``\\|``), so a note may contain an escaped pipe. A row with
+    more cells (a pipe left unescaped in the notes) gets the extra ones joined back into Notes, with the pipes
+    escaped so that the row written back has five cells; a shorter row is padded with empty cells.
+    """
+    body = line.strip()
+    body = body[1:] if body.startswith("|") else body
+    body = body[:-1] if body.endswith("|") and not body.endswith("\\|") else body
+    cells = [cell.strip() for cell in _UNESCAPED_PIPE.split(body)]
+    if len(cells) > REVIEW_COLUMNS:
+        cells = [*cells[: REVIEW_COLUMNS - 1], " \\| ".join(cells[REVIEW_COLUMNS - 1:])]
+    return cells + [""] * (REVIEW_COLUMNS - len(cells))
+
+
 def _read_review(path: Path) -> dict[str, list[str]]:
-    """The recorded rows of a REVIEW.md, by file; no file or no table: nothing recorded."""
+    """The recorded rows of a REVIEW.md, by file, in the order of the table; no file or no table: nothing recorded."""
     if not path.is_file():
         return {}
     rows: dict[str, list[str]] = {}
     for line in path.read_bytes().decode("utf-8").split("\n"):
         if not line.startswith("|"):
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) == 5 and cells[0] not in ("File", "---"):
+        cells = _review_cells(line)
+        if cells[0] not in ("File", "---"):
             rows[cells[0]] = cells
     return rows
 
 
 def _review_text(files: list[str], recorded: dict[str, list[str]]) -> str:
+    """The REVIEW.md of a regeneration: a row per regenerated file, then the recorded rows of every other file.
+
+    The rows of ``files`` keep what was recorded for them (or start as pending). A recorded row of a file under
+    ``phase1/`` or ``phase3/`` that is not in ``files`` is stale and dropped; a row of any other file is not this
+    script's to judge and stays.
+    """
     rows = [recorded.get(file, [file, PENDING, "", "", ""]) for file in files]
+    rows += [row for file, row in recorded.items() if not file.startswith(GENERATED_PREFIXES) and file not in files]
     lines = [
         "# Golden review",
         "",
