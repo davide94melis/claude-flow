@@ -154,8 +154,11 @@ Una foreign key inferita e accettata da un umano **non è un arco del grafo**: v
 
 Un arco con un estremo senza nodo è un arco pendente. **La completezza si verifica sull'unione degli strati**, non per strato (`graph.dangling_targets` sulle righe di tutti gli strati; il golden test «grafo senza archi pendenti» fa così).
 
-- Uno strato scrive i nodi di cui è proprietario e **non riscrive un estremo che appartiene a un altro strato**: il frontend non scrive `EP:`, la capability non riscrive i nodi dei suoi membri.
-- Unica eccezione, già nei golden: il backend scrive uno stub `TBL:` (`id`, `kind`, `name`) per le tabelle che legge, perché la fase 2 può non aver girato; lo strato `db` completa la riga (`merge_layers`).
+- Uno strato scrive i nodi di cui è proprietario e **non riscrive un estremo che appartiene a un altro strato**, salvo le eccezioni qui sotto: il frontend non scrive `EP:`, la capability non riscrive i nodi dei suoi membri.
+- **Eccezioni, già nei golden `phase3/`** (il retrofit del piano 05 non le toglie: un piano che le togliesse cambierebbe il golden per niente). Lo strato `backend` scrive:
+  - un nodo `F:` per ogni file che legge, con `repo` e `path` e senza `loc` (34 sul demo, tutti già nello strato `scan`: `merge_layers` li fonde): è la sorgente dei `CONTAINS` e lo script dei `SCHEDULES`;
+  - uno stub `TBL:` (`id`, `kind`, `name`) per ogni tabella che legge (6 sul demo), perché la fase 2 può non aver girato; lo strato `db` completa la riga (`merge_layers`);
+  - uno stub `M:<PACKAGE>.<ROUTINE>` (`id`, `kind`, `name`, senza `path`) per ogni routine di DB che chiama (1 sul demo: `M:PKG_FATTURAZIONE.CALCOLA_SCONTO`).
 
 ---
 
@@ -164,7 +167,7 @@ Un arco con un estremo senza nodo è un arco pendente. **La completezza si verif
 **`sdlc-impact` (piano 05) attraversa tutti gli strati tranne `capabilities`**, **compresi gli archi a `0.2`**.
 
 - **Gli archi a `0.2`** (da due a cinque candidati di una chiamata ambigua, `backend_calls.py`) restano dentro. Sullo scheletro del grafo si ottimizza la recall, non la precision: un falso negativo è una regressione non testata [spec §4.1, invariante 7 e suo corollario, righe 256-262; rischio in §11, riga 615]. Esempio sul demo: `M:it.demo.of.fatturazione.InvoiceService#emettiFattura/3` → `M:it.demo.of.common.BusinessException#getCodice/0`, `CALLS` a `0.2`: se un cambio a `getCodice/0` ha effetto su `emettiFattura/3`, lo dice solo quell'arco, e `impact` lo segue.
-- **`capabilities` resta fuori** perché un nodo `CAP-…` contiene tutti i suoi membri: attraversarlo li collegherebbe tutti fra loro, e ogni raggio esploderebbe fino a coprire tutta la capability. L'appartenenza non è una dipendenza.
+- **`capabilities` resta fuori** [la spec tace, deciso qui: la spec (§4.4, riga 444) elenca l'output di `impact` e non dice nulla degli strati che attraversa] perché un nodo `CAP-…` contiene tutti i suoi membri: attraversarlo li collegherebbe tutti fra loro, e ogni raggio esploderebbe fino a coprire tutta la capability. L'appartenenza non è una dipendenza.
 - **Conseguenza pratica**: il render `graph/edges.csv` è l'unione di tutti gli strati e non dice da quale strato viene un arco. `impact` legge quindi i cinque strati `scan`, `db`, `backend`, `frontend`, `integrations` uno per uno (`graph.read_layer`), non il render.
 
 Il documento non decide il resto di `impact`: verso di attraversamento per `rel`, profondità, forma dell'output sono del piano 05. Esempio sul demo: nessun esempio di strato `capabilities` (lo scrive 04d).
@@ -243,7 +246,10 @@ Il documento non decide il resto di `impact`: verso di attraversamento per `rel`
 | 06 | `cli_status.py` | `status` | nessuna |
 
 - **Le metà LLM** delle fasi 2-7 aggiungono `<fase>-prepare` e `<fase>-ingest` sopra `sdlc_asis/bridge_common.py`:
-  - il modulo espone `PhaseBridge` (la configurazione immutabile della fase), `read_args`, `check_citation`, `ingest_document` e `log_cost` (nomi fissati dal Task 6 del piano 02b); `bridge.py`, la fase 3, è il consumatore di riferimento;
+  - il modulo espone `PhaseBridge` (la configurazione immutabile della fase), `read_args`, `check_citation`, `CitedSources`, `ingest_document` e `log_cost` (nomi fissati dal Task 6 del piano 02b); `bridge.py`, la fase 3, è il consumatore di riferimento;
+  - **che cosa è comune e che cosa no** [ruling R91 del piano 02b]. Le primitive (`PhaseBridge`, `read_args`, `check_citation`, `CitedSources`, `log_cost`) servono a ogni metà LLM. `ingest_document` no: è il percorso **a forma di regola**. Del risultato legge solo `rules` (given/when/then) e `verdicts`, e crea sempre claim `kind: design-recovery`, `status: inferred`, con `scope {repos, modules}` e un blocco `behavior`; `PhaseBridge` non ha un campo per cambiare nulla di questo (`area_of` dà solo l'area dell'id del claim). Una metà LLM che nomina stati o capability, classifica interfacce o scrive frasi EARS non produce regole citate dal codice: scrive il proprio `<fase>-ingest` sopra le primitive, con un proprio costruttore di claim (e le proprie chiavi di `scope`: `screens`, `interfaces`, `capabilities`);
+  - **`render_rules` non filtra per fase.** `bridge.render_rules` raccoglie **ogni** claim `design-recovery` con `behavior.given` dell'intero ledger e li scrive in `as-is/be/rules.jsonl`: un claim che un'altra fase scrivesse con `ingest_document` finirebbe lì al `backend-*` successivo. Una seconda fase che vuole usare `ingest_document` aggiunge **prima** un filtro per fase a `render_rules` (commit `core:` della corsia A su `bridge.py`, §6) e un test in cui il claim di un'altra fase non compare in `be/rules.jsonl`;
+  - **le chiavi di `args.json`** che `ingest_document` legge (le scrive il `<fase>-prepare` in `<work_dir>/args.json`; si leggono con `read_args`): `slices[]`, ciascuna con `slice` (`<repo>:<modulo>`) e `sources` (le sorgenti mandate al modello, `@<repo>/<percorso>`: una citazione vale solo se la sua sorgente è lì); `declared[]`, ciascuno con `id` (il claim dichiarato) e `slices` (le slice a cui è stato mandato); `estimates[<slice>]` con `tokens_in` e `tokens_out`, che serve solo a `log_cost`. Del risultato del workflow: `rules[]` (`slice`, `statement`, `given`, `when`, `then`, `confidence`, `citations[]`), `verdicts[]` (`claim_id`, `verdict`, `slice`, `citations[]`, `rationale`) e `meta_run.output_tokens`; ogni citazione ha `source_file`, `locator` e `quote`;
   - `prepare` costruisce il payload **solo** attraverso il builder di `egress.py` (il filtro `egress_guard`, invariante 3: mai righe di dati, mai un prompt composto a mano; spec §4.1, riga 252); `ingest` è l'unico comando che legge il risultato del modello;
   - come nella fase 3 (DP19 del piano 02), nessuna metà LLM scrive nel ledger: produce `as-is/.work/<fase>/proposals.json`, e solo `apply` lo applica (spec §4.3, riga 414). La transizione di un claim che la spec attribuisce alla fase (spec §4.1, riga 189) entra quindi nel ledger con l'`apply` di quella fase;
   - la fase 0 sceglie da sé i suoi `discovery-*`.
@@ -255,13 +261,15 @@ Il documento non decide il resto di `impact`: verso di attraversamento per `rel`
 | Fase | Cartella sotto `as-is/` | Aggiunte a ciò che dice la spec |
 |---|---|---|
 | 0 | `discovery/` | nessuna |
-| 1 | radice (`inventory.jsonl`, `slice-plan.md`) e `scan/<repo_id>/` | `scan/extraction-report.json` (§4) |
-| 2 | `db/` | `db/extraction-report.json` (§1, §4) |
-| 3 | `be/`, e `graph/` per i CSV del grafo | `edges` e frontiera nel report e nei file dello strato (§4) |
-| 4 | `fe/` | `fe/extraction-report.json` (§4) |
-| 5 | `int/` | `int/extraction-report.json` (§4) |
-| 6 | radice | nessuna |
-| 7 | radice, e `parity/` | nessuna |
+| 1 | radice (`inventory.jsonl`, `slice-plan.md`) e `scan/<repo_id>/` | `scan/extraction-report.json` e `graph/layers/scan.frontier.csv` (§4) |
+| 2 | `db/` | `db/extraction-report.json` (§1, §4) e `graph/layers/db.frontier.csv` (§4) |
+| 3 | `be/`, e `graph/` per i CSV del grafo | `edges` nel report di estrazione (che esiste già) e `graph/layers/backend.frontier.csv` (§4) |
+| 4 | `fe/` | `fe/extraction-report.json` e `graph/layers/frontend.frontier.csv` (§4) |
+| 5 | `int/` | `int/extraction-report.json` e `graph/layers/integrations.frontier.csv` (§4) |
+| 6 | radice | `graph/layers/capabilities.frontier.csv`, con la sola intestazione (§4) |
+| 7 | radice, e `parity/` | nessuna (la fase 7 non ha strato: niente file di frontiera) |
+
+Ogni fase che ha uno strato (1-6) scrive il proprio `graph/layers/<strato>.frontier.csv`; la 6 lo scrive con la sola intestazione, perché non ha nulla di irrisolto da dire.
 
 [la spec tace, deciso qui] Dove la riga della spec scrive il prefisso di cartella solo su alcuni file (fasi 2, 4 e 5), i file senza prefisso stanno nella stessa cartella. In particolare `file-interfaces.csv` sta sotto `int/` (lo scrive 04c, lo leggono 04d e 04e). Per la fase 6 la spec non dà nessuna cartella: i quattro file, `service-map.mmd` compreso, stanno nella radice di `as-is/`, dove §4.1 mette già gli altri tre.
 
@@ -281,12 +289,12 @@ Il ledger (`claims.jsonl`, `evidence.ndjson`), `manifest.json`, `decisions.md` e
 | **A** | il demo e i test comuni: `regen_golden.py`, `expected/traps.yaml`, i golden `phase1/`, `phase3/` e `phase3-llm/`, `scripts/tests/context/conftest.py`, `ctx_helpers.py`, `post_phase3.py` e i test che esistono oggi |
 | **A** | i file nuovi dei piani 03, 04a, 04c, 05, 07 |
 | **B** | i file nuovi dei piani 04b, 04d, 04e, 06: moduli `cli_<fase>.py` e i motori delle fasi 4, 6 e 7, `cli_status.py`, le cartelle `skills/sdlc-asis-{frontend,capabilities,spec}/` e `skills/sdlc-conductor/`, i contratti `templates/asis/phases/{frontend,capabilities,spec}.json`, i test e i golden nuovi (`phase4/`, `phase6/`, `phase7/`) |
-| **B** | `templates/asis/phase.schema.json`, dal piano 06 (che è l'unico a estenderlo) |
+| **B** | `templates/asis/phase.schema.json`, dal piano 06 (che è l'unico a estenderlo): ma lo **consumano** file della corsia A (`phases.py` con `validate_contract`, `scripts/new-asis-skill.py`, i contratti `scan.json`, `backend.json` e quelli di 03, 04a e 04c). Ogni modifica allo schema (è chiuso, `additionalProperties: false`, e ogni campo è obbligatorio: un campo nuovo obbligatorio invalida ogni contratto esistente e lo scheletro che il generatore scrive) è un commit `core:` **coordinato con la corsia A**, che tiene verdi insieme il generatore e `validate_contract`; la via più semplice è aggiungere solo proprietà opzionali |
 | entrambe | `docs/superpowers/plans/2026-12-19-context-00-indice.md`, `expected/golden/REVIEW.md`, il README del demo, `docs/superpowers/context-decisioni-vincolanti.md` e `workflows/README.md`: ciascuna corsia tocca **solo le proprie righe** (nell'estratto delle decisioni vincolanti, **solo la sezione del proprio piano**; le sezioni dei piani 01-02b sono della corsia A). `workflows/README.md` diverge di proposito fra marketplace e `claude-flow`: la riga di un workflow della corsia B la porta a mano la corsia A |
 
 Esempio sul demo: i golden `expected/golden/phase3/` sono di A, `expected/golden/phase4/` (che scriverà 04b) sarà di B; se 04b ha bisogno di una trappola nuova in `expected/traps.yaml`, o di un valore nuovo in `NODE_KINDS` di `graph.py`, fa un commit `core:` con il consenso di A.
 
-Punti dove un commit `core:` della corsia B è **prevedibile**, da chiedere presto: `bridge_common.py` (tre dei cinque consumatori, 04b, 04d e 04e, sono in B); `regen_golden.py` (§9); `conftest.py` e `ctx_helpers.py` in `scripts/tests/context/` (fixture condivisi). I test e gli helper propri di un piano stanno in file nuovi, del piano.
+Punti dove un commit `core:` della corsia B è **prevedibile**, da chiedere presto: `bridge_common.py` (tre dei cinque consumatori, 04b, 04d e 04e se ha una metà LLM, sono in B; il perché, §5); `phase.schema.json` con `phases.py` e `new-asis-skill.py` quando il piano 06 lo estende (riga qui sopra); `regen_golden.py` (§9); `conftest.py` e `ctx_helpers.py` in `scripts/tests/context/` (fixture condivisi). I test e gli helper propri di un piano stanno in file nuovi, del piano.
 
 ---
 
@@ -327,7 +335,7 @@ Esempio sul demo: il piano 04b (corsia B) lavora su `ctx/b-04b-1`; il suo primo 
 
 - **`code/` e `specs/` del demo sono congelati**: nessun piano li modifica. Le skill vedono solo la copia che costruisce `build_demo.py`.
 - **Ogni piano scrive solo**: la propria cartella `expected/golden/phase<n>/` (`phase0` per la discovery, `phase2` per il db, `phase4` per il frontend, `phase5`, `phase6`, `phase7`; il nome segue la convenzione già in uso, `phase1`, `phase3`, `phase3-llm`), le **proprie righe** di `expected/golden/REVIEW.md` e la **propria riga** del README del demo (la tabella «Cartella | Contenuto»). I piani che non sono una fase (05, 06) scelgono un nome di cartella che non comincia per `phase` e lo scrivono nel proprio piano. **`expected/traps.yaml` si estende solo con un commit `core:`.**
-- **Rigenerazione**: ogni piano aggiunge **il proprio script** `regen_golden_<nome>.py` accanto a `regen_golden.py`; lo script parte da `regen_golden.run_pipeline` o da `post_phase3.build` e scrive solo la cartella del piano. In alternativa, il piano estende `regen_golden.py` con un commit `core:`. Non si modifica `regen_golden.py` di passaggio: oggi genera solo `phase1/` e `phase3/` e mantiene le righe di `REVIEW.md` degli altri file. Sotto la cartella di un piano la struttura ricalca quella di `as-is/` (`phase3/be/jobs.json`, `phase3/graph/layers/backend.nodes.csv`).
+- **Rigenerazione**: ogni piano aggiunge **il proprio script** `regen_golden_<nome>.py` accanto a `regen_golden.py`; lo script importa direttamente `regen_golden.run_pipeline` (sta nella stessa cartella) oppure ripete la stessa sequenza di comandi del CLI, e scrive solo la cartella del piano. **Non importa `post_phase3`**: vive in `scripts/tests/context/`, importa `ctx_helpers` (che carica `inject-asis-common` all'import) e da uno script del demo non si raggiunge. Un piano che parte dal ledger dopo la fase 3 (04d, 04e, 05) ripete sopra `run_pipeline` i tre passi che `post_phase3.build` aggiunge: `backend-prepare`, `backend-ingest --result <workflow-result.json>` e `apply --accept all --by pilot --date 2026-12-22`. In alternativa, il piano estende `regen_golden.py` con un commit `core:`. Non si modifica `regen_golden.py` di passaggio: oggi genera solo `phase1/` e `phase3/` e mantiene le righe di `REVIEW.md` degli altri file. Sotto la cartella di un piano la struttura ricalca quella di `as-is/` (`phase3/be/jobs.json`, `phase3/graph/layers/backend.nodes.csv`).
 - **`REVIEW.md`**: una riga per file golden, `| File | Status | Reviewer | Date | Notes |`. Un piano aggiunge le sue righe in fondo con `pending-human-review` e `Reviewer` e `Date` vuoti. **La revisione umana dei golden è di Davide**: solo lui le porta a `reviewed` (con nome e data ISO). Un piano non marca mai `reviewed` un file suo. Se due corsie aggiungono righe in coda e il rebase va in conflitto, **si tengono entrambe le righe**.
 - **I golden deterministici** si confrontano byte per byte; quelli del modello (`phase3-llm/`) sono un insieme candidato, non si rigenerano e non si confrontano.
 - **Il ledger «dopo la fase 3»** per i piani 04d, 04e e 05 si ottiene rigiocando il pilota (`expected/golden/phase3-llm/workflow-result.json`, le 100 regole) con `scripts/tests/context/post_phase3.py` `build(out_dir)` e il fixture di sessione `post_phase3_project` di `scripts/tests/context/conftest.py` (Task 7 del piano 02b). **I test che lo consumano stanno in `scripts/tests/context/`** (`test_ctx_*.py`): un fixture di `context/conftest.py` non è visibile dai test sotto `scripts/tests/sdlc_asis/`, e `post_phase3` non vi si può importare.
@@ -351,6 +359,7 @@ Per chi vuole riverificare il documento contro la spec senza rileggerlo tutto.
 | Archi verso `IF:` | nessuno | §2 |
 | Giunzione file cambiato -> nodi | `impact` accetta un range di commit (§4.4, riga 444) ma non dice come arrivare ai nodi | §1 |
 | Foreign key come archi | dice solo che le FK inferite non diventano DDL (§4.2, riga 293), non se sono archi | §2 |
+| Quali strati attraversa `impact` | §4.4, riga 444, elenca l'output (moduli, tabelle, endpoint, schermate, interfacce, batch) e non dice nulla degli strati: `capabilities` resta fuori | §3 |
 | File di frontiera e conteggio degli archi | non esistono; la spec chiede solo che il radius troncato si segnali (§8, riga 568) | §4 |
 | Cartella di `file-interfaces.csv` e `service-map.mmd` | la riga di §4.2 non scrive il prefisso | §5 |
 | Quale `edges.csv` del test di §8 | non qualifica il file: il documento lo **interpreta** come il file dello strato | §4 |
