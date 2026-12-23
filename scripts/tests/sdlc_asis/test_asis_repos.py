@@ -498,6 +498,11 @@ def test_a_branch_named_like_the_abbreviated_pin_cannot_shadow_the_commit(git_re
     with pytest.raises(RepoError, match="does not start with") as refused:
         RepoSnapshot(repo, abbreviation)
     assert abbreviation in str(refused.value)
+    # The upper-case spelling is shadowed only if a ref of that exact name exists. On a case-insensitive filesystem
+    # (NTFS, APFS) the loose ref file ``abc1234`` already answers to ``ABC1234``; on ext4 it does not, and git reads
+    # ``ABC1234`` as an upper-case hex abbreviation of the commit itself. Create the ref explicitly, so that the shadow
+    # exists on every filesystem (``-f``: on a case-insensitive one it is the same ref, moved to the same commit).
+    git_run(repo, "branch", "-f", abbreviation.upper(), shas[1])
     with pytest.raises(RepoError, match="does not start with"):
         RepoSnapshot(repo, abbreviation.upper())
     with RepoSnapshot(repo, shas[0]) as full, RepoSnapshot(repo, shas[1][:8]) as other:

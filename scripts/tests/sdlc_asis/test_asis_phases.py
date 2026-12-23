@@ -276,8 +276,9 @@ def test_scan_and_backend_follow_the_code_constants() -> None:
         backend.SYMBOLS_PATH, backend.TX_PATH, backend.JOBS_PATH, backend.DEAD_PATH, backend.REPORT_PATH,
         bridge.RULES_PATH, *_graph_paths("backend"), egress.EGRESS_LOG, bridge.COST_LOG_PATH, MANIFEST_PATH,
     }
-    # the work folder holds scratch files, never an output the next phase reads
-    for contract in (scan_contract, backend_contract):
+    # the work folder holds scratch files, never an output the next phase reads: ``validate_contract`` refuses it for
+    # every contract (see ``test_validate_contract_refuses_a_scratch_file_in_exit``); here the ones on disk, restated
+    for contract in contracts.values():
         assert not any(path.startswith(contract["work_dir"]) for path in contract["exit"]), contract["phase"]
 
 
@@ -460,6 +461,36 @@ def test_validate_contract_checks_the_fields_the_phase_implies() -> None:
         validate_contract(make_contract("db", number=5), "db.json")
     with pytest.raises(ValueError, match=r"^db\.json: 'label' is 'fase 1 as-is', expected 'fase 2 as-is'"):
         validate_contract(make_contract("db", label="fase 1 as-is"), "db.json")
+
+
+@pytest.mark.parametrize("phase", PHASE_ORDER)
+def test_validate_contract_refuses_a_scratch_file_in_exit(phase: str) -> None:
+    # the work folder holds scratch files, never an output: this holds for every phase, not only for the two
+    # contracts on disk today, so a contract written later (by a person or by new-asis-skill.py) is held to it too
+    scratch = f"as-is/.work/{phase}/proposals.json"
+    contract = make_contract(phase, exit=["as-is/claims.jsonl", scratch, "as-is/manifest.json"])
+    with pytest.raises(ValueError) as info:
+        validate_contract(contract, f"{phase}.json")
+    message = str(info.value)
+    assert message.startswith(f"{phase}.json: 'exit' lists {scratch!r}"), message
+    assert f"as-is/.work/{phase}/" in message
+    # the same contract without the scratch file is fine
+    fine = make_contract(phase, exit=["as-is/claims.jsonl", "as-is/manifest.json"])
+    assert validate_contract(fine, f"{phase}.json") is None
+
+
+def test_the_work_folder_check_is_about_the_folder_not_about_a_name_prefix() -> None:
+    # `as-is/.work/db/` is the folder; a file whose name merely starts like it is an ordinary output
+    contract = make_contract("db", exit=["as-is/.work/db.json", "as-is/.work/dbx/a.json"])
+    assert validate_contract(contract, "db.json") is None
+
+
+def test_load_contracts_refuses_a_scratch_file_in_exit_with_the_file_name(tmp_path: Path) -> None:
+    write_contract(tmp_path, "scan", make_contract("scan"))
+    write_contract(tmp_path, "db", make_contract("db", exit=["as-is/.work/db/payload.json"]))
+    with pytest.raises(ValueError) as info:
+        load_contracts(tmp_path)
+    assert str(info.value).startswith("db.json: 'exit' lists 'as-is/.work/db/payload.json'")
 
 
 def test_validate_contract_leaves_the_contract_untouched() -> None:

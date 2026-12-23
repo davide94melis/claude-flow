@@ -8,8 +8,10 @@ place.
 
 :func:`validate_contract` checks one contract against the schema and then against the rules draft-07 cannot state
 without a block per phase: the file is named after ``phase``, ``number`` is the position of the phase in
-:data:`PHASE_ORDER`, and ``skill``, ``slash``, ``label`` and ``work_dir`` are the ones the phase name implies.
-:func:`load_contracts` runs it on every file of the ``phases`` folder.
+:data:`PHASE_ORDER`, ``skill``, ``slash``, ``label`` and ``work_dir`` are the ones the phase name implies, and
+``exit`` lists no file of ``work_dir`` (the scratch folder is never an output). :func:`load_contracts` runs it on
+every file of the ``phases`` folder, so a contract written later by a person or by ``new-asis-skill.py`` is held to
+the same rules as the first two.
 """
 from __future__ import annotations
 
@@ -59,7 +61,8 @@ def validate_contract(contract: dict, name: str) -> None:
     ``name`` is the file the contract is (or will be) in, with or without folders; its stem must be the ``phase``
     of the contract, and every message starts with it. The checks, in order: the schema; ``phase`` is the stem of
     ``name``; ``number`` is the index of the phase in :data:`PHASE_ORDER`; ``skill``, ``slash``, ``label`` and
-    ``work_dir`` are the ones the phase implies. Nothing is read or written and ``contract`` is not changed.
+    ``work_dir`` are the ones the phase implies; ``exit`` lists no file under ``work_dir`` (the message names the
+    first one). Nothing is read or written and ``contract`` is not changed.
     """
     errors = validate_document(SCHEMA_NAME, contract)
     if errors:
@@ -77,6 +80,12 @@ def validate_contract(contract: dict, name: str) -> None:
     for field, expected, because in implied:
         if contract[field] != expected:
             raise ValueError(f"{name}: {field!r} is {contract[field]!r}, expected {expected!r} ({because})")
+    for path in contract["exit"]:
+        if path.startswith(contract["work_dir"]):
+            raise ValueError(
+                f"{name}: 'exit' lists {path!r}, a scratch file of the work folder {contract['work_dir']!r}: "
+                "the work folder is never an output of the phase"
+            )
 
 
 def _load_one(path: Path) -> dict:

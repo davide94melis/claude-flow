@@ -7,12 +7,19 @@ anybody can see: ``--help``, the message of a missing or an unknown command and 
 pinned byte for byte against the text the tool printed before the commands moved out of ``__main__.py`` (commit
 ``bb71647``, ``COLUMNS=80``). Those pins are made on the eight commands that existed then (``_legacy_build``), so a
 plan that adds a command with a new ``cli_<name>.py`` file does not have to edit this file.
+
+Some of the text is argparse's own and changes with the interpreter (3.11 quotes the choices of ``invalid choice``,
+3.12 does not). That text is not pinned as a literal: the parser is compared with a *reference* parser built the way
+``bb71647`` built it, on the interpreter that runs the test (``_reference_parser``), so the same file is green on every
+Python the CI uses.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib
+import io
 import os
 import re
 import subprocess
@@ -67,9 +74,22 @@ options:
 
 LEGACY_NO_COMMAND = LEGACY_USAGE + f"sdlc-asis: error: the following arguments are required: {LEGACY_METAVAR}\n"
 
-LEGACY_BOGUS_COMMAND = LEGACY_USAGE + (
-    f"sdlc-asis: error: argument {LEGACY_METAVAR}: invalid choice: 'bogus' "
-    f"(choose from {', '.join(LEGACY)})\n"
+# The text of an unknown command up to the list of choices; how argparse prints the choices depends on the Python
+# version (quoted on 3.11, bare on 3.12), so the list itself is checked against the reference parser.
+LEGACY_BOGUS_COMMAND_START = LEGACY_USAGE + (
+    f"sdlc-asis: error: argument {LEGACY_METAVAR}: invalid choice: 'bogus' (choose from "
+)
+
+# the summary line of each command at bb71647, in the order of the first parser
+LEGACY_SUMMARIES = (
+    ("validate", "check the as-is project under <project_root>"),
+    ("apply", "apply a proposals file to the ledger under <project_root>"),
+    ("repos", "list the repos to clone and the state of their checkouts"),
+    ("scan", "phase 1: inventory, raw graph, slice metrics, the two rankings and slice-plan.md"),
+    ("backend-extract", "phase 3: symbols, backend layer of the graph and extraction report"),
+    ("select", "record the slices a person chose for the next phases"),
+    ("backend-prepare", "phase 3: egress-guarded payloads and the arguments of the backend-rules workflow"),
+    ("backend-ingest", "phase 3: check the workflow result against the code and write the proposals"),
 )
 
 # sha256 of the ``<command> --help`` text (LF, COLUMNS=80) at bb71647: a pin for the parsers that moved.
@@ -98,6 +118,28 @@ def _legacy_build():
 
 def _choices(parser: argparse.ArgumentParser) -> list[str]:
     return list(next(action for action in parser._actions if getattr(action, "choices", None)).choices)
+
+
+def _reference_parser() -> argparse.ArgumentParser:
+    """The top-level parser the way ``bb71647`` built it: one ``add_parser`` per command, in the legacy order.
+
+    Only what the top-level messages print is reproduced (the program, the description, the metavar and the summary
+    of each command); the options of every command are checked by the ``--help`` hashes. The text this parser prints
+    is, by construction, what the argparse of the running Python prints for the legacy tool.
+    """
+    parser = argparse.ArgumentParser(prog="sdlc-asis", description="Tooling of the as-is map.")
+    commands = parser.add_subparsers(dest="command", required=True, metavar=LEGACY_METAVAR)
+    for name, summary in LEGACY_SUMMARIES:
+        commands.add_parser(name, help=summary)
+    return parser
+
+
+def _reference_run(*argv: str) -> tuple[int, str, str]:
+    """``(exit code, stdout, stderr)`` of ``_reference_parser().parse_args(argv)``."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), pytest.raises(SystemExit) as exit_info:
+        _reference_parser().parse_args(list(argv))
+    return exit_info.value.code, out.getvalue(), err.getvalue()
 
 
 @pytest.fixture
@@ -201,8 +243,18 @@ def test_cli_modules_never_import_from_main():
 # ---------------------------------------------------------------------------
 
 
+def test_the_reference_parser_prints_the_pinned_legacy_text(narrow_terminal):
+    """The reference is faithful: where the text does not depend on the Python version it is the pinned text."""
+    assert _reference_parser().format_help() == LEGACY_HELP
+    assert _reference_run() == (2, "", LEGACY_NO_COMMAND)
+    code, out, err = _reference_run("bogus")
+    assert (code, out) == (2, "") and err.startswith(LEGACY_BOGUS_COMMAND_START) and err.endswith(")\n")
+
+
 def test_help_is_byte_identical_to_the_legacy_text(narrow_terminal):
-    assert _legacy_build()[0].format_help() == LEGACY_HELP
+    parser = _legacy_build()[0]
+    assert parser.format_help() == LEGACY_HELP
+    assert parser.format_help() == _reference_parser().format_help()
 
 
 def test_no_command_error_is_byte_identical_to_the_legacy_text(narrow_terminal, capsys):
@@ -210,13 +262,15 @@ def test_no_command_error_is_byte_identical_to_the_legacy_text(narrow_terminal, 
         _legacy_build()[0].parse_args([])
     captured = capsys.readouterr()
     assert (exit_info.value.code, captured.out, captured.err) == (2, "", LEGACY_NO_COMMAND)
+    assert (exit_info.value.code, captured.out, captured.err) == _reference_run()
 
 
 def test_unknown_command_error_is_byte_identical_to_the_legacy_text(narrow_terminal, capsys):
     with pytest.raises(SystemExit) as exit_info:
         _legacy_build()[0].parse_args(["bogus"])
     captured = capsys.readouterr()
-    assert (exit_info.value.code, captured.out, captured.err) == (2, "", LEGACY_BOGUS_COMMAND)
+    assert (exit_info.value.code, captured.out, captured.err) == _reference_run("bogus")
+    assert captured.err.startswith(LEGACY_BOGUS_COMMAND_START)
 
 
 @pytest.mark.parametrize("command", LEGACY)
@@ -238,7 +292,11 @@ def test_the_launcher_keeps_the_legacy_commands_first_and_their_messages():
     unknown = _launcher("bogus")
     assert unknown.returncode == 2 and unknown.stdout == b""
     assert f"error: argument {LEGACY_METAVAR[:-1]}" in _text(unknown.stderr)
-    assert "invalid choice: 'bogus' (choose from " + ", ".join(LEGACY) in _text(unknown.stderr)
+    # the legacy choices come first, printed the way the running argparse prints them (quoted or not); the reference
+    # parser has only the legacy commands, so what is compared is its list without the closing parenthesis
+    reference_error = _reference_run("bogus")[2]
+    legacy_choices = reference_error[reference_error.index("(choose from "):].rstrip("\n").removesuffix(")")
+    assert legacy_choices in _text(unknown.stderr)
 
 
 # ---------------------------------------------------------------------------
