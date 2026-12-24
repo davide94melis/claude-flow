@@ -1,0 +1,15 @@
+{
+  "phase": "discovery",
+  "number": 0,
+  "skill": "sdlc-asis-discovery",
+  "slash": "/sdlc-asis-discovery",
+  "label": "fase 0 as-is",
+  "commands": [
+    "validate"
+  ],
+  "work_dir": "as-is/.work/discovery/",
+  "entry": [],
+  "exit": [],
+  "gate": false,
+  "graph_layer": null
+}
