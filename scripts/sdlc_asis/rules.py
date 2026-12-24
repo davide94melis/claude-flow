@@ -25,7 +25,11 @@ Violation codes (a closed set, one per rule):
     MISSING_FILE, JSON, YAML, SCHEMA, REV_ORDER, FACT_UNKNOWN, FACT_ID_MISMATCH,
     SPAN_FILE_MISSING, SPAN_OUT_OF_RANGE, SPAN_MISMATCH, CHECKOUT_UNAVAILABLE,
     ACCESS_EVIDENCE_NOT_AUTHORIZATION, REPO_SET_DIVERGENCE, MANIFEST_PIN_MISMATCH,
-    LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH.
+    LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH, LANDSCAPE_STALE.
+
+``LANDSCAPE_STALE`` is the code of the rule "landscape.yaml is the render of the perimeter claims". The
+writer does not count it when it decides whether an apply must be undone (``writer.RENDERED_AFTER_APPLY``):
+the renderer of phase 0 rewrites the landscape right after the apply.
 
 ``where`` is a project-relative path with forward slashes, plus ``:<line>`` for findings on one
 line of ``claims.jsonl`` or ``evidence.ndjson``. ``CHECKOUT_UNAVAILABLE`` has no line: it
@@ -73,6 +77,7 @@ REPO_SET_DIVERGENCE = "REPO_SET_DIVERGENCE"
 MANIFEST_PIN_MISMATCH = "MANIFEST_PIN_MISMATCH"
 LANDSCAPE_SHA_MISMATCH = "LANDSCAPE_SHA_MISMATCH"
 DECLARED_COUNT_MISMATCH = "DECLARED_COUNT_MISMATCH"
+LANDSCAPE_STALE = "LANDSCAPE_STALE"
 
 MANIFEST_PATH = "as-is/manifest.json"
 CLAIMS_PATH = "as-is/claims.jsonl"

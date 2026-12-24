@@ -8,7 +8,8 @@ decides with :func:`apply_proposals` (``sdlc-asis.py apply``):
 - the apply refuses a ledger that changed after the proposals were generated, because the ``rev``
   numbers and ids they carry are only valid on the same ledger;
 - it is atomic: when the written ledger would show a violation that the project did not show before,
-  every file is restored byte for byte and the apply fails with the list;
+  every file is restored byte for byte and the apply fails with the list (the codes of
+  :data:`RENDERED_AFTER_APPLY` do not count);
 - it leaves one line per proposal, accepted or rejected, in ``as-is/decisions.md``.
 
 The same module holds the small pieces a phase needs to build a proposal: :func:`make_fact`,
@@ -34,6 +35,7 @@ from .rules import (
     CLAIMS_PATH,
     EVIDENCE_PATH,
     LANDSCAPE_PATH,
+    LANDSCAPE_STALE,
     MANIFEST_PATH,
     Violation,
     _LandscapeLoader,
@@ -46,12 +48,17 @@ DECISIONS_PATH = "as-is/decisions.md"
 
 CLAIM_KEY_ORDER = (
     "id", "rev", "statement", "kind", "status", "evidence", "refuted_by", "refutation", "scope", "topic",
-    "declared_by", "criticality", "conflict_group", "liveness", "behavior", "verification", "review",
-)  # ruling R23: declared_by before criticality, as in the demo ledger
+    "declared_by", "criticality", "asset", "conflict_group", "liveness", "behavior", "verification", "review",
+)  # ruling R23: declared_by before criticality, as in the demo ledger; DP03-1: asset right after criticality
 FACT_KEY_ORDER = (
     "fact_id", "source_file", "locator", "span_sha256", "extractor", "extractor_version", "method",
     "confidence", "human_verified", "note",
 )
+
+# Violation codes that an apply does not count as new. The renderer of phase 0 rewrites the file that
+# ``LANDSCAPE_STALE`` compares (landscape.yaml) right after the apply, so the apply cannot satisfy that rule and
+# counting it would undo every apply that adds a perimeter claim (plan decision DP03-3).
+RENDERED_AFTER_APPLY: frozenset[str] = frozenset({LANDSCAPE_STALE})
 
 ACTIONS = ("create", "revise")
 _AREA_RE = re.compile(r"[A-Z][A-Z0-9]*")
@@ -427,6 +434,21 @@ def _merge_map(current: Any, given: Mapping[str, str] | None, key: str) -> Any:
     return dict(sorted({**(current or {}), **given}.items()))
 
 
+def _discovery_block(root: Path, perimeter: dict) -> dict:
+    """The ``discovery`` block of the manifest for a landscape that exists."""
+    mode = perimeter.get("discovery_mode")
+    if not isinstance(mode, str):
+        raise ValueError(f"{LANDSCAPE_PATH}: perimeter.discovery_mode is missing or not a string")
+    declared = [data for data in project_last_rev(_claim_rows(root)).values() if data.get("kind") == "declared"]
+    return {
+        "landscape": LANDSCAPE_PATH,
+        "landscape_sha": file_sha256(root / LANDSCAPE_PATH),
+        "discovery_mode": mode,
+        "declared_claims": len(declared),
+        "unverified_declared": sum(1 for data in declared if data.get("status") == "declared"),
+    }
+
+
 def refresh_manifest(
     project_root: Path | str,
     *,
@@ -438,38 +460,31 @@ def refresh_manifest(
 ) -> dict:
     """Update ``as-is/manifest.json`` and return the new document; create it when it does not exist.
 
-    The ``discovery`` block is always recomputed from ``landscape.yaml`` (read as the validator reads it)
-    and from the last revision of each claim: ``landscape_sha``, ``discovery_mode``, ``declared_claims``
-    and ``unverified_declared``. The maps ``extractor_versions``, ``prompt_versions`` and ``card_hashes``
-    are united with the ones already in the manifest (the new value wins on a shared key). ``repos`` is a
-    mapping ``id -> commit_pin`` or a list of ``{"id", "commit_pin"}``; it is merged by id into the repos
-    of the manifest, and a manifest that does not exist yet takes the repos of the landscape. The document
-    is validated against the manifest schema before it is written (``indent=2``, LF, final newline, the
-    file is not rewritten when nothing changed).
+    The ``discovery`` block is recomputed from ``landscape.yaml`` (read as the validator reads it) and from
+    the last revision of each claim: ``landscape_sha``, ``discovery_mode``, ``declared_claims`` and
+    ``unverified_declared``. A landscape that does not exist yet is not an error (plan decision DP03-2: it is
+    the render of claims that may not be in the ledger yet): the manifest is written without a ``discovery``
+    block, and the block of an older manifest is not carried over. The maps ``extractor_versions``,
+    ``prompt_versions`` and ``card_hashes`` are united with the ones already in the manifest (the new value
+    wins on a shared key). ``repos`` is a mapping ``id -> commit_pin`` or a list of ``{"id", "commit_pin"}``;
+    it is merged by id into the repos of the manifest, and a manifest that does not exist yet takes the repos
+    of the landscape, or none when there is no landscape. The document is validated against the manifest
+    schema before it is written (``indent=2``, LF, final newline, the file is not rewritten when nothing
+    changed).
 
     Raises:
-        ValueError: the manifest, the landscape or the ledger cannot be read, or the result violates the
-            schema; in every case the manifest file is left as it was.
+        ValueError: the manifest, the ledger or an existing landscape cannot be read (a MISSING landscape is
+            not one), or the result violates the schema; in every case the manifest file is left as it was.
     """
     root = Path(project_root)
     path = root / MANIFEST_PATH
     existing, existing_bytes = _read_manifest(path)
-    perimeter = _read_landscape(root)
-    mode = perimeter.get("discovery_mode")
-    if not isinstance(mode, str):
-        raise ValueError(f"{LANDSCAPE_PATH}: perimeter.discovery_mode is missing or not a string")
-    declared = [data for data in project_last_rev(_claim_rows(root)).values() if data.get("kind") == "declared"]
-    discovery = {
-        "landscape": LANDSCAPE_PATH,
-        "landscape_sha": file_sha256(root / LANDSCAPE_PATH),
-        "discovery_mode": mode,
-        "declared_claims": len(declared),
-        "unverified_declared": sum(1 for data in declared if data.get("status") == "declared"),
-    }
+    perimeter = _read_landscape(root) if (root / LANDSCAPE_PATH).exists() else None
+    discovery = None if perimeter is None else _discovery_block(root, perimeter)
     base = existing or {}
     current_repos = base.get("repos")
     repo_list = (
-        _repo_entries(current_repos, MANIFEST_PATH) if current_repos is not None else _landscape_repos(perimeter)
+        _repo_entries(current_repos, MANIFEST_PATH) if current_repos is not None else _landscape_repos(perimeter or {})
     )
     if repos is not None:
         repo_list = _merge_repos(repo_list, _repo_entries(repos, "repos"))
@@ -482,9 +497,11 @@ def refresh_manifest(
     ):
         if value is not None:
             known[key] = value
-    known["discovery"] = discovery
+    if discovery is not None:
+        known["discovery"] = discovery
     # Keys the schema does not know are kept, so that the validation below refuses them instead of losing them.
-    manifest = {**known, **{key: value for key, value in base.items() if key not in known}}
+    # The old ``discovery`` block is not one of them: it goes when the landscape is gone (ruling R03-18).
+    manifest = {**known, **{key: value for key, value in base.items() if key not in known and key != "discovery"}}
     errors = validate_document("manifest", manifest)
     if errors:
         raise ValueError(f"the refreshed {MANIFEST_PATH} would be invalid: " + "; ".join(errors))
@@ -645,6 +662,7 @@ def _write_accepted(
         raise ApplyError(f"cannot refresh {MANIFEST_PATH}: {exc}") from exc
     after = check_project_report(root, checkouts_dir=checkouts_dir).violations
     added = sorted(set(after) - before, key=lambda item: (item.where, item.code, item.message))
+    added = [violation for violation in added if violation.code not in RENDERED_AFTER_APPLY]
     if added:
         raise ApplyError(
             f"applying the proposals would add {len(added)} violation(s), so nothing was written:\n"
@@ -668,12 +686,13 @@ def apply_proposals(
     accepted are rejected: they only leave a line in ``as-is/decisions.md``. The apply is all or nothing:
     claims, evidence, manifest and decisions are restored byte for byte (a file that did not exist is
     deleted) if anything fails, and also when the written project shows a violation that it did not show
-    before (a violation is "the same" when code, place and message are equal).
+    before (a violation is "the same" when code, place and message are equal), except the violations whose
+    code is in ``RENDERED_AFTER_APPLY`` (``LANDSCAPE_STALE``): the renderer of phase 0 fixes those right after.
 
     Raises:
         ApplyError: ``claims.jsonl`` changed since the proposals were generated, the proposals file cannot
             be read, ``accept`` names an unknown proposal, a proposal does not fit the ledger, the manifest
-            cannot be refreshed, or the result would add violations.
+            cannot be refreshed, or the result would add violations other than those of ``RENDERED_AFTER_APPLY``.
     """
     root = Path(project_root)
     try:

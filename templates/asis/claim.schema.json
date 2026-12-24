@@ -73,6 +73,32 @@
       "maximum": 3,
       "description": "0 not mentioned, 1 marginal, 2 relevant, 3 heart of the system. Present if and only if topic is criticality."
     },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["section", "id"],
+      "properties": {
+        "section": { "type": "string", "enum": ["repos", "databases", "interfaces", "batch", "out_of_scope"] },
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+        "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+        "probe_allowed": { "type": "boolean", "default": false, "description": "Never true for production: invariant 4 (spec \u00a74.1)" },
+        "owner": { "type": "string" },
+        "blocker": { "type": "string" },
+        "url": { "type": "string" },
+        "commit_pin": { "type": "string", "pattern": "^[0-9a-f]{7,40}$(?!\\n)" },
+        "language": { "type": "string" },
+        "engine": { "type": "string" },
+        "env": { "type": "string" },
+        "kind": { "type": "string" },
+        "protocol": { "type": "string" },
+        "direction": { "type": "string", "enum": ["inbound", "outbound", "bidirectional"] },
+        "counterparty": { "type": "string" },
+        "scheduler": { "type": "string" },
+        "declared_cadence": { "type": "string" },
+        "reason": { "type": "string" }
+      },
+      "description": "The asset of a perimeter claim: the landscape section it belongs to and its fields, as landscape.schema.json spells them (id, commit_pin, direction and access have exactly its grammar). Which fields hold for which section is checked on the projection, against landscape.schema.json. access_evidence and the evidence of an out_of_scope entry are not here: they come from the facts of the claim. Present if and only if topic is perimeter."
+    },
     "declared_by": {
       "type": "object",
       "required": ["kind"],
@@ -157,6 +183,11 @@
       "if": { "properties": { "topic": { "const": "criticality" } }, "required": ["topic"] },
       "then": { "required": ["criticality"] },
       "else": { "properties": { "criticality": { "not": {} } } }
+    },
+    {
+      "if": { "properties": { "topic": { "const": "perimeter" } }, "required": ["topic"] },
+      "then": { "required": ["asset"] },
+      "else": { "properties": { "asset": { "not": {} } } }
     }
   ]
 }

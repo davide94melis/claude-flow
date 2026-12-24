@@ -14,7 +14,7 @@ from typing import Any
 
 from jsonschema import Draft7Validator
 
-SCHEMA_NAMES = ("claim", "evidence", "landscape", "manifest", "phase")
+SCHEMA_NAMES = ("claim", "evidence", "landscape", "manifest", "phase", "discovery-items")
 SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "templates" / "asis"
 ROOT_PATH = "<root>"
 
@@ -39,7 +39,7 @@ def _validator(name: str) -> Draft7Validator:
 
 
 def load_schema(name: str) -> dict:
-    """Return the schema ``name``, one of claim, evidence, landscape, manifest, phase.
+    """Return the schema ``name``, one of claim, evidence, landscape, manifest, phase, discovery-items.
 
     The result is a private copy: mutating it does not affect later loads.
 

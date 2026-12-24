@@ -1,0 +1,181 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "As-is discovery items file (schema v1)",
+  "description": "An items file of phase 0, as-is/.work/discovery/items-<name>.json: the only input of discovery-propose (plan 03, decision DP03-4). Each item is one thing a person said, or one gap, with the anchor of the line that says it; the code turns an item into a claim, a fact and a proposal, and takes declared_by, extractor, method and confidence from the anchor file, never from the file. The shared fields (scope, criticality, asset, locator) repeat the claim and evidence schemas on purpose: keep them identical. Rules of the form 'if X then Y' are if/then blocks inside the allOf of the item.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "topic", "anchor"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$(?!\\n)",
+            "description": "Slug of the item, unique in the run. It becomes the id of the proposal."
+          },
+          "topic": {
+            "type": "string",
+            "enum": ["perimeter", "architecture", "criticality", "risk", "history"],
+            "description": "Topic of the claim (claim schema). A gap is only about architecture, risk or history."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["declared", "gap"],
+            "default": "declared",
+            "description": "declared: somebody said it. gap: a question that nobody answered."
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What was said. Required, except for a perimeter item (the code writes its statement) and for a gap, where it is forbidden."
+          },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "repos": { "type": "array", "items": { "type": "string" } },
+              "modules": { "type": "array", "items": { "type": "string" } },
+              "tables": { "type": "array", "items": { "type": "string" } },
+              "endpoints": { "type": "array", "items": { "type": "string" } },
+              "screens": { "type": "array", "items": { "type": "string" } },
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "interfaces": { "type": "array", "items": { "type": "string" } },
+              "jobs": { "type": "array", "items": { "type": "string" } }
+            },
+            "description": "The artifacts the item talks about: the same keys as the scope of a claim."
+          },
+          "criticality": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "description": "0 not mentioned, 1 marginal, 2 relevant, 3 heart of the system. Present if and only if topic is criticality."
+          },
+          "anchor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "locator"],
+            "properties": {
+              "file": { "type": "string", "pattern": "^as-is/discovery/(?!.*\\.\\.)[^\\\\\\r\\n]+$(?!\\n)" },
+              "locator": { "type": "string", "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$(?!\\n)" }
+            },
+            "description": "The line, or the lines, that say it: a file under as-is/discovery/ (no '..', no backslash, no line break) and an L<n> or L<a>-L<b> locator, 1-based. The file decides who declared it; the line must exist and is hashed into a fact."
+          },
+          "said": {
+            "type": "string",
+            "enum": ["written", "read", "told", "believe"],
+            "description": "How the person knows it: wrote it (0.9), read it in an artifact (0.7), was told (0.5), believes or remembers (0.3). Absent: 0.3 with a note."
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The words of the person, for the reader of the proposal. The anchor, not the quote, is what is verified."
+          },
+          "area": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]*$(?!\\n)",
+            "description": "Area of the claim id (AS-<AREA>-NNN) when the default of the topic is not wanted."
+          },
+          "asset": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["section", "id"],
+            "properties": {
+              "section": { "type": "string", "enum": ["repos", "databases", "interfaces", "batch", "out_of_scope"] },
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
+              "access": { "type": "string", "enum": ["granted", "pending", "denied", "unknown"] },
+              "probe_allowed": { "type": "boolean", "default": false, "description": "Never true for production: invariant 4 (spec \u00a74.1)" },
+              "owner": { "type": "string" },
+              "blocker": { "type": "string" },
+              "url": { "type": "string" },
+              "commit_pin": { "type": "string", "pattern": "^[0-9a-f]{7,40}$(?!\\n)" },
+              "language": { "type": "string" },
+              "engine": { "type": "string" },
+              "env": { "type": "string" },
+              "kind": { "type": "string" },
+              "protocol": { "type": "string" },
+              "direction": { "type": "string", "enum": ["inbound", "outbound", "bidirectional"] },
+              "counterparty": { "type": "string" },
+              "scheduler": { "type": "string" },
+              "declared_cadence": { "type": "string" },
+              "reason": { "type": "string" }
+            },
+            "description": "The asset of a perimeter claim: the landscape section it belongs to and its fields, as landscape.schema.json spells them (id, commit_pin, direction and access have exactly its grammar). Which fields hold for which section is checked on the projection, against landscape.schema.json. access_evidence and the evidence of an out_of_scope entry are not here: they come from the facts of the claim. Present if and only if topic is perimeter."
+          },
+          "authorization": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "locator"],
+            "properties": {
+              "file": { "type": "string", "pattern": "^as-is/discovery/authorizations/(?!.*\\.\\.)[^\\\\\\r\\n]+$(?!\\n)" },
+              "locator": { "type": "string", "pattern": "^L[1-9][0-9]*(-L[1-9][0-9]*)?$(?!\\n)" }
+            },
+            "description": "The line that authorizes the access of a perimeter asset: a file under as-is/discovery/authorizations/ and its locator. It becomes the access_evidence of a granted asset."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["asked-no-answer", "not-asked-no-interlocutor"],
+            "description": "Why a gap is a gap. Present if and only if status is gap."
+          },
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Slug of the interview session the item comes from, when the anchor file does not say it."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "topic": { "const": "perimeter" } }, "required": ["topic"] },
+            "then": { "required": ["asset"] },
+            "else": { "properties": { "asset": { "not": {} } } }
+          },
+          {
+            "if": { "properties": { "topic": { "const": "criticality" } }, "required": ["topic"] },
+            "then": { "required": ["criticality"] },
+            "else": { "properties": { "criticality": { "not": {} } } }
+          },
+          {
+            "if": { "properties": { "status": { "const": "gap" } }, "required": ["status"] },
+            "then": {
+              "required": ["outcome"],
+              "properties": { "topic": { "enum": ["architecture", "risk", "history"] } }
+            },
+            "else": { "properties": { "outcome": { "not": {} } } }
+          },
+          {
+            "if": {
+              "anyOf": [
+                { "properties": { "topic": { "const": "perimeter" } }, "required": ["topic"] },
+                { "properties": { "status": { "const": "gap" } }, "required": ["status"] }
+              ]
+            },
+            "then": { "properties": { "statement": { "not": {} } } },
+            "else": { "required": ["statement"] }
+          }
+        ]
+      },
+      "description": "The items of the file, in the order the model wrote them."
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group", "members"],
+        "properties": {
+          "group": { "type": "string", "minLength": 1, "description": "The conflict group the members belong to, written as the conflict_group of a claim." },
+          "members": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Keys of items of this file, or ids of claims already in the ledger."
+          }
+        }
+      },
+      "description": "Conflict groups the model judged incompatible; the operator confirms them at the gate. How many members a group needs, and its slug, are checked by discovery-propose."
+    }
+  }
+}

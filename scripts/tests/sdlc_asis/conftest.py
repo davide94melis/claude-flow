@@ -562,7 +562,8 @@ def built_backend_project(
         _declared_claim("AS-RISK-001", "risk", {"modules": ["it.demo.job"]}),
         _declared_claim("AS-ARCH-003", "architecture", {"repos": [REPO]}),
         _declared_claim("AS-HIST-001", "history", {"tables": ["FATTURE"]}),  # tables decide nothing
-        _declared_claim("AS-PERI-001", "perimeter", {"repos": [REPO]}),  # not a topic of phase 3
+        # not a topic of phase 3 (criticality 0 is neutral for the slices); a perimeter claim would need an asset
+        {**_declared_claim("AS-CRIT-003", "criticality", {"repos": [REPO]}), "criticality": 0},
         _declared_claim("AS-RISK-002", "risk", {"modules": ["it.demo.job"]}, status="confirmed"),  # already judged
         _declared_claim("AS-GAP-001", "risk", {"modules": ["it.demo.job"]}, status="gap"),  # phase 7
         _declared_claim("AS-RISK-003", "risk", {"modules": ["ordini"]}),  # another module

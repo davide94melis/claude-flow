@@ -17,8 +17,10 @@ from pathlib import Path
 
 import pytest
 
+import sdlc_asis.rules as asis_rules
+import sdlc_asis.writer as asis_writer
 from sdlc_asis.ledger import project_last_rev, read_jsonl
-from sdlc_asis.rules import check_project_report
+from sdlc_asis.rules import Report, Violation, check_project_report
 from sdlc_asis.spans import file_sha256, span_sha256
 from sdlc_asis.writer import (
     CLAIM_KEY_ORDER,
@@ -173,6 +175,22 @@ def test_key_orders_cover_exactly_the_schema_properties():
     assert set(CLAIM_KEY_ORDER) == set(load_schema("claim")["properties"])
     assert set(FACT_KEY_ORDER) == set(load_schema("evidence")["properties"])
     assert CLAIM_KEY_ORDER.index("declared_by") < CLAIM_KEY_ORDER.index("criticality")  # ruling R23
+    assert CLAIM_KEY_ORDER.index("asset") == CLAIM_KEY_ORDER.index("criticality") + 1  # plan decision DP03-1
+
+
+def test_dumps_line_writes_the_asset_of_a_perimeter_claim_after_the_declared_by():
+    claim = {
+        "id": "AS-PERIM-001", "rev": 1, "statement": "Repo of-legacy is in the perimeter (access: pending).",
+        "kind": "declared", "status": "declared", "evidence": ["f#a91c0b3e"], "scope": {}, "topic": "perimeter",
+        "declared_by": {"kind": "none", "reason": "no-interlocutor"}, "conflict_group": "cg#x",
+        "asset": {"section": "repos", "id": "of-legacy", "access": "pending"},
+    }
+    from sdlc_asis.schemas import validate_document
+
+    assert validate_document("claim", claim) == []
+    keys = list(json.loads(dumps_line(claim, CLAIM_KEY_ORDER)))
+    assert keys.index("asset") == keys.index("declared_by") + 1
+    assert keys.index("conflict_group") == keys.index("asset") + 1
 
 
 def test_dumps_line_puts_known_keys_first_then_the_others_alphabetically():
@@ -542,6 +560,63 @@ def test_apply_restore_deletes_a_file_that_did_not_exist_before(make_project):
     assert _bytes(root) == before
 
 
+def _violations_after_the_append(monkeypatch, *extra: Violation) -> list[int]:
+    """Make the writer see ``extra`` in the report of the project AFTER the append (the first call is the real one).
+
+    Returns the list that counts the calls, so a test can tell that both reports were asked for.
+    """
+    real = asis_writer.check_project_report
+    calls: list[int] = []
+
+    def fake(root, **kwargs):
+        calls.append(1)
+        report = real(root, **kwargs)
+        return report if len(calls) == 1 else Report(violations=[*report.violations, *extra], notes=report.notes)
+
+    monkeypatch.setattr("sdlc_asis.writer.check_project_report", fake)
+    return calls
+
+
+def test_apply_is_not_undone_by_landscape_stale(make_project, monkeypatch):
+    """Plan decision DP03-3: the renderer rewrites the landscape right after the apply, so the rule cannot undo it."""
+    root = make_project
+    stale = Violation(asis_rules.LANDSCAPE_STALE, LANDSCAPE, "the landscape differs from its render")
+    assert asis_writer.RENDERED_AFTER_APPLY == frozenset({asis_rules.LANDSCAPE_STALE})
+    assert isinstance(asis_writer.RENDERED_AFTER_APPLY, frozenset)
+    fact = _fact(root, "L5")
+    path = _write_set(root, _create("P1", _declared("AS-RISK-001", fact), fact))
+    calls = _violations_after_the_append(monkeypatch, stale)
+
+    result = _apply(root, path, accept=None)
+
+    assert result == ApplyResult(applied=["P1"], rejected=[])
+    assert len(calls) == 2  # the report before and the report after were both asked for
+    assert "AS-RISK-001" in project_last_rev(read_jsonl(root / CLAIMS)[0])
+    assert _lines(root, DECISIONS) == ["- 2026-12-21 · scan · P1 · accepted · Mario Rossi · AS-RISK-001: created"]
+
+
+def test_apply_still_undoes_itself_for_another_violation_next_to_landscape_stale(make_project, monkeypatch):
+    root = make_project
+    stale = Violation(asis_rules.LANDSCAPE_STALE, LANDSCAPE, "the landscape differs from its render")
+    other = Violation("FACT_UNKNOWN", "as-is/claims.jsonl:9", "unknown fact f#00000000")  # a negative control
+    fact = _fact(root, "L5")
+    path = _write_set(root, _create("P1", _declared("AS-RISK-001", fact), fact))
+    before = _bytes(root)
+    _violations_after_the_append(monkeypatch, stale, other)
+
+    with pytest.raises(ApplyError, match="FACT_UNKNOWN") as caught:
+        _apply(root, path, accept=None)
+
+    assert {violation.code for violation in caught.value.violations} == {"FACT_UNKNOWN"}  # the stale one is not listed
+    assert asis_rules.LANDSCAPE_STALE not in str(caught.value)
+    assert _bytes(root) == before  # byte for byte, decisions.md included
+
+
+def test_landscape_stale_is_a_code_of_the_closed_set():
+    assert asis_rules.LANDSCAPE_STALE == "LANDSCAPE_STALE"
+    assert "LANDSCAPE_STALE" in (asis_rules.__doc__ or "")  # the closed list of codes in the module docstring
+
+
 def test_apply_fixes_a_stale_manifest_without_calling_it_a_new_violation(make_project):
     root = make_project
     manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
@@ -783,13 +858,15 @@ def test_refresh_manifest_refuses_an_invalid_result_and_leaves_the_file_alone(ma
     assert (root / MANIFEST).read_bytes() == before
 
 
-@pytest.mark.parametrize("damage", ["no landscape", "bad yaml", "bad manifest json", "manifest not an object"])
+@pytest.mark.parametrize(
+    "damage", ["bad yaml", "landscape without mode", "bad manifest json", "manifest not an object"]
+)
 def test_refresh_manifest_reports_unreadable_inputs_as_value_errors(make_project, damage):
     root = make_project
-    if damage == "no landscape":
-        (root / LANDSCAPE).unlink()
-    elif damage == "bad yaml":
+    if damage == "bad yaml":
         (root / LANDSCAPE).write_bytes(b"perimeter: [unclosed\n")
+    elif damage == "landscape without mode":
+        (root / LANDSCAPE).write_bytes(b"perimeter: {}\n")
     elif damage == "bad manifest json":
         (root / MANIFEST).write_bytes(b"{nope")
     else:
@@ -804,6 +881,65 @@ def test_refresh_manifest_reads_the_landscape_without_converting_dates_or_pins(m
     (root / LANDSCAPE).write_bytes(text.encode("utf-8"))
     (root / MANIFEST).unlink()
     assert refresh_manifest(root)["repos"] == [{"id": "ba-back-end", "commit_pin": "1234567"}]  # a str, not an int
+
+
+def test_refresh_manifest_without_a_landscape_writes_a_manifest_without_discovery(make_project):
+    root = make_project
+    (root / LANDSCAPE).unlink()
+    (root / MANIFEST).unlink()
+
+    manifest = refresh_manifest(root)  # plan decision DP03-2: the landscape is a render that may not exist yet
+
+    assert manifest == {"schema_version": 1, "repos": []}
+    raw = (root / MANIFEST).read_bytes()
+    assert json.loads(raw.decode("utf-8")) == manifest and "discovery" not in manifest
+    assert raw.endswith(b"\n") and b"\r" not in raw
+    assert refresh_manifest(root) == manifest and (root / MANIFEST).read_bytes() == raw  # idempotent
+
+
+def test_refresh_manifest_without_a_landscape_takes_the_repos_of_the_argument(make_project):
+    root = make_project
+    (root / LANDSCAPE).unlink()
+    (root / MANIFEST).unlink()
+    expected = [{"id": "ba-back-end", "commit_pin": "7f3a91c"}]
+
+    assert refresh_manifest(root, repos={"ba-back-end": "7f3a91c"}) == {"schema_version": 1, "repos": expected}
+    (root / MANIFEST).unlink()
+    assert refresh_manifest(root, repos=expected)["repos"] == expected  # a list of objects works too
+    assert "discovery" not in json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+
+
+def test_refresh_manifest_without_a_landscape_drops_the_old_discovery_block_and_keeps_the_rest(make_project):
+    root = make_project
+    refresh_manifest(
+        root,
+        repos=[{"id": "other", "commit_pin": "abcdef1"}],
+        extractor_versions={"inventory": "1.0"},
+        prompt_versions={"backend-rules": "1.0"},
+        card_hashes={"as-is/be/rules.jsonl": "a" * 64},
+        inventory_sha256="b" * 64,
+    )
+    before = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    assert "discovery" in before  # the block that must not be carried over (ruling R03-18)
+    (root / LANDSCAPE).unlink()
+
+    manifest = refresh_manifest(root)
+
+    assert "discovery" not in manifest
+    assert manifest == {key: value for key, value in before.items() if key != "discovery"}
+    assert json.loads((root / MANIFEST).read_text(encoding="utf-8")) == manifest
+    merged = refresh_manifest(root, repos={"ba-back-end": "7f3a91c"})  # the repos argument still merges by id
+    assert {repo["id"] for repo in merged["repos"]} == {"ba-back-end", "other"} and "discovery" not in merged
+
+
+def test_refresh_manifest_recomputes_discovery_once_the_landscape_is_back(make_project):
+    root = make_project
+    landscape = (root / LANDSCAPE).read_bytes()
+    (root / LANDSCAPE).unlink()
+    assert "discovery" not in refresh_manifest(root)
+    (root / LANDSCAPE).write_bytes(landscape)
+    assert refresh_manifest(root)["discovery"]["landscape"] == LANDSCAPE
+    assert check_project_report(root).violations == []
 
 
 # ---------------------------------------------------------------------------

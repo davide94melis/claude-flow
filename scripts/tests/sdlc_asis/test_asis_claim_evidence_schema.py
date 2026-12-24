@@ -8,7 +8,9 @@ negative case pass for the wrong reason.
 from __future__ import annotations
 
 import copy
+import json
 import re
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
@@ -18,6 +20,11 @@ from sdlc_asis.schemas import load_schema, validate_document
 from sdlc_asis.spans import split_repo_source
 
 Mutation = Callable[[dict], Any]
+
+DEMO_CLAIMS = (
+    Path(__file__).resolve().parents[3]
+    / "examples" / "ordini-fatturazione-brownfield" / "specs" / "as-is" / "claims.jsonl"
+)
 
 # ---------------------------------------------------------------------------
 # claim - base documents
@@ -134,6 +141,7 @@ BAD_IDS = [
 BAD_FACT_REFS = ["f#a91c", "f#A91C0B3E", "f#a91c0b3e0", "a91c0b3e", "f#g91c0b3e", "f-a91c0b3e", ""]
 SCOPE_KEYS = ["repos", "modules", "tables", "endpoints", "screens", "capabilities",
               "interfaces", "jobs"]
+ASSET_SECTIONS = ["repos", "databases", "interfaces", "batch", "out_of_scope"]
 
 CLAIM_CASES = [
     # --- minimum cases from the brief ---------------------------------------
@@ -202,9 +210,61 @@ CLAIM_CASES = [
         "at 'scope/jobs/0':"),
     bad("scope not an object", as_declared(scope=["it.x"]), "at 'scope':"),
     # --- topic ---------------------------------------------------------------
-    *[ok(f"topic {topic}", as_declared(topic=topic)) for topic in ["perimeter", "architecture", "risk", "history"]],
+    *[ok(f"topic {topic}", as_declared(topic=topic)) for topic in ["architecture", "risk", "history"]],
     ok("topic criticality with criticality", as_declared(topic="criticality", criticality=3)),
     bad("topic outside the enum", as_declared(topic="security"), "at 'topic':"),
+    # --- asset (plan decision DP03-1): present if and only if topic is perimeter ------------------------------
+    ok("topic perimeter with asset",
+       as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "of-legacy"})),
+    *[ok(f"asset in section {section}", as_declared(topic="perimeter", scope={}, asset={"section": section, "id": "x1"}))
+      for section in ASSET_SECTIONS],
+    ok("asset with every field",
+       as_declared(topic="perimeter", scope={}, asset={
+           "section": "repos", "id": "of-legacy", "access": "granted", "probe_allowed": False, "owner": "ops",
+           "blocker": "none", "url": "https://git.example.invalid/of-legacy", "commit_pin": "7f3a91c",
+           "language": "java", "engine": "db2", "env": "prod", "kind": "queue", "protocol": "mq",
+           "direction": "bidirectional", "counterparty": "billing", "scheduler": "cron",
+           "declared_cadence": "nightly", "reason": "decommissioned",
+       })),
+    ok("asset out_of_scope with a reason",
+       as_declared(topic="perimeter", scope={}, asset={"section": "out_of_scope", "id": "old-crm", "reason": "retired"})),
+    bad("topic perimeter without asset", as_declared(topic="perimeter", scope={}), "'asset' is a required property"),
+    bad("asset on topic risk", as_declared(topic="risk", asset={"section": "repos", "id": "x1"}), "at 'asset':"),
+    bad("asset on topic criticality",
+        as_declared(topic="criticality", criticality=2, asset={"section": "repos", "id": "x1"}), "at 'asset':"),
+    bad("asset on a non-declared claim", setf(asset={"section": "repos", "id": "x1"}), "at 'asset':"),
+    bad("topic perimeter on a non-declared claim, with asset",
+        setf(topic="perimeter", asset={"section": "repos", "id": "x1"}), "at 'topic':"),
+    bad("asset not an object", as_declared(topic="perimeter", scope={}, asset="of-legacy"), "at 'asset':"),
+    bad("asset without section",
+        as_declared(topic="perimeter", scope={}, asset={"id": "x1"}), "'section' is a required property"),
+    bad("asset without id",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos"}), "'id' is a required property"),
+    bad("asset.section outside the enum",
+        as_declared(topic="perimeter", scope={}, asset={"section": "queues", "id": "x1"}), "at 'asset/section':"),
+    bad("asset.access outside the enum",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x1", "access": "open"}),
+        "at 'asset/access':"),
+    bad("asset.direction outside the enum",
+        as_declared(topic="perimeter", scope={}, asset={"section": "interfaces", "id": "x1", "direction": "in"}),
+        "at 'asset/direction':"),
+    bad("asset.commit_pin that is not a pin",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x1", "commit_pin": "HEAD"}),
+        "at 'asset/commit_pin':"),
+    bad("asset.probe_allowed not a boolean",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x1", "probe_allowed": "no"}),
+        "at 'asset/probe_allowed':"),
+    bad("asset with an unknown field",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x1", "access_evidence": "f#a91c0b3e"}),
+        "Additional properties are not allowed"),
+    bad("asset.id with a trailing newline",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x\n"}), "at 'asset/id':"),
+    bad("asset.commit_pin with a trailing newline",
+        as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": "x1", "commit_pin": "7f3a91c\n"}),
+        "at 'asset/commit_pin':"),
+    *[bad(f"asset.id {value!r}",
+          as_declared(topic="perimeter", scope={}, asset={"section": "repos", "id": value}), "at 'asset/id':")
+      for value in ["", "-x", ".github", "a b", "a/b"]],
     # --- criticality ---------------------------------------------------------
     *[ok(f"criticality {value}", as_declared(topic="criticality", criticality=value)) for value in [0, 1, 2, 3]],
     bad("criticality 4", as_declared(topic="criticality", criticality=4), "at 'criticality':"),
@@ -306,6 +366,35 @@ def test_claim_schema(mutate: Mutation, needle: str | None) -> None:
     claim = copy.deepcopy(BASE_CLAIM)
     mutate(claim)
     _assert_verdict(validate_document("claim", claim), needle)
+
+
+def test_the_demo_ledger_claims_stay_valid() -> None:
+    lines = DEMO_CLAIMS.read_bytes().decode("utf-8").splitlines()
+    assert len(lines) == 7
+    for line in lines:
+        assert validate_document("claim", json.loads(line)) == [], line
+
+
+def test_asset_fields_have_the_grammar_of_the_landscape_schema() -> None:
+    """Ruling R03-13: a claim that validates must be projectable, so ``asset`` repeats the landscape grammar."""
+    asset = load_schema("claim")["properties"]["asset"]["properties"]
+    perimeter = load_schema("landscape")["properties"]["perimeter"]["properties"]
+    sections = {name: perimeter[name]["items"]["properties"] for name in ["repos", "databases", "interfaces", "batch"]}
+    sections["out_of_scope"] = perimeter["out_of_scope"]["items"]["properties"]
+    for section, fields in sections.items():
+        assert asset["id"] == fields["id"], section
+        if "access" in fields:
+            assert asset["access"] == fields["access"], section
+    assert asset["commit_pin"] == sections["repos"]["commit_pin"]
+    assert asset["direction"] == sections["interfaces"]["direction"]
+    assert asset["probe_allowed"] == sections["repos"]["probe_allowed"]
+    for key in ["owner", "blocker", "url", "language", "engine", "env", "kind", "protocol", "counterparty",
+                "scheduler", "declared_cadence", "reason"]:
+        assert asset[key] == {"type": "string"}, key
+    assert asset["section"]["enum"] == ASSET_SECTIONS
+    # every landscape field of every section is a field of the claim asset, and nothing else is
+    landscape_fields = {key for fields in sections.values() for key in fields} - {"access_evidence", "evidence"}
+    assert set(asset) == landscape_fields | {"section"}
 
 
 # ---------------------------------------------------------------------------
