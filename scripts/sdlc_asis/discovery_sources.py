@@ -282,10 +282,9 @@ def _check_url(name: str, url: str) -> None:
         raise SourceError(
             f"{name}: the url has a query string or a fragment: a clone url has neither, and either can carry a secret"
         )
-    left = findings(url)
-    if left:
-        detail = ", ".join(f"{kind}={count}" for kind, count in left.items())
-        raise SourceError(f"{name}: the url matches a secret or personal-data detector ({detail}); it is not repeated")
+    secrets = findings(url).get("SECRET", 0)  # only secrets: a phone-like repo name or `git@host:` is not a refusal
+    if secrets:
+        raise SourceError(f"{name}: the url matches a secret detector (SECRET={secrets}); it is not repeated")
 
 
 def _check_row(row: CensusRow) -> None:

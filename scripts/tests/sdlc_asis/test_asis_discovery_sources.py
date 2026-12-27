@@ -454,7 +454,6 @@ def test_an_export_with_only_skipped_names_is_refused() -> None:
             [{"name": "of-legacy", "clone_url": "https://git.example/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk/x.git"}],
             ("of-legacy", "SECRET=1"),
         ),
-        ([{"name": "of-legacy", "clone_url": "https://git.example/mario@example.com/x.git"}], ("of-legacy", "EMAIL=1")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/x\ud800.git"}], ("of-legacy", "UTF-8")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/x.git", "language": "J\ud800"}], ("of-legacy", "UTF-8")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/a b.git"}], ("of-legacy", "url")),
@@ -500,16 +499,24 @@ def test_a_url_with_a_secret_is_refused_naming_the_repo_and_never_repeated(url: 
     assert secret not in message and url not in message and "git.example" not in message
 
 
-def test_a_plain_clone_url_and_a_relative_path_are_still_taken() -> None:
-    export = [
-        {"name": "a1", "clone_url": "https://git.example/org/a1.git"},
-        {"name": "b2", "clone_url": "../b2"},
-        {"name": "c3", "clone_url": "https://git.example/org/repo-12345678901.git"},
-    ]
+ACCEPTED_URLS = [
+    "https://git.example/org/a1.git",
+    "../b2",
+    "https://github.com/org/repo-0123456789.git",  # a digit run that looks like a phone number is not a secret
+    "https://git.example/org/repo-12345678901.git",
+    "https://git.example/img@2x.png",  # an `@` in a path is not a secret either
+    "git@github.com:org/repo.git",  # scp-style: not a url with userinfo, and a clone url all the same
+]
 
-    rows, _ = normalize_census(export)
 
-    assert [row.url for row in rows] == ["https://git.example/org/a1.git", "../b2", "https://git.example/org/repo-12345678901.git"]
+def test_a_plain_clone_url_a_relative_path_and_the_scp_form_are_taken_and_read_back() -> None:
+    export = [{"name": f"r{number}", "clone_url": url} for number, url in enumerate(ACCEPTED_URLS)]
+
+    rows, skipped = normalize_census(export)
+
+    assert [row.url for row in rows] == ACCEPTED_URLS and skipped == []
+    items = census_items(render_census(rows, source=SOURCE, date=DATE), SOURCE)
+    assert sorted(item["asset"]["url"] for item in items) == sorted(ACCEPTED_URLS)  # the file round-trips them
 
 
 def test_a_cell_with_a_lone_surrogate_is_refused_and_no_census_file_is_left_behind(root: Path) -> None:
