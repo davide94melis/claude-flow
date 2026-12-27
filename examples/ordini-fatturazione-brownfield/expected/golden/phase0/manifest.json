@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "repos": [
+    {
+      "id": "of-legacy",
+      "commit_pin": "11c42e5c51b73770ab26d39bc08ffcb94642c618"
+    }
+  ],
+  "card_hashes": {
+    "as-is/discovery/assessment.en.md": "286e33181716ee991f673ab519d4f7a421742add735114fa4e84211f4ff42e2f",
+    "as-is/discovery/assessment.md": "7ed04d367316120329dc7cde133fdab512f165ae49946293daee7044e5ca37b5",
+    "as-is/discovery/landscape.yaml": "b30b6ac6d5e7b34e5830724a2d0e5d605535474ce9a1d58d572c008d5194bd82",
+    "as-is/discovery/risks.md": "f4a3a5ad0b5ed298da81f0911a41ed8c5ec16af6d274170dea6ba44e858ac0d6"
+  },
+  "discovery": {
+    "landscape": "as-is/discovery/landscape.yaml",
+    "landscape_sha": "aae3f12d3853fdb62f49bcae56d99c4da5cdcb435e8c6867830836964ff37513",
+    "discovery_mode": "interview",
+    "declared_claims": 12,
+    "unverified_declared": 11
+  }
+}

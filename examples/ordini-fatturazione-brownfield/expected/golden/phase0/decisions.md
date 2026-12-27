@@ -1,0 +1,12 @@
+- 2026-11-21 · discovery · arch-neri-core · accepted · golden · create AS-ARCH-001 [criticality] Il cuore del sistema è il modulo Ordini.
+- 2026-11-21 · discovery · arch-galli-core · accepted · golden · create AS-ARCH-002 [criticality] Il cuore del sistema è la Fatturazione.
+- 2026-11-21 · discovery · arch-neri-fk · accepted · golden · create AS-ARCH-003 [architecture] Tutte le relazioni fra le tabelle sono chiavi esterne dichiarate.
+- 2026-11-21 · discovery · arch-galli-fk · accepted · golden · create AS-ARCH-004 [architecture] Nel database non c'è nessuna chiave esterna: le relazioni le tiene il codice.
+- 2026-11-21 · discovery · risk-galli-vat · accepted · golden · create AS-RISK-001 [risk] Con una partita IVA vuota il batch notturno si ferma.
+- 2026-11-21 · discovery · hist-runbook-cron · accepted · golden · create AS-HIST-001 [architecture] L'esportazione fatture gira alle 02:00.
+- 2026-11-21 · discovery · gap-b01-q-05 · accepted · golden · create AS-ARCH-005 [architecture] questa domanda è stata posta e nessuno ha saputo rispondere
+- 2026-11-21 · discovery · p-neri-out-of-scope-magazzino-as400 · accepted · golden · create AS-PERIM-001 [perimeter] MAGAZZINO_AS400 is out of scope: Gestito da un altro fornitore: il cliente ha chiesto di non leggerlo né toccarlo.
+- 2026-11-21 · discovery · p-p01-repos-of-legacy · accepted · golden · create AS-PERIM-002 [perimeter] Repo of-legacy is in the perimeter (access: granted).
+- 2026-11-21 · discovery · p-p01-databases-of-ora · accepted · golden · create AS-PERIM-003 [perimeter] Database OF_ORA is in the perimeter (access: pending).
+- 2026-11-21 · discovery · p-p01-interfaces-if-fatt-out · accepted · golden · create AS-PERIM-004 [perimeter] Interface IF_FATT_OUT is in the perimeter (access: pending).
+- 2026-11-21 · discovery · p-p01-batch-job-export-fatture · accepted · golden · create AS-PERIM-005 [perimeter] Batch JOB_EXPORT_FATTURE is in the perimeter (access: pending).

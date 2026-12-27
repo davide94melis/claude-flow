@@ -1,0 +1,147 @@
+{
+  "items": [
+    {
+      "key": "arch-neri-core",
+      "topic": "criticality",
+      "statement": "Il cuore del sistema è il modulo Ordini.",
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-20-architetto-neri.md",
+        "locator": "L16"
+      },
+      "said": "written",
+      "scope": {
+        "modules": [
+          "ordini"
+        ]
+      },
+      "criticality": 3
+    },
+    {
+      "key": "arch-galli-core",
+      "topic": "criticality",
+      "statement": "Il cuore del sistema è la Fatturazione.",
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-21-tech-lead-galli.md",
+        "locator": "L13"
+      },
+      "said": "read",
+      "scope": {
+        "modules": [
+          "fatturazione"
+        ]
+      },
+      "criticality": 3
+    },
+    {
+      "key": "arch-neri-fk",
+      "topic": "architecture",
+      "statement": "Tutte le relazioni fra le tabelle sono chiavi esterne dichiarate.",
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-20-architetto-neri.md",
+        "locator": "L31"
+      },
+      "said": "written",
+      "scope": {
+        "tables": [
+          "CLIENTI",
+          "ORDINI",
+          "FATTURE"
+        ]
+      }
+    },
+    {
+      "key": "arch-galli-fk",
+      "topic": "architecture",
+      "statement": "Nel database non c'è nessuna chiave esterna: le relazioni le tiene il codice.",
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-21-tech-lead-galli.md",
+        "locator": "L28"
+      },
+      "said": "read",
+      "scope": {
+        "tables": [
+          "CLIENTI",
+          "ORDINI",
+          "FATTURE"
+        ]
+      }
+    },
+    {
+      "key": "risk-galli-vat",
+      "topic": "risk",
+      "statement": "Con una partita IVA vuota il batch notturno si ferma.",
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-21-tech-lead-galli.md",
+        "locator": "L19"
+      },
+      "said": "read",
+      "scope": {
+        "modules": [
+          "batch",
+          "fatturazione"
+        ],
+        "capabilities": [
+          "esportazione-fatture"
+        ]
+      }
+    },
+    {
+      "key": "hist-runbook-cron",
+      "topic": "architecture",
+      "area": "HIST",
+      "statement": "L'esportazione fatture gira alle 02:00.",
+      "scope": {
+        "modules": [
+          "batch"
+        ],
+        "capabilities": [
+          "esportazione-fatture"
+        ]
+      },
+      "anchor": {
+        "file": "as-is/discovery/sources/runbook-esportazione-fatture.md",
+        "locator": "L9"
+      },
+      "quote": "L'esportazione fatture gira alle 02:00"
+    },
+    {
+      "key": "gap-b01-q-05",
+      "topic": "architecture",
+      "status": "gap",
+      "outcome": "asked-no-answer",
+      "session": "2026-11-20-architetto-neri",
+      "scope": {
+        "repos": [
+          "of-legacy"
+        ]
+      },
+      "anchor": {
+        "file": "as-is/discovery/questionnaire-B01.md",
+        "locator": "L13"
+      }
+    },
+    {
+      "key": "p-neri-out-of-scope-magazzino-as400",
+      "topic": "perimeter",
+      "asset": {
+        "section": "out_of_scope",
+        "id": "MAGAZZINO_AS400",
+        "reason": "Gestito da un altro fornitore: il cliente ha chiesto di non leggerlo né toccarlo."
+      },
+      "anchor": {
+        "file": "as-is/discovery/interviews/2026-11-20-architetto-neri.md",
+        "locator": "L34"
+      },
+      "said": "written"
+    }
+  ],
+  "groups": [
+    {
+      "group": "cg#fk-dichiarate",
+      "members": [
+        "arch-neri-fk",
+        "arch-galli-fk"
+      ]
+    }
+  ]
+}

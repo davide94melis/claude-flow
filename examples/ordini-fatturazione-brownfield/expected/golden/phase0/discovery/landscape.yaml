@@ -1,0 +1,47 @@
+perimeter:
+  discovery_mode: "interview"
+  revalidated_at: "2026-11-21"
+  declared_by:
+    kind: "person"
+    role: "solution-architect"
+    date: "2026-11-20"
+  repos:
+    - id: "of-legacy"
+      access: "granted"
+      owner: "team-ordini-fatturazione"
+      probe_allowed: false
+      access_evidence: "f#d209a361"
+      url: "../of-legacy"
+      commit_pin: "11c42e5c51b73770ab26d39bc08ffcb94642c618"
+      language: "java"
+  databases:
+    - id: "OF_ORA"
+      access: "pending"
+      owner: "team-dba"
+      blocker: "L'utenza di sola lettura sul catalogo Oracle non è ancora stata rilasciata: la richiesta è aperta presso il DBA."
+      probe_allowed: false
+      engine: "oracle"
+      env: "produzione"
+  interfaces:
+    - id: "IF_FATT_OUT"
+      access: "pending"
+      owner: "team-ordini-fatturazione"
+      blocker: "Nessun contatto ancora con lo studio contabile: il tracciato è noto solo dal codice."
+      probe_allowed: false
+      kind: "file-exchange"
+      protocol: "sftp-fixed-width"
+      direction: "outbound"
+      counterparty: "STUDIO-CONTABILE"
+      env: "produzione"
+  batch:
+    - id: "JOB_EXPORT_FATTURE"
+      access: "pending"
+      owner: "team-ordini-fatturazione"
+      blocker: "Il crontab di produzione non è stato ancora letto: la cadenza viene solo dal runbook."
+      probe_allowed: false
+      scheduler: "cron"
+      declared_cadence: "02:00 ogni notte (dal runbook del 2017)"
+  out_of_scope:
+    - id: "MAGAZZINO_AS400"
+      reason: "Gestito da un altro fornitore: il cliente ha chiesto di non leggerlo né toccarlo."
+      evidence: "f#c8dc2739"
