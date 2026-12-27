@@ -49,6 +49,7 @@ from typing import Any, Callable, Iterator, NamedTuple
 import yaml
 
 from .config import CHECKOUTS_DIR_KEY
+from .discovery_landscape import stale_reason
 from .ledger import Row, project_last_rev, read_jsonl, revision_errors
 from .repos import RepoError, RepoSnapshot, snapshot_for
 from .schemas import validate_document
@@ -675,6 +676,23 @@ def _manifest_violations(
     return found
 
 
+def _landscape_stale_violations(
+    layout: _Layout, claims: list[Row] | None, facts: dict[str, dict] | None
+) -> list[Violation]:
+    """LANDSCAPE_STALE (DP03-3): ``landscape.yaml`` is not the render of the perimeter claims.
+
+    Skipped, like any rule whose input is unreadable, without the ledger, the facts or the landscape text.
+    """
+    if claims is None or facts is None:
+        return []
+    try:
+        text = _read_text(layout.root / LANDSCAPE_PATH, YAML)
+    except _Unreadable:
+        return []
+    reason = stale_reason(text, project_last_rev(claims).values(), facts)
+    return [Violation(LANDSCAPE_STALE, LANDSCAPE_PATH, reason)] if reason else []
+
+
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
@@ -755,6 +773,7 @@ def check_project_report(
         found += _claim_violations(claims, facts)
     if facts is not None and landscape is not _UNREADABLE:
         found += _landscape_citation_violations(layout, landscape, facts)
+    found += _landscape_stale_violations(layout, claims, facts)
     found += _manifest_violations(layout, manifest, landscape, claims)
     found += _repo_set_violations(local, landscape)
     violations = sorted(set(found), key=lambda violation: (violation.where, violation.code, violation.message))
