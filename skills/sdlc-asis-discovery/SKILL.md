@@ -70,7 +70,24 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 
 Exit 1 = violazioni: mostrale all'umano e fermati.
 
-**2. Nessun altro passo, per ora.** I comandi della fase non esistono ancora. Quando ci sarà un passo `apply`, offrirà sempre anche `--accept none` (l'umano respinge tutte le proposte: il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`).
+**2. I comandi della fase.** Il blocco elenca, nell'ordine della fase, ogni comando del contratto (`templates/asis/phases/discovery.json`) con le sue opzioni; i passi che li usano, i gate e i prerequisiti li scrive il piano che implementa la fase. Il passo `apply` offrirà sempre anche `--accept none` (l'umano respinge tutte le proposte: il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`). Il testo di un turno d'intervista non si passa mai in un argomento fra doppi apici: si scrive in un file e si usa `--question-file`/`--answer-file`.
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-questionnaire "$CTX_ROOT" --batch <lotto> --block <core|perimeter> --date <YYYY-MM-DD> --to "<destinatari>"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-source "$CTX_ROOT" --kind <legacy|authorization> --slug <slug> --title "<titolo>" --date <YYYY-MM-DD> --file <file>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-answers "$CTX_ROOT" --batch <P01> --md <modulo.md> --role <ruolo> --name "<nome>" --date <YYYY-MM-DD>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-session-open "$CTX_ROOT" --role <ruolo> --name "<nome>" --date <YYYY-MM-DD>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-session-append "$CTX_ROOT" --session <sessione> --question-file <domanda.txt> --answer-file <risposta.txt>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-session-close "$CTX_ROOT" --session <sessione> --minutes <minuti>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-outcomes "$CTX_ROOT" --batch <lotto> --outcomes "$CTX_ROOT/as-is/.work/discovery/outcomes-<lotto>.json"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-census "$CTX_ROOT" --source <fonte> --export <export.json> --date <YYYY-MM-DD>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-conflicts "$CTX_ROOT"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-propose "$CTX_ROOT"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/discovery/proposals.json" --by "<chi decide>" --accept <all|none|ID,ID>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-render "$CTX_ROOT"
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-gate "$CTX_ROOT"
+```
 
 **3. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
 

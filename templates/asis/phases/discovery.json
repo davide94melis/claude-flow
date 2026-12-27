@@ -5,11 +5,34 @@
   "slash": "/sdlc-asis-discovery",
   "label": "fase 0 as-is",
   "commands": [
-    "validate"
+    "discovery-questionnaire",
+    "discovery-source",
+    "discovery-answers",
+    "discovery-session-open",
+    "discovery-session-append",
+    "discovery-session-close",
+    "discovery-outcomes",
+    "discovery-census",
+    "discovery-conflicts",
+    "discovery-propose",
+    "validate",
+    "apply",
+    "discovery-render",
+    "discovery-gate"
   ],
   "work_dir": "as-is/.work/discovery/",
   "entry": [],
-  "exit": [],
-  "gate": false,
+  "exit": [
+    "as-is/discovery/landscape.yaml",
+    "as-is/discovery/assessment.md",
+    "as-is/discovery/assessment.en.md",
+    "as-is/discovery/risks.md",
+    "as-is/claims.jsonl",
+    "as-is/evidence.ndjson",
+    "as-is/decisions.md",
+    "as-is/egress-log.jsonl",
+    "as-is/manifest.json"
+  ],
+  "gate": true,
   "graph_layer": null
 }
