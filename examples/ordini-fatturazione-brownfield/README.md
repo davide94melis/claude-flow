@@ -33,8 +33,8 @@ input al filtro egress.
 
 ## Golden
 
-`expected/golden/` e' il **golden deterministico** delle fasi 1 e 3 sul demo (DP21): le uscite
-di `sdlc-asis.py scan` e `backend-extract` che non dipendono dal modello, congelate byte per byte.
+`expected/golden/` e' il **golden deterministico** delle fasi 0, 1 e 3 sul demo (DP21): le uscite
+di `sdlc-asis.py scan`, `backend-extract` e dei comandi `discovery-*` che non dipendono dal modello, congelate byte per byte.
 Anche questa cartella **non va mai data alle skill**.
 
 | Cartella | Contenuto |
@@ -64,12 +64,28 @@ e `backend-extract`, ognuno come sottoprocesso del launcher (nessun `-I`, cwd te
 Una rigenerazione conserva le righe gia' registrate di `REVIEW.md`: rileggi a mano ogni file il cui
 contenuto e' cambiato prima di marcarlo `reviewed`.
 
-**Cosa verifica il test** (`scripts/tests/context/test_ctx_pilot_golden.py`): ogni file golden e' uguale a quello di una
+La fase 0 ha il proprio script, che scrive solo `phase0/` e le righe `phase0/` di `REVIEW.md` (`regen_golden.py`
+rigenera `phase1/` e `phase3/`):
+
+```
+python plugins/sdlc-suite/examples/ordini-fatturazione-brownfield/regen_golden_discovery.py
+```
+
+Toglie dal demo costruito il ledger, il manifest e il landscape scritti a mano e li riscrive con i comandi
+`discovery-*` dalle trascrizioni del demo e dagli ingressi di `phase0-input/` (scritti a mano, mai rigenerati);
+la sequenza sta nell'intestazione dello script.
+
+**Cosa verifica il test** (`scripts/tests/context/test_ctx_pilot_golden.py` per le fasi 1 e 3,
+`scripts/tests/context/test_ctx_discovery_golden.py` per la fase 0): ogni file golden e' uguale a quello di una
 corsa fresca (se differisce, il messaggio stampa la prima riga diversa e il comando qui sopra), e le trappole
 semantiche reggono sulle uscite fresche: il churn a 90 giorni (Fatturazione 40, Ordini 3) e i verdetti T-DISC-01/02,
 Ordini che sale di 2 posti nel ranking B, `LegacyCsvFormatter` unico candidato dead code con rischio di riflessione
 alto (T-BE-02), `emettiFattura` in un'unica transazione (T-BE-07), il job `run-export.sh` a `0 23 * * 1-5`
 (T-BAT-01), il grafo senza archi pendenti, `validate` a OK e la copia nascosta di T-BE-09 redatta nel payload.
+
+Per la fase 0, `test_ctx_discovery_golden.py` verifica anche che i 7 claim del demo tornino byte per byte, che il
+landscape generato sia uguale a quello scritto a mano, che `validate` sia a OK e che l'`exit` del contratto della
+fase sia onesto.
 
 Nota di lettura: `extraction-report.json` riporta `calls.unresolved: 1`; e' il `Class.forName(DRIVER)` di
 `DbConnectionFactory` (il driver JDBC, una classe di libreria, non del progetto) ed e' irrisolto per costruzione:
