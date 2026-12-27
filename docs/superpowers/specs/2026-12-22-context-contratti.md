@@ -236,7 +236,7 @@ Il documento non decide il resto di `impact`: verso di attraversamento per `rel`
 |---|---|---|---|
 | (02) fase 1 | `cli_scan.py` | `repos`, `scan`, `select` | `as-is/.work/scan/` |
 | (02) fase 3 | `cli_backend.py` | `backend-extract`, `backend-prepare`, `backend-ingest` | `as-is/.work/backend/` |
-| 03 | `cli_discovery.py` | `discovery-*` (i suffissi li sceglie il piano 03) | `as-is/.work/discovery/` |
+| 03 | `cli_discovery.py` | `discovery-questionnaire`, `discovery-session-open`, `discovery-session-append`, `discovery-session-close`, `discovery-outcomes`, `discovery-answers`, `discovery-source`, `discovery-census`, `discovery-conflicts`, `discovery-propose`, `discovery-render`, `discovery-gate` | `as-is/.work/discovery/` |
 | 04a | `cli_db.py` | `db-extract` (+ `db-prepare`, `db-ingest`) | `as-is/.work/db/` |
 | 04b | `cli_frontend.py` | `frontend-extract` (+ `frontend-prepare`, `frontend-ingest`) | `as-is/.work/frontend/` |
 | 04c | `cli_integrations.py` | `integrations-extract` (+ `integrations-prepare`, `integrations-ingest`) | `as-is/.work/integrations/` |
@@ -245,6 +245,12 @@ Il documento non decide il resto di `impact`: verso di attraversamento per `rel`
 | 05 | `cli_impact.py` | `impact` | nessuna |
 | 06 | `cli_status.py` | `status` | nessuna |
 
+- **La fase 0 è costruita** (piano 03). I dodici `discovery-*` sono quelli della tabella, e `RENDERERS["discovery"]` rende `landscape.yaml`, `assessment.md`, `assessment.en.md` e `risks.md` dopo ogni `apply` della fase. Non ha una metà LLM: l'intervista la conduce la skill, e il codice scrive solo ciò che si rigioca. Che cosa trovano nel ledger e nei file le altre fasi:
+  - **Il claim di perimetro** [la spec tace, deciso qui; DP03-1]. La spec vuole `landscape.yaml` come proiezione dei claim (§4.2b), con access, blocker e owner presi dal claim, ma il claim è chiuso e non ha dove portarli. Un claim con `topic: perimeter` porta quindi la proprietà `asset` (`section` fra `repos, databases, interfaces, batch, out_of_scope`, `id`, e i campi del landscape), ammessa e obbligatoria solo con quel topic; `asset.id` è l'etichetta del landscape (§1), e `access_evidence` ed `evidence` di un `out_of_scope` si ricavano dai fatti del claim. Ha sempre `scope: {}`, che `discovery-propose` garantisce (lo schema del claim no). **Per chi legge il ledger (04d, 04e)**: un claim di perimetro non interseca nessuna slice né nessun artefatto, nessuna fase lo giudica e resta `declared`; per sapere che cosa è nel perimetro si legge `asset` (o `landscape.yaml`), non lo `scope`. Gli altri claim `declared` della fase 0 (`architecture`, `criticality`, `risk`, `history`) portano lo `scope` di ciò che dicono; un gap può non averlo (R12).
+  - **L'intestazione di `landscape.yaml`** [la spec tace, deciso qui; DP03-3]. Con almeno un claim di perimetro il file lo rende il codice dai claim: `discovery_mode` è `interview` se un fatto di un claim di perimetro ha estrattore `interview`, altrimenti `legacy-doc`, altrimenti `degraded-3` (i fatti di un'autorizzazione sotto `as-is/discovery/authorizations/` non contano); `declared_by` è la proiezione del claim `person` più vecchio, o del `document` più vecchio, o `{kind: none, reason: no-interlocutor}` in `degraded-3`; `revalidated_at` è la data più recente fra quelle dei claim di perimetro. Una modifica a mano è la violazione `LANDSCAPE_STALE`, che `validate` e `scan` riportano. Senza claim di perimetro il file non si tocca: il landscape scritto a mano del demo resta com'è.
+  - **Un gap mai posto** [la spec tace, deciso qui; DP03-5]. La spec dà la frase e l'ancora (la riga della domanda in `questionnaire-<batch>.md`), non che fatto regge una domanda che nessuno ha fatto. Un gap `not-asked-no-interlocutor` ha `declared_by: {kind: none, reason: no-interlocutor}` e un fatto `census`/`static-read`/`1.0`; un `asked-no-answer` ha la persona della sessione e un fatto `interview`/`stakeholder-declared`/`0.3`. Il `topic` del gap è quello della domanda e mai `criticality`, che farebbe risultare «calcolabile» il ranking B. Sono le domande che la fase 7 porta all'esperto.
+  - **Le chiavi del censimento** [la spec tace, deciso qui; DP03-11]. Il gradino ③ ha bisogno dell'organizzazione e di un token: stanno in `.sdlc-local.json` come `asis_census_org_url` e `asis_census_token_env` (il **nome** della variabile d'ambiente, mai il token), e **le legge solo la skill** (`grep -oP`), mai un modulo del pacchetto.
+  - **`docx_text.py`** [R03-87]. `sdlc_asis/docx_text.py` legge un `.docx` con la sola libreria standard (`docx_blocks`: titoli, paragrafi e tabelle in ordine di lettura) e rifiuta ciò che non sa leggere nominando il file. **È disponibile** alla fase 7 (04e), per rileggere un DOCX compilato da un esperto sul canale CLARIFY; **non è richiesto** da nessun contratto. Se un piano lo rende un requisito di 04e, è un punto di questo documento da cambiare, con il consenso della corsia B e la riga `Consenso: <chi>, <data>` (§6).
 - **Le metà LLM** delle fasi 2-7 aggiungono `<fase>-prepare` e `<fase>-ingest` sopra `sdlc_asis/bridge_common.py`:
   - il modulo espone `PhaseBridge` (la configurazione immutabile della fase), `read_args`, `check_citation`, `CitedSources`, `ingest_document` e `log_cost` (nomi fissati dal Task 6 del piano 02b); `bridge.py`, la fase 3, è il consumatore di riferimento;
   - **che cosa è comune e che cosa no** [ruling R91 del piano 02b]. Le primitive (`PhaseBridge`, `read_args`, `check_citation`, `CitedSources`, `log_cost`) servono a ogni metà LLM. `ingest_document` no: è il percorso **a forma di regola**. Del risultato legge solo `rules` (given/when/then) e `verdicts`, e crea sempre claim `kind: design-recovery`, `status: inferred`, con `scope {repos, modules}` e un blocco `behavior`; `PhaseBridge` non ha un campo per cambiare nulla di questo (`area_of` dà solo l'area dell'id del claim). Una metà LLM che nomina stati o capability, classifica interfacce o scrive frasi EARS non produce regole citate dal codice: scrive il proprio `<fase>-ingest` sopra le primitive, con un proprio costruttore di claim (e le proprie chiavi di `scope`: `screens`, `interfaces`, `capabilities`);
@@ -260,7 +266,7 @@ Il documento non decide il resto di `impact`: verso di attraversamento per `rel`
 
 | Fase | Cartella sotto `as-is/` | Aggiunte a ciò che dice la spec |
 |---|---|---|
-| 0 | `discovery/` | nessuna |
+| 0 | `discovery/` | i `.docx` del questionario e dell'assessment (`pandoc`, solo nella skill) stanno sotto `as-is/.work/discovery/` e non si committano: derivano dai `.md` |
 | 1 | radice (`inventory.jsonl`, `slice-plan.md`) e `scan/<repo_id>/` | `scan/extraction-report.json` e `graph/layers/scan.frontier.csv` (§4) |
 | 2 | `db/` | `db/extraction-report.json` (§1, §4) e `graph/layers/db.frontier.csv` (§4) |
 | 3 | `be/`, e `graph/` per i CSV del grafo | `edges` nel report di estrazione (che esiste già) e `graph/layers/backend.frontier.csv` (§4) |
@@ -314,6 +320,8 @@ Punti dove un commit `core:` della corsia B è **prevedibile**, da chiedere pres
 
 **Le altre chiavi di `scope`.** I claim con solo `tables`, `endpoints`, `screens` o `capabilities` seguono la regola generica della spec (§4.1, riga 189): ogni fase costruisce la propria selezione leggendo la chiave che le compete. Sono 04a per `tables`, 04b per `screens` ed `endpoints`, 04d per `capabilities`. Oggi nessuna fase le legge e quei claim restano `declared`.
 
+**I claim di perimetro non hanno uno `scope`.** Un claim `topic: perimeter` (fase 0, piano 03) ha `scope: {}`: non rientra in nessuna delle selezioni qui sopra e nessuna fase lo giudica, quindi resta `declared`, e il manifest lo conta fra i `declared_claims` e gli `unverified_declared` (DP03-17). Chi deve sapere che cosa c'è nel perimetro legge il campo `asset` del claim (§5) o `landscape.yaml`. La «precisione dell'intervista» di `COVERAGE.md` (piano 07) deve quindi escludere `topic: perimeter`.
+
 Esempi sul demo: `AS-ARCH-003` e `AS-ARCH-004` hanno `scope.tables` e basta, quindi spettano alla selezione di 04a. Nessun claim del demo ha `scope.interfaces` né `scope.jobs` (i sette claim di `specs/as-is/claims.jsonl` hanno `modules`, `tables`, `repos` o `capabilities`), quindi nulla cambia per loro. Esempio costruito, non nel demo: un claim con `scope: {interfaces: ["IF_FATT_OUT"]}` va alla fase 5; uno con `scope: {jobs: ["cron:run-export.sh"]}` resta alla fase 3.
 
 ---
@@ -365,5 +373,9 @@ Per chi vuole riverificare il documento contro la spec senza rileggerlo tutto.
 | Quale `edges.csv` del test di §8 | non qualifica il file: il documento lo **interpreta** come il file dello strato | §4 |
 | Nomi dei sottocomandi, `<fase>-prepare` / `<fase>-ingest` | nessun nome di sottocomando | §5 |
 | Cartelle di lavoro `as-is/.work/<fase>/` | non previste | §5 |
+| Campi di un asset di perimetro nel claim | la spec vuole `landscape.yaml` come proiezione dei claim (§4.2b), con access, blocker e owner presi dal claim, ma il claim è chiuso e non ha dove portarli | §5 |
+| Intestazione di `landscape.yaml` ricavata dai claim | la spec dà i valori di `discovery_mode` e `declared_by`, non come ricavarli dai claim di perimetro | §5 |
+| Fatto di un gap mai posto | la spec dà la frase e l'ancora (la riga della domanda), non che fatto regge una domanda che nessuno ha fatto | §5 |
+| Dove stanno organizzazione e token del censimento | il gradino ③ dice solo «fonti esterne alla codebase» (§4.2, riga 282), non dove stanno le chiavi né chi le legge | §5 |
 | Ripartizione dei claim fra le fasi | la riga 189 (§4.1) non ripartisce: il §7 **restringe** | §7 |
 | Corsie, atterraggio, golden, `REVIEW.md` | processo del team, fuori dalla spec | §6, §8, §9 |

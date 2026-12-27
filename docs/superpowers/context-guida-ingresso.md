@@ -9,11 +9,11 @@ La fase CONTEXT costruisce un motore **brownfield «as-is»**: legge il codice d
 
 - La spec è [`specs/2026-09-15-brownfield-asis-design.md`](specs/2026-09-15-brownfield-asis-design.md) (Rev. 4.1). Le sezioni che servono subito: §3 (le decisioni), §4.1 (i contratti dati e i sette invarianti), §4.2 (la tabella delle fasi).
 - L'indice dei piani è [`plans/2026-12-19-context-00-indice.md`](plans/2026-12-19-context-00-indice.md): contenuto, dipendenze, corsia e stato di ogni piano.
-- Già fatto: il piano 01 (base: schemi, validatore, codebase demo), il 02 (pilota: le fasi 1 e 3) e il 02b (il preludio che rende possibili le due corsie, e di cui questa guida è l'ultimo pezzo). Da fare: i piani 03-07.
+- Già fatto: il piano 01 (base: schemi, validatore, codebase demo), il 02 (pilota: le fasi 1 e 3), il 02b (il preludio che rende possibili le due corsie, e di cui questa guida è l'ultimo pezzo) e il 03 (la fase 0, `sdlc-asis-discovery`). Da fare: i piani 04-07.
 
 | Fase | Skill | Che cosa fa | Piano | Corsia |
 |---|---|---|---|---|
-| 0 | `sdlc-asis-discovery` | intervista e `landscape.yaml`, il perimetro | 03 | A |
+| 0 | `sdlc-asis-discovery` | intervista e `landscape.yaml`, il perimetro | 03 (costruita) | A |
 | 1 | `sdlc-asis-scan` | inventario, grafo grezzo, `slice-plan.md` | 02 (costruita) | A |
 | 2 | `sdlc-asis-db` | schema, relazioni, matrice CRUD | 04a | A |
 | 3 | `sdlc-asis-backend` | simboli, grafo, regole di business, job | 02 (costruita) | A |
@@ -87,11 +87,12 @@ Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha
 - `cliutil.py` raccoglie ciò che i moduli di comando hanno in comune (codici d'uscita `EXIT_*`, `add_project_arguments`, `date_arg`, `slices_arg`, `one_line`, `paths`, `not_a_directory`). Il suo nome non comincia per `cli_` di proposito, e un modulo di comando non importa mai `__main__`.
 - `cli_scan.py` registra `repos`, `scan` e `select` (fase 1).
 - `cli_backend.py` registra `backend-extract`, `backend-prepare` e `backend-ingest` (fase 3) ed espone `RENDERERS["backend"]`. È il modulo di comando di riferimento.
+- `cli_discovery.py` registra i dodici comandi della fase 0 (`discovery-questionnaire`, `discovery-session-open`, `discovery-session-append`, `discovery-session-close`, `discovery-outcomes`, `discovery-answers`, `discovery-source`, `discovery-census`, `discovery-conflicts`, `discovery-propose`, `discovery-render` e `discovery-gate`) ed espone `RENDERERS["discovery"]`.
 - `phases.py` carica e valida i contratti di fase `templates/asis/phases/<fase>.json`: `PHASE_ORDER`, `load_contracts`, `validate_contract`. Un contratto dice come si chiama la fase, quali comandi la guidano, la cartella di lavoro, i file di ingresso e di uscita, se ha un gate umano e quale strato del grafo scrive. I test delle skill lo leggono oggi; il conductor lo leggerà. `validate_contract` rifiuta anche un `exit` che elenca un file della cartella di lavoro (scratch, mai un'uscita), per ogni contratto. Il test `scripts/tests/context/test_ctx_phase_outputs.py` tiene onesti gli `exit`: ogni file che il replay del pilota scrive sotto `as-is/` deve stare in un contratto (tranne `.work/`, `discovery/` e le misure per repo `scan/<repo>/<pin>-<versione>.tsv`) e ogni `exit` delle fasi rigiocate (scan, backend) deve esistere dopo il replay. **Ogni fase nuova lo tiene verde**: le sue uscite compaiono nel replay (si aggiunge il suo passo a `post_phase3.build` e la fase a `REPLAYED_PHASES`) oppure in una corsa golden propria, con un test gemello del secondo controllo.
 
 **Contratti dati e ledger**
 
-- `schemas.py` carica gli schemi JSON di `templates/asis/` (`claim`, `evidence`, `landscape`, `manifest`, `phase`) e valida un documento (`validate_document`).
+- `schemas.py` carica gli schemi JSON di `templates/asis/` (`claim`, `evidence`, `landscape`, `manifest`, `phase`, `discovery-items`) e valida un documento (`validate_document`).
 - `spans.py` normalizza il testo (UTF-8 senza BOM, fine riga LF), calcola l'hash di uno span e l'id di un fatto, che deriva dall'ancoraggio `source_file` + `locator` + `span_sha256`.
 - `ledger.py` legge `claims.jsonl` e proietta l'ultima revisione di ogni claim; controlla che le revisioni vadano solo in avanti.
 - `rules.py` è la validazione fra file di un progetto as-is (`check_project`): ogni claim cita solo fatti di `evidence.ndjson`, ogni fatto è ancorato a uno span che esiste e ha l'hash registrato, manifest e landscape sono coerenti. Un errore atteso diventa una violazione, non un'eccezione.
@@ -105,6 +106,20 @@ Più `__init__.py`, che contiene solo la docstring del pacchetto. Ogni modulo ha
 - `java.py` è il parser Java del motore `regex`: tipi, metodi e campi di un file, con righe esatte.
 - `inventory.py` costruisce l'inventario della fase 1: una riga per file del perimetro (linguaggio, ruolo, modulo, LOC, complessità, churn a 90 giorni).
 - `importgraph.py` costruisce il grafo grezzo della fase 1: un nodo `file` per riga d'inventario e archi `IMPORTS` con `confidence`.
+
+**Fase 0, discovery**
+
+La skill è `skills/sdlc-asis-discovery/SKILL.md`; la guida alla conduzione dell'intervista è `templates/asis/discovery/conduzione.md`. Nessun modulo fa rete né chiama un modello.
+
+- `discovery_landscape.py` rende `landscape.yaml` come **proiezione dei claim** `topic: perimeter` (`project_landscape`, e `dump_landscape` con un emettitore scritto a mano, quindi byte stabili) e ha la regola `LANDSCAPE_STALE` (`stale_reason`): il landscape deve essere il render dei claim. `apply` non confronta quella regola prima e dopo (`writer.RENDERED_AFTER_APPLY`), perché il renderer la rigenera subito dopo.
+- `discovery_questionnaire.py` genera il questionario del nucleo comune (un file per batch, esiti `pending`), ne scrive gli esiti e produce gli item dei gap. Il banco delle domande è `templates/asis/discovery/questions.json`.
+- `discovery_transcript.py` scrive la trascrizione di un'intervista: si appende soltanto, con domanda e risposta redatte, e la riga citata da un fatto non cambia mai.
+- `discovery_answers.py` rende e legge il modulo di perimetro (blocco 1): `parse_form`, le risposte canoniche `answers-<batch>.md` e gli item di perimetro. Un DOCX compilato lo legge con `docx_text.py`.
+- `docx_text.py` legge un `.docx` con la sola libreria standard (`docx_blocks`: titoli, paragrafi e tabelle in ordine di lettura), con limiti di dimensione e senza mai scartare del testo in silenzio. È autonomo e riusabile: è disponibile alle altre fasi, non è richiesto da nessuna (contratti §5).
+- `discovery_sources.py` salva i documenti legacy e le autorizzazioni (il testo redatto, mai l'originale) e normalizza il censimento da un export; la rete la fa solo la skill.
+- `discovery_propose.py` trasforma i file di item (`as-is/.work/discovery/items-*.json`, schema `discovery-items`) in proposte: è l'unico modo in cui la fase 0 arriva al ledger, poi `apply`.
+- `discovery_conflicts.py` calcola le coppie candidate di un `conflict_group` (`conflict_candidates`); `discovery_propose.py` lo riesporta.
+- `discovery_render.py` rende `assessment.md`, `assessment.en.md` e `risks.md`; `render_discovery` è il renderer che dopo ogni `apply` della fase riscrive anche `landscape.yaml` e rinfresca il manifest.
 
 **Fase 1, scan**
 
