@@ -149,6 +149,15 @@ def refused(result: Run) -> Run:
     return result
 
 
+def closed(result: Run) -> int:
+    """A closed gate: rc 1, the violations on stdout (the last line counts them) and ONE ``error:`` line on stderr."""
+    assert result.code == 1, f"rc {result.code}\nstdout: {result.out}\nstderr: {result.err}"
+    counted = re.fullmatch(r"(\d+) violation\(s\)", result.lines[-1])
+    assert counted is not None and "OK" not in result.lines, result.out
+    assert result.err.splitlines() == [f"error: the perimeter gate is closed: {counted.group(1)} violation(s)"], result.err
+    return int(counted.group(1))
+
+
 def copy_of(base: Path, tmp_path: Path) -> Project:
     shutil.copytree(base, tmp_path / "copy")
     return Project(tmp_path / "copy")
@@ -381,15 +390,17 @@ def test_the_gate_refuses_a_project_with_no_landscape(project: Project) -> None:
 
 def test_the_gate_asks_for_asis_repos_when_the_key_is_missing(after_round_one: Project) -> None:
     result = after_round_one.run("discovery-gate")
-    assert result.code == 1 and '"asis_repos": "of-legacy"' in result.lines and "OK" not in result.lines
+    assert closed(result) == 1 and '"asis_repos": "of-legacy"' in result.lines
+    assert any(line.startswith("ASIS_REPOS_MISSING ") for line in result.lines)
     after_round_one.write(".sdlc-local.json", '{"interaction_language": "it"}\n')
     again = after_round_one.run("discovery-gate")
-    assert again.code == 1 and '"asis_repos": "of-legacy"' in again.lines
+    assert closed(again) == 1 and '"asis_repos": "of-legacy"' in again.lines
 
 
 def test_the_gate_passes_when_asis_repos_is_the_repo_set_of_the_landscape(after_round_one: Project) -> None:
     after_round_one.write(".sdlc-local.json", '{"asis_repos": "of-legacy"}\n')
-    assert ok(after_round_one.run("discovery-gate")).lines == ["OK"]
+    passed = ok(after_round_one.run("discovery-gate"))
+    assert passed.lines == ["OK"] and passed.err == ""
     elsewhere = after_round_one.put("other-local.json", '{"asis_repos": "of-legacy"}\n')
     assert ok(after_round_one.run("discovery-gate", "--sdlc-local", elsewhere)).lines == ["OK"]
 
@@ -397,9 +408,41 @@ def test_the_gate_passes_when_asis_repos_is_the_repo_set_of_the_landscape(after_
 def test_the_gate_reports_a_diverging_repo_set_with_the_line_to_use(after_round_one: Project) -> None:
     after_round_one.write(".sdlc-local.json", '{"asis_repos": "of-legacy,of-other"}\n')
     result = after_round_one.run("discovery-gate")
-    assert result.code == 1
+    assert closed(result) == 1
     assert any(line.startswith("REPO_SET_DIVERGENCE ") for line in result.lines)
     assert '"asis_repos": "of-legacy"' in result.lines
+    assert not any(line.startswith("ASIS_REPOS_MISSING ") for line in result.lines)
+
+
+def test_an_asis_repos_that_is_not_a_string_is_a_divergence_and_not_also_a_missing_key(
+    after_round_one: Project,
+) -> None:
+    after_round_one.write(".sdlc-local.json", '{"asis_repos": ["of-legacy"]}\n')
+    result = after_round_one.run("discovery-gate")
+    assert closed(result) == 1  # one violation, not two: the key is there, it is just not a string
+    assert any(line.startswith("REPO_SET_DIVERGENCE ") for line in result.lines)
+    assert not any(line.startswith("ASIS_REPOS_MISSING ") for line in result.lines)
+    assert '"asis_repos": "of-legacy"' in result.lines
+
+
+FORM_P03_REPO = """# Questionario P02: perimetro e accessi
+
+## repos
+| id | url | commit_pin | language | owner | access | probe_allowed | blocker | authorization | said |
+|---|---|---|---|---|---|---|---|---|---|
+| a-tools | https://git.example.org/acme/a-tools.git |  | python | Neri | pending | false | in attesa |  | told |
+"""
+
+
+def test_the_gate_line_lists_every_repo_sorted_and_joined_by_commas(after_round_one: Project) -> None:
+    answer(after_round_one, "P02", FORM_P03_REPO)
+    propose(after_round_one)
+    apply_all(after_round_one, date="2026-12-03")
+    assert [repo["id"] for repo in landscape_of(after_round_one)["repos"]] == ["a-tools", "of-legacy"]
+    result = after_round_one.run("discovery-gate")
+    assert closed(result) == 1 and '"asis_repos": "a-tools,of-legacy"' in result.lines  # no space after the comma
+    after_round_one.write(".sdlc-local.json", '{"asis_repos": "of-legacy, a-tools"}\n')
+    assert ok(after_round_one.run("discovery-gate")).lines == ["OK"]  # the order in the file does not matter
 
 
 def test_the_gate_reports_a_landscape_edited_by_hand_as_stale(after_round_one: Project) -> None:
@@ -408,7 +451,7 @@ def test_the_gate_reports_a_landscape_edited_by_hand_as_stale(after_round_one: P
     assert "Neri" in text
     after_round_one.write(LANDSCAPE, text.replace("Neri", "Verdi"))
     result = after_round_one.run("discovery-gate")
-    assert result.code == 1 and "OK" not in result.lines
+    assert closed(result) >= 1
     assert any(line.startswith("LANDSCAPE_STALE ") for line in result.lines)
 
 

@@ -46,7 +46,8 @@ below); 2 wrong arguments or a ``project_root`` that is not a directory. The tex
   proposals file of this phase).
 * ``discovery-gate [--sdlc-local PATH]`` is the gate of the phase: ``OK`` and 0, or the violations and 1. It needs a
   landscape that is not stale and an ``asis_repos`` that names its repos; when that key is missing or diverges it
-  prints the line to add to ``.sdlc-local.json``.
+  prints the line to add to ``.sdlc-local.json``. The violations and that line are on stdout; a closed gate also
+  writes ``error: the perimeter gate is closed: <N> violation(s)`` on stderr, like every command that exits 1.
 
 ``RENDERERS`` registers ``render_discovery`` for the phase ``discovery``: ``apply`` runs it after the proposals file of
 this phase, whatever was accepted.
@@ -560,16 +561,19 @@ def _gate(args: argparse.Namespace, root: Path) -> int:
     blocking = [v for v in check_project_report(root, explicit).violations if _blocks_the_phase(v)]
     for violation in blocking:
         print(f"{violation.code} {violation.where}: {one_line(violation.message)}")
-    missing = "asis_repos" not in settings
+    diverges = any(v.code == REPO_SET_DIVERGENCE for v in blocking)
+    # a key that is there but is not a string (read_sdlc_local drops it) is already a divergence: not a missing key too
+    missing = "asis_repos" not in settings and not diverges
     if missing:
         print(f"{_ASIS_REPOS_MISSING} {SDLC_LOCAL_NAME}: asis_repos is not set: the repo set of the perimeter is not confirmed")
     repos = _landscape_repo_ids(root)
-    if repos is not None and (missing or any(v.code == REPO_SET_DIVERGENCE for v in blocking)):
+    if repos is not None and (missing or diverges):
         print(f"add this line to {SDLC_LOCAL_NAME}:")
         print(f'"asis_repos": {json.dumps(",".join(repos))}')
     total = len(blocking) + int(missing)
     if total:
         print(f"{total} violation(s)")
+        print(f"error: the perimeter gate is closed: {total} violation(s)", file=sys.stderr)  # as every rc 1
         return EXIT_REFUSED
     print("OK")
     return EXIT_OK
