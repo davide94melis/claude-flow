@@ -14,9 +14,12 @@ checks it, and imports neither ``rules`` nor ``writer`` (``rules`` imports it).
 * :func:`stale_reason` is the rule ``LANDSCAPE_STALE``: the text of the landscape must be the render of the
   claims, apart from line ends.
 
-Header of the landscape (the spec is silent, plan decision DP03-3): ``discovery_mode`` is ``interview`` when
-a fact cited by a perimeter claim has the extractor ``interview``, else ``legacy-doc`` when one has
-``legacy-doc``, else ``degraded-3``. ``declared_by`` is the projection of the oldest ``person`` claim (in
+Header of the landscape (the spec is silent, plan decisions DP03-3 and R03-89): ``discovery_mode`` is
+``interview`` when a fact cited by a perimeter claim has the extractor ``interview``, else ``legacy-doc`` when
+one has ``legacy-doc``, else ``degraded-3``; the authorization facts (a file under ``AUTHORIZATIONS_PREFIX``,
+which carry the extractor ``interview`` too) are not counted, they declare nothing: otherwise a perimeter
+declared by a document with one granted asset, which must cite an authorization, would read as an interview.
+``declared_by`` is the projection of the oldest ``person`` claim (in
 ``interview``), of the oldest ``document`` claim (in ``legacy-doc``), or ``{kind: none, reason:
 no-interlocutor}`` (in ``degraded-3``); on a tie the smaller claim id wins. ``revalidated_at`` is the latest
 ``declared_by.date`` or ``doc_date`` of the perimeter claims, whatever their kind: a perimeter claim declared
@@ -164,7 +167,7 @@ def _item(name: str, section: str, asset: dict, evidence: list[str], facts: Mapp
     }
     if section == "out_of_scope":
         if not evidence:
-            raise LandscapeError(f"claim {name}: out_of_scope/{item['id']} cites no fact: the first one is its evidence")
+            raise LandscapeError(f"claim {name}: out_of_scope/{item['id']} cites no fact (the first is its evidence)")
         item["evidence"] = evidence[0]
         return item
     authorization = next((fact_id for fact_id in evidence if _is_authorization(facts.get(fact_id))), None)
@@ -191,13 +194,22 @@ def _entry(position: int, claim: dict, facts: Mapping[str, dict]) -> _Entry:
 
 
 def _extractors(entries: list[_Entry], facts: Mapping[str, dict]) -> set[str]:
+    """The extractors of the declaration facts the claims cite: an authorization fact declares nothing (R03-89)."""
     found = set()
     for entry in entries:
         for fact_id in entry.evidence:
             fact = facts.get(fact_id)
-            if isinstance(fact, dict) and isinstance(fact.get("extractor"), str):
+            if isinstance(fact, dict) and isinstance(fact.get("extractor"), str) and not _is_authorization(fact):
                 found.add(fact["extractor"])
     return found
+
+
+def _mismatch(mode: str, wanted: str, declarations: list[_Declaration]) -> LandscapeError:
+    found = ", ".join(f"{d.claim_id} ({d.header['kind']})" for d in sorted(declarations, key=lambda d: d.claim_id))
+    return LandscapeError(
+        f"the discovery mode is {mode}, but no perimeter claim is declared by a {wanted}; "
+        f"the perimeter claims are {found}"
+    )
 
 
 def _header(entries: list[_Entry], facts: Mapping[str, dict]) -> dict[str, Any]:
@@ -210,7 +222,7 @@ def _header(entries: list[_Entry], facts: Mapping[str, dict]) -> dict[str, Any]:
     else:
         candidates = [d for d in declarations if d.header["kind"] == wanted and d.date is not None]
         if not candidates:
-            raise LandscapeError(f"the discovery mode is {mode}, but no perimeter claim is declared by a {wanted}")
+            raise _mismatch(mode, wanted, declarations)
         declared_by = dict(min(candidates, key=lambda d: (d.date, d.claim_id)).header)
     dates = [d.date for d in declarations if d.date is not None]
     if not dates:

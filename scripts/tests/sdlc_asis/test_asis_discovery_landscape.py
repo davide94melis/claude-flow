@@ -375,6 +375,81 @@ def test_interview_mode_without_a_person_claim_is_refused():
         project_landscape(claims, facts)
 
 
+def test_a_mode_and_claim_kind_mismatch_lists_the_claims_and_their_declared_by_kinds():
+    facts = {"f#00000001": _fact("f#00000001"), "f#00000003": _fact("f#00000003", extractor="census")}
+    claims = [
+        _claim("AS-PERIM-002", _pending_repo("b"), ["f#00000003"], NO_INTERLOCUTOR),
+        _claim("AS-PERIM-001", _pending_repo("a"), ["f#00000001"], RUNBOOK),
+    ]
+
+    with pytest.raises(LandscapeError) as caught:
+        project_landscape(claims, facts)
+
+    message = str(caught.value)
+    assert "interview" in message
+    assert "a person" in message
+    assert "AS-PERIM-001 (document), AS-PERIM-002 (none)" in message  # sorted by claim id
+
+
+def _granted_repo_citing(*fact_ids: str, claim_id: str = "AS-PERIM-001", declared_by: dict = NERI) -> list[dict]:
+    return [_claim(claim_id, _granted_repo(), list(fact_ids), declared_by)]
+
+
+def test_an_authorization_fact_does_not_decide_the_mode_of_a_document_declared_perimeter():
+    # The anchor table gives an authorization fact the extractor `interview`; a granted asset must cite one.
+    facts = {
+        "f#00000002": _fact("f#00000002", "as-is/discovery/sources/runbook.md", "legacy-doc"),
+        "f#00000009": _fact("f#00000009", AUTHORIZATION_FILE, "interview"),
+    }
+
+    document = project_landscape(_granted_repo_citing("f#00000002", "f#00000009", declared_by=RUNBOOK), facts)
+
+    perimeter = document["perimeter"]
+    assert perimeter["discovery_mode"] == "legacy-doc"
+    assert perimeter["declared_by"] == {"kind": "document", "title": "Runbook: esportazione fatture", "doc_date": "2017-03-14"}
+    assert perimeter["repos"][0]["access_evidence"] == "f#00000009"
+    assert validate_document("landscape", document) == []
+
+
+def test_an_interview_declared_perimeter_with_a_granted_asset_is_still_interview():
+    facts = {
+        "f#00000001": _fact("f#00000001"),
+        "f#00000009": _fact("f#00000009", AUTHORIZATION_FILE, "interview"),
+    }
+
+    perimeter = project_landscape(_granted_repo_citing("f#00000001", "f#00000009"), facts)["perimeter"]
+
+    assert perimeter["discovery_mode"] == "interview"
+    assert perimeter["declared_by"] == {"kind": "person", "role": "solution-architect", "date": "2026-11-20"}
+    assert perimeter["repos"][0]["access_evidence"] == "f#00000009"
+
+
+def test_an_authorization_fact_alone_never_makes_a_mode():
+    facts = {
+        "f#00000003": _fact("f#00000003", "as-is/discovery/sources/census-acme.md", "census"),
+        "f#00000009": _fact("f#00000009", AUTHORIZATION_FILE, "interview"),
+    }
+    pending = _pending_repo("a", access="unknown")
+    claims = [_claim("AS-PERIM-001", pending, ["f#00000003", "f#00000009"], CENSUS_DOCUMENT)]
+
+    perimeter = project_landscape(claims, facts)["perimeter"]
+
+    assert perimeter["discovery_mode"] == "degraded-3"
+    assert perimeter["declared_by"] == NO_INTERLOCUTOR
+
+
+def test_the_demo_perimeter_is_still_interview_with_the_authorization_fact_left_out():
+    facts = _demo_facts()
+    assert facts["f#d209a361"]["extractor"] == "interview"  # the authorization fact of the demo says so too
+    only_authorization = [_claim("AS-PERIM-001", _pending_repo(), ["f#d209a361"], NERI)]
+
+    perimeter = project_landscape(only_authorization, facts)["perimeter"]
+
+    assert perimeter["discovery_mode"] == "degraded-3"  # nothing else declares it: the authorization does not
+    assert perimeter["declared_by"] == NO_INTERLOCUTOR
+    assert project_landscape(_demo_claims(), facts)["perimeter"]["discovery_mode"] == "interview"
+
+
 def test_a_projection_without_any_declaration_date_is_refused():
     facts = {"f#00000003": _fact("f#00000003", "as-is/discovery/sources/census-acme.md", "census")}
     claims = [_claim("AS-PERIM-001", _pending_repo("a"), ["f#00000003"], NO_INTERLOCUTOR)]
