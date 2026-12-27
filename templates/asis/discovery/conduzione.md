@@ -1,6 +1,6 @@
 # Conduzione della fase 0 as-is — copione, item, esiti, DOCX e censimento
 
-Lo legge chi conduce la fase 0 (la skill `sdlc-asis-discovery`) prima del passo 3. Le frasi fra «» sono da dire nella lingua d'interazione (`interaction_language`); qui sono in italiano. I comandi stanno su **una riga ciascuno**, col launcher scritto per esteso: `python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" <comando> "$CTX_ROOT" …`.
+Lo legge chi conduce la fase 0 (la skill `sdlc-asis-discovery`) prima del passo 3. Le frasi fra «» sono da dire nella lingua d'interazione (`interaction_language`); qui sono in italiano. I comandi stanno su **una riga ciascuno**, col launcher scritto per esteso: `python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" <comando> "$CTX_ROOT" …`. Ogni blocco `bash` è una chiamata di shell a sé: le variabili `CTX_CFG` e `CTX_ROOT` del blocco «Contesto as-is» della skill vanno definite di nuovo in testa a ciascuna chiamata.
 
 Una dichiarazione è un'ipotesi ancorata e falsificabile, non un fatto: il tuo compito è metterla per iscritto **com'è stata detta**, con la riga che la prova, non migliorarla né completarla.
 
@@ -8,7 +8,7 @@ Una dichiarazione è un'ipotesi ancorata e falsificabile, non un fatto: il tuo c
 
 Prima di aprire la sessione chiedi, e registra la risposta:
 
-- «Hai già visto report, metriche o classifiche sul codice di questo sistema (churn, complessità, un'analisi di qualcuno)?» Se sì, su quali aree: vanno in `--contaminated` (o `*` se ha visto tutto). Se no, non si passa niente. L'elenco non cambia dopo l'apertura.
+- «Hai già visto report, metriche o classifiche sul codice di questo sistema (churn, complessità, un'analisi di qualcuno)?» Se sì, su quali aree: vanno in `--contaminated` (o `"*"`, fra doppi apici perché un asterisco nudo la shell lo espande, se ha visto tutto). Se no, non si passa niente. L'elenco non cambia dopo l'apertura.
 - Il nome e il ruolo (`architect`, `tech-lead`, `sme`, `operations`: è anche l'appendice del questionario). Il nome va fra doppi apici e senza apici dentro.
 
 ```bash
@@ -82,6 +82,8 @@ La criticità si chiede **solo in intervista**: un item `criticality` ancorato a
 - `scope`: gli artefatti di cui parla, con le chiavi `repos`, `modules`, `tables`, `endpoints`, `screens`, `capabilities`, `interfaces`, `jobs`.
 - `anchor`: `{file, locator}`, un file sotto `as-is/discovery/` e `L<n>` o `L<a>-L<b>` (1-based). Per un'intervista è la riga della **risposta**.
 - `said`, `quote`, `criticality` (solo per `criticality`), `asset` e `authorization` (solo per `perimeter`).
+- `area`: facoltativa. Il claim prende l'area dal `topic` (`ARCH` per architettura e criticità, `RISK`, `HIST`, `PERIM`): si scrive solo quando quella di default è sbagliata, o per spartire un censimento molto lungo (un'area tiene 999 claim). Un cron di un runbook è un'architettura, non storia: niente `area`.
+- `status`, `outcome`, `session`: solo per un gap (esempio più sotto). `status` è `declared` di default; per un gap è `gap`, con `outcome` (`asked-no-answer` o `not-asked-no-interlocutor`) e, solo per `asked-no-answer`, la `session` in cui la domanda è stata posta. Li scrive `discovery-outcomes`: a mano non servono.
 
 Un esempio per tipo. L'intervista di partenza (i numeri sono le righe del file di trascrizione):
 
@@ -190,7 +192,6 @@ L17  Verdi: Sì.
     {
       "key": "hist-runbook-cron",
       "topic": "architecture",
-      "area": "HIST",
       "statement": "L'esportazione fatture gira alle 02:00.",
       "scope": { "modules": ["batch"], "capabilities": ["esportazione-fatture"] },
       "quote": "gira alle 02:00 di ogni notte",
@@ -301,30 +302,32 @@ Il gradino ③ non apre mai i file dei repo: censisce da fonti **attorno** al co
 
 Se una delle due chiavi manca, dillo e chiedi di aggiungerla (il nome della variabile, non il suo valore); non inventarla.
 
-La mappatura dell'URL sul percorso dell'API (primo blocco: legge le chiavi e le scompone; ferma tutto se l'URL non porta l'organizzazione):
+Un **solo blocco**: ogni chiamata della skill è una shell a sé e le variabili non passano da un blocco al successivo, quindi leggere le chiavi, costruire il percorso e chiamare `gh` stanno insieme. Lancialo in una sola chiamata, con in testa le righe di «Contesto as-is» che definiscono `CTX_CFG` e `CTX_ROOT`. Il blocco ferma tutto (exit 1, con il motivo su stderr) se l'URL non porta l'organizzazione, se il nome della variabile non è un nome valido o se la variabile non è impostata; crea la cartella di lavoro; prende il token dalla variabile **il cui nome** sta in `asis_census_token_env` e lo passa a `gh` solo per ambiente (`GH_TOKEN` per github.com, `GH_ENTERPRISE_TOKEN` per gli altri host): il token non compare in nessun argomento né in nessun output, e stampa solo il nome della variabile.
 
 ```bash
+: "${CTX_CFG:?definisci CTX_CFG e CTX_ROOT come nel blocco Contesto as-is}" "${CTX_ROOT:?definisci CTX_ROOT come nel blocco Contesto as-is}"
 ORG_URL=$(grep -oP '"asis_census_org_url"\s*:\s*"\K[^"]+' "$CTX_CFG")
 TOKEN_ENV=$(grep -oP '"asis_census_token_env"\s*:\s*"\K[^"]+' "$CTX_CFG")
 REST="${ORG_URL#*://}"; HOST="${REST%%/*}"; ORG="${REST#*/}"; ORG="${ORG%%/*}"
 [ -n "$ORG" ] && [ "$ORG" != "$HOST" ] || { echo "asis_census_org_url non contiene l'organizzazione" >&2; exit 1; }
+[[ "$TOKEN_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "asis_census_token_env deve essere il nome di una variabile d'ambiente" >&2; exit 1; }
+[ -n "${!TOKEN_ENV}" ] || { echo "la variabile $TOKEN_ENV non è impostata nell'ambiente" >&2; exit 1; }
 echo "host=$HOST org=$ORG token_env=$TOKEN_ENV"
+mkdir -p "$CTX_ROOT/as-is/.work/discovery"
+EXPORT="$CTX_ROOT/as-is/.work/discovery/census-$ORG.json"
+if [ "$HOST" = github.com ]; then export GH_TOKEN="${!TOKEN_ENV}"; else export GH_ENTERPRISE_TOKEN="${!TOKEN_ENV}"; fi
+gh api --hostname "$HOST" --paginate "orgs/$ORG/repos?per_page=100&type=all" > "$EXPORT" || { rm -f "$EXPORT"; echo "gh api non è riuscito: nessun export scritto" >&2; exit 1; }
+echo "export: $EXPORT"
 ```
+
+La mappatura dell'URL sul percorso dell'API:
 
 | `asis_census_org_url` | host | organizzazione | percorso dell'API |
 |---|---|---|---|
 | `https://github.com/acme` | `github.com` | `acme` | `orgs/acme/repos` |
 | `https://git.example.com/acme/` | `git.example.com` (GitHub Enterprise) | `acme` | `orgs/acme/repos` con `--hostname git.example.com` |
 
-Per un account personale al posto di un'organizzazione il percorso è `users/<utente>/repos`. Il secondo blocco fa la chiamata: il token viene dalla variabile **il cui nome** hai letto, e `gh` lo prende da `GH_TOKEN` (github.com) o da `GH_ENTERPRISE_TOKEN` (altri host). Ogni chiamata della skill è una shell a sé: il token non resta in giro.
-
-```bash
-EXPORT="$CTX_ROOT/as-is/.work/discovery/census-$ORG.json"
-if [ "$HOST" = github.com ]; then export GH_TOKEN="${!TOKEN_ENV}"; else export GH_ENTERPRISE_TOKEN="${!TOKEN_ENV}"; fi
-gh api --hostname "$HOST" --paginate "orgs/$ORG/repos?per_page=100&type=all" > "$EXPORT"
-```
-
-Se la variabile non è impostata `gh` risponde 401: fermati e chiedi all'umano di impostarla nell'ambiente; non cercare il token altrove. Con `--paginate` `gh` stampa **una lista per pagina, una dopo l'altra**: è una delle forme che `discovery-census` accetta (una lista; una lista di liste, con `--slurp`; valori JSON concatenati; NDJSON). Non serve `jq`. Ogni oggetto ha `name` e `clone_url` (o `html_url`), come l'API REST di GitHub; da altre fonti (GitLab, una CMDB) va bene un oggetto con `id` e `url` se `name` manca.
+Per un account personale al posto di un'organizzazione il percorso è `users/<utente>/repos`: cambia quella parte della riga di `gh`. Se `gh` risponde 401 il token non è valido per quell'host: fermati e riportalo all'umano; non cercare un token altrove. Il nome del file di export è `census-<organizzazione>.json`, e l'organizzazione è la `--source` del passo dopo. Con `--paginate` `gh` stampa **una lista per pagina, una dopo l'altra**: è una delle forme che `discovery-census` accetta (una lista; una lista di liste, con `--slurp`; valori JSON concatenati; NDJSON). Non serve `jq`. Ogni oggetto ha `name` e `clone_url` (o `html_url`), come l'API REST di GitHub; da altre fonti (GitLab, una CMDB) va bene un oggetto con `id` e `url` se `name` manca.
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-census "$CTX_ROOT" --source acme --export "$CTX_ROOT/as-is/.work/discovery/census-acme.json" --date 2026-12-01

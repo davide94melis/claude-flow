@@ -10,8 +10,9 @@ Cosa si verifica:
 * i rilievi del pre-flight che toccano il testo della skill ci sono (redazione prudenziale, celle libere non
   redatte, correzione di perimetro = nuova riga d'ancora, criticita' solo in intervista, lingua del render);
 * `conduzione.md`: ogni comando citato esiste nell'`--help` (R03-79), le quattro voci di `said` con le frasi della
-  spec e la domanda di confidenza (R03-80), gli esempi JSON del file di item validano contro lo schema, la
-  mappatura di `asis_census_org_url` sul percorso dell'API gira davvero in bash (R03-75).
+  spec e la domanda di confidenza (R03-80), gli esempi JSON del file di item validano contro lo schema, il blocco
+  unico del censimento (R03-75) gira davvero in bash con un `gh` finto: il token passa per ambiente e non compare
+  mai in argv, in output o nei file, e la chiamata e' di sola lettura.
 """
 from __future__ import annotations
 
@@ -62,13 +63,6 @@ def _command_line(steps: str, command: str, *, containing: str = "") -> int:
         if pattern.search(line) and containing in line:
             return i
     raise AssertionError(f"no `{command}` line containing {containing!r}")
-
-
-def _last_command_line(steps: str, command: str) -> int:
-    pattern = re.compile(rf"sdlc-asis\.py\"?\s+{re.escape(command)}\b")
-    hits = [i for i, line in enumerate(steps.split("\n")) if pattern.search(line)]
-    assert hits, command
-    return hits[-1]
 
 
 def _line_of(steps: str, needle: str, after: int = -1) -> int:
@@ -200,12 +194,25 @@ def test_the_gate_step_tells_to_read_stdout_for_the_reasons(text):
     assert "stdout" in gate_step
     assert '"asis_repos"' in gate_step and ".sdlc-local.json" in gate_step
     assert "AskUserQuestion" in gate_step
+    # un landscape assente e' l'unico motivo che non sta su stdout: solo la riga `error:` su stderr
+    assert "se manca `landscape.yaml` lo stdout è vuoto" in gate_step
+    assert "la riga `error:` su stderr" in gate_step
+    assert "landscape assente solo su stderr" in _section(text, "## Gate")
 
 
 def test_the_gate_table_lists_the_pauses_and_the_start_condition_of_the_chain(text):
     gate = _section(text, "## Gate")
-    for needle in ("⏸ Proposte", "⏸ Perimetro", "⏸ Commit", "catena 1-7", "`apply --accept`"):
+    for needle in ("⏸ Proposte", "⏸ Perimetro", "⏸ Rete", "⏸ Commit", "catena 1-7", "`apply --accept`"):
         assert needle in gate, needle
+
+
+def test_step_6_asks_for_an_explicit_confirmation_and_the_gate_table_has_the_network_gate(text):
+    steps = passi(text)
+    step = steps[steps.index("**6. "):steps.index("**7. ")]
+    assert "conferma esplicita" in step and "AskUserQuestion" in step
+    assert step.index("AskUserQuestion") < step.index("blocco unico")  # si chiede prima di lanciare la rete
+    row = next(line for line in _section(text, "## Gate").split("\n") if line.startswith("| ⏸ Rete"))
+    assert "gh api" in row and "conferma esplicita" in row
 
 
 def test_the_skill_points_to_the_script_and_the_script_exists(text):
@@ -361,30 +368,189 @@ def test_conduzione_documents_the_census_call(conduzione):
     blocks = "\n".join(bash_blocks(conduzione))
     for needle in ("gh api", "--paginate", "orgs/$ORG/repos", "asis_census_org_url", "asis_census_token_env"):
         assert needle in blocks, needle
-    # sola lettura: nessun metodo che scrive, mai un token scritto in chiaro o stampato
-    assert not re.search(r"gh api[^\n]*(-X|--method|-f |-F |--field|--input)", blocks)
-    assert "mai" in conduzione and "token" in conduzione
+    # sola lettura: nessun metodo che scrive e nessun corpo (i test sotto lo provano anche su argv)
+    assert not re.search(r"gh api[^\n>|]*(-X|--method|-f |-F |--field|--raw-field|--input)", blocks)  # fino al redirect
     for shape in ("lista", "lista di liste", "NDJSON"):
         assert shape in conduzione, shape
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+def test_the_census_is_one_self_contained_block_and_step_6_says_so(conduzione, text):
+    # ogni chiamata della skill e' una shell a se': leggere le chiavi, costruire il percorso e chiamare `gh` stanno
+    # nello stesso blocco, e la cartella di lavoro si crea prima del redirect dell'export
+    with_gh = [b for b in bash_blocks(conduzione) if "gh api" in b]
+    assert len(with_gh) == 1
+    block = with_gh[0]
+    for needle in ("asis_census_org_url", "asis_census_token_env", "grep -oP", "GH_TOKEN", "GH_ENTERPRISE_TOKEN"):
+        assert needle in block, needle
+    assert block.index('mkdir -p "$CTX_ROOT/as-is/.work/discovery"') < block.index('> "$EXPORT"')
+    others = [b for b in bash_blocks(conduzione) if b != block]
+    assert not [b for b in others if re.search(r"\$(HOST|ORG|TOKEN_ENV)\b", b)]
+    assert "blocco unico del punto 8" in passi(text)
+
+
+# Il blocco del censimento gira in bash con un `gh` finto in testa al PATH. Si salta se manca `bash`, o se il suo
+# `grep` non ha `-P` (PCRE: il blocco legge `.sdlc-local.json` con `grep -oP`, come il blocco «Contesto as-is»).
+def _bash_can_grep_pcre() -> bool:
+    if shutil.which("bash") is None:
+        return False
+    probe = subprocess.run(
+        ["bash", "-c", "echo ab | grep -oP 'a\\Kb'"], capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
+    return probe.returncode == 0 and probe.stdout.strip() == "b"
+
+
+SENTINEL = "ghp_SENTINEL0123456789abcdefTOKEN"
+STUB_GH = """#!/bin/sh
+printf '%s\\n' "$@" > "$STUB_DIR/argv.txt"
+if [ "$GH_TOKEN" = "$STUB_SENTINEL" ]; then echo GH_TOKEN > "$STUB_DIR/token-var.txt"
+elif [ "$GH_ENTERPRISE_TOKEN" = "$STUB_SENTINEL" ]; then echo GH_ENTERPRISE_TOKEN > "$STUB_DIR/token-var.txt"
+else echo none > "$STUB_DIR/token-var.txt"; fi
+[ -n "$STUB_FAIL" ] && exit 1
+echo '[{"name": "ordini-web", "clone_url": "https://git.example.com/acme/ordini-web.git"}]'
+echo '[{"name": "fatture-batch", "clone_url": "https://git.example.com/acme/fatture-batch.git"}]'
+"""
+WRITING_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+EXPORT_REL = ("as-is", ".work", "discovery", "census-acme.json")
+needs_bash = pytest.mark.skipif(not _bash_can_grep_pcre(), reason="bash with a grep that has -P is not available")
+
+
+def _run_census_block(conduzione, tmp_path, *, org_url, token_env="CENSUS_TOKEN", token=SENTINEL, fail=False):
+    """Il blocco di `gh api` in un progetto vuoto, con un `gh` finto davanti a ogni altro: `(esito, progetto, stub)`."""
+    block = next(b for b in bash_blocks(conduzione) if "gh api" in b)
+    project = tmp_path / "project"
+    project.mkdir()
+    stub = tmp_path / "stub"
+    (stub / "bin").mkdir(parents=True)
+    gh = stub / "bin" / "gh"
+    gh.write_bytes(STUB_GH.encode("utf-8"))  # LF anche su Windows
+    gh.chmod(0o755)
+    cfg = project / ".sdlc-local.json"
+    cfg.write_bytes(json.dumps({"asis_census_org_url": org_url, "asis_census_token_env": token_env}).encode("utf-8"))
+    dropped = ("GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "CENSUS_TOKEN")
+    env = {key: value for key, value in os.environ.items() if key not in dropped}
+    env.update(
+        LC_ALL="C.UTF-8", PATH=f"{stub / 'bin'}{os.pathsep}{os.environ['PATH']}", STUB_DIR=stub.as_posix(),
+        STUB_SENTINEL=SENTINEL,
+    )
+    if token is not None:
+        env["CENSUS_TOKEN"] = token
+    if fail:
+        env["STUB_FAIL"] = "1"
+    script = f'CTX_CFG="{cfg.as_posix()}"\nCTX_ROOT="{project.as_posix()}"\n{block}'
+    out = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, encoding="utf-8", env=env, cwd=tmp_path,
+    )
+    return out, project, stub
+
+
+def _tree_text(root) -> str:
+    return "\n".join(
+        path.read_bytes().decode("utf-8", "replace") for path in sorted(root.rglob("*")) if path.is_file()
+    )
+
+
+@needs_bash
 @pytest.mark.parametrize(
-    ("org_url", "expected"),
+    ("org_url", "host", "token_var"),
     (
-        ("https://github.com/acme", "host=github.com org=acme token_env=CENSUS_TOKEN"),
-        ("https://git.example.com/acme/", "host=git.example.com org=acme token_env=CENSUS_TOKEN"),
+        ("https://github.com/acme", "github.com", "GH_TOKEN"),
+        ("https://git.example.com/acme/", "git.example.com", "GH_ENTERPRISE_TOKEN"),
     ),
 )
-def test_conduzione_maps_the_org_url_onto_the_api_path_in_bash(conduzione, tmp_path, org_url, expected):
-    block = next(b for b in bash_blocks(conduzione) if "asis_census_org_url" in b and "grep -oP" in b)
-    cfg = tmp_path / "sdlc-local.json"
-    cfg.write_text(
-        json.dumps({"asis_census_org_url": org_url, "asis_census_token_env": "CENSUS_TOKEN"}), encoding="utf-8",
-    )
-    script = f'CTX_CFG="{cfg.as_posix()}"\n{block}'
-    env = {**os.environ, "LC_ALL": "C.UTF-8"}  # `grep -P` vuole un locale UTF-8
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8", env=env)
+def test_the_census_block_is_read_only_and_never_leaks_the_token(conduzione, tmp_path, org_url, host, token_var):
+    out, project, stub = _run_census_block(conduzione, tmp_path, org_url=org_url)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == expected, out.stdout
-    assert "CENSUS_TOKEN=" not in out.stdout  # il nome della variabile si stampa, il suo valore mai
+    assert out.stdout.splitlines()[0] == f"host={host} org=acme token_env=CENSUS_TOKEN"
+    # un progetto di gradino ③: la cartella di lavoro non c'era e il blocco la crea
+    export = project.joinpath(*EXPORT_REL)
+    assert export.is_file(), "the export file was not written"
+    assert "ordini-web" in export.read_bytes().decode("utf-8")
+    # il token e' arrivato a `gh`, per ambiente e nella variabile giusta per l'host...
+    assert (stub / "token-var.txt").read_text(encoding="utf-8").strip() == token_var
+    # ...e non compare in stdout, stderr, argv, nell'export, ne' in nessun file del progetto
+    argv = (stub / "argv.txt").read_bytes().decode("utf-8").splitlines()
+    for seen in (out.stdout, out.stderr, "\n".join(argv), export.read_bytes().decode("utf-8"), _tree_text(project)):
+        assert SENTINEL not in seen
+    # sola lettura: `api --hostname <host> --paginate orgs/acme/repos?...`, senza metodo, campi o corpo
+    assert argv[:3] == ["api", "--hostname", host], argv
+    assert argv[3] == "--paginate" and argv[4].startswith("orgs/acme/repos?") and len(argv) == 5, argv
+    assert not set(argv) & set(WRITING_FLAGS)
+
+
+@needs_bash
+def test_the_census_block_stops_when_the_token_variable_is_not_set(conduzione, tmp_path):
+    out, project, stub = _run_census_block(conduzione, tmp_path, org_url="https://github.com/acme", token=None)
+    assert out.returncode == 1
+    assert "CENSUS_TOKEN" in out.stderr and "non è impostata" in out.stderr
+    assert not (stub / "argv.txt").exists(), "gh must not be called without a token"
+    assert not project.joinpath(*EXPORT_REL).exists()
+
+
+@needs_bash
+def test_the_census_block_refuses_a_token_variable_name_that_is_not_a_name(conduzione, tmp_path):
+    out, project, stub = _run_census_block(
+        conduzione, tmp_path, org_url="https://github.com/acme", token_env="A[$(touch PWNED)]",
+    )
+    assert out.returncode == 1 and "nome di una variabile" in out.stderr
+    assert not (tmp_path / "PWNED").exists() and not (stub / "argv.txt").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("org_url", ("https://github.com", "https://github.com/"))
+def test_the_census_block_needs_the_organization_in_the_url(conduzione, tmp_path, org_url):
+    out, _, stub = _run_census_block(conduzione, tmp_path, org_url=org_url)
+    assert out.returncode == 1 and "non contiene l'organizzazione" in out.stderr
+    assert not (stub / "argv.txt").exists()
+
+
+@needs_bash
+def test_the_census_block_leaves_no_export_when_gh_fails(conduzione, tmp_path):
+    out, project, _ = _run_census_block(conduzione, tmp_path, org_url="https://github.com/acme", fail=True)
+    assert out.returncode == 1 and "nessun export scritto" in out.stderr
+    assert not project.joinpath(*EXPORT_REL).exists()
+    assert SENTINEL not in out.stdout + out.stderr
+
+
+# --- la prosa allineata alla CLI (round 1 della revisione) --------------------------------------------------------
+
+
+def test_a_rejected_proposal_is_not_said_to_be_permanent(text):
+    steps = passi(text)
+    # una proposta respinta non entra nel ledger e puo' tornare al `discovery-propose` dopo: e' permanente solo la riga
+    assert "in modo permanente" not in steps
+    assert "può riproporlo" in steps
+    assert "(quella sì è permanente)" in steps and "`as-is/decisions.md`" in steps
+
+
+def test_the_manifest_without_discovery_is_described_as_the_cli_behaves(text):
+    # solo item senza perimetro: manifest senza `discovery`; primo apply tutto respinto: nessun manifest
+    assert "solo item senza perimetro" in text
+    assert "non scrive nessun manifest" in text
+    assert "totalmente respinto su un progetto nuovo" in text
+
+
+def test_the_star_of_contaminated_is_always_quoted(text, conduzione):
+    for body in (text, conduzione):
+        assert '--contaminated "*"' in body
+        assert not re.search(r"--contaminated\s+\*", body)
+        assert "<aree|*>" not in body
+        assert not re.search(r"(?:o|in) `\*`", body)
+
+
+def test_step_6_writes_the_outcomes_file_with_write_before_discovery_outcomes(text):
+    steps = passi(text)
+    step = steps[steps.index("**6. "):steps.index("**7. ")]
+    assert step.index("tool Write") < step.index('sdlc-asis.py" discovery-outcomes')
+    assert "outcomes-B01.json" in step and "Q-01" in step and "not-asked-no-interlocutor" in step
+    assert step.index("discovery-questionnaire") < step.index("tool Write")  # gli id delle domande esistono dopo
+
+
+def test_conduzione_documents_area_as_optional_and_the_gap_keys(conduzione):
+    keys = _section(conduzione, "## 5.")
+    assert "- `area`: facoltativa" in keys and "solo quando quella di default è sbagliata" in keys
+    assert "- `status`, `outcome`, `session`:" in keys
+    assert "`asked-no-answer`" in keys and "`not-asked-no-interlocutor`" in keys
+    # nessun esempio sovrascrive l'area di default senza ragione (un cron non e' storia)
+    for document in _json_documents(conduzione):
+        assert all("area" not in item for item in document["items"]), document

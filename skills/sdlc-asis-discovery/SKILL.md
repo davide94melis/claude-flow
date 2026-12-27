@@ -55,7 +55,7 @@ nessuna: fase interattiva, la conduce il loop principale. Non si risolve `classi
 
 ## Prerequisiti
 
-- `CTX_ROOT` risolto, con il suo `.sdlc-local.json`. **Non** condizionare nulla a `ASIS_PRESENT`: al primo giro `as-is/` non esiste. Attenzione al contrario: un primo `apply` vuoto o respinto lascia un `manifest.json` **senza il blocco `discovery`**, e per tutte le altre skill `ASIS_PRESENT=yes` senza che esista un perimetro. Per questo i passi mettono prima il perimetro (blocco 1, o il gradino ② o ③) e solo dopo un `apply`.
+- `CTX_ROOT` risolto, con il suo `.sdlc-local.json`. **Non** condizionare nulla a `ASIS_PRESENT`: al primo giro `as-is/` non esiste. Attenzione al contrario: un `apply` che accetta solo item senza perimetro (per esempio solo gap o dichiarazioni) lascia un `manifest.json` **senza il blocco `discovery`**, e per tutte le altre skill `ASIS_PRESENT=yes` senza che esista un perimetro (un primo `apply` totalmente respinto, su un progetto nuovo, non scrive nessun manifest). Per questo i passi mettono prima il perimetro (blocco 1, o il gradino ② o ③) e solo dopo un `apply`.
 - Nessun file di `entry`: al primo giro non serve nulla. I batch chiusi sono immutabili: un giro nuovo (follow-up, delta di perimetro) è un batch nuovo (`B02`, `P02`).
 - Facoltativi: `pandoc` per i DOCX (senza, il canale si riduce al Markdown e lo dichiari); `gh` e un token read-only, solo per il gradino ③.
 - Un interlocutore (gradino ①), oppure documentazione (②), oppure nessuno dei due (③): il passo 1 lo chiede. La fase non si ferma mai per mancanza di interlocutori.
@@ -68,7 +68,7 @@ Esegui i passi nell'ordine. Ogni comando termina con exit 0 (ok), 1 (rifiutato) 
 
 **1. Scelta del gradino.** Chiedi con `AskUserQuestion`: **①** c'è un interlocutore (intervista, più il questionario di perimetro) · **②** non c'è nessuno ma c'è documentazione (wiki, vecchi BR, runbook) · **③** né l'uno né l'altra (sistema orfano, autore in pensione). Spiega la conseguenza: ① dà dichiarazioni con confidenza dichiarata (fino a 0.9); ② ingerisce documenti già vecchi con confidenza 0.3; ③ censisce da fonti esterne al codice, il blocco 2 si salta, e il banner **COPERTURA RIDOTTA** compare in testa all'assessment. Se `ASIS_PRESENT=yes` ed esiste già il blocco `discovery`, è un giro successivo: dillo.
 
-**2. Regola dell'intervista alla cieca.** La fase 0 non mostra all'intervistato alcun dato misurato: **mai mostrare all'intervistato** `inventory.jsonl`, `slice-plan.md`, ranking, metriche (nemmeno a voce). Il criterio è ciò che gli è stato mostrato, non ciò che esiste su disco: se ha già visto dati misurati, all'apertura passi `--contaminated` con le aree viste, o `*` per tutto. L'elenco si fissa all'apertura e non cambia; un claim nato in un'area contaminata resta nel ledger ma esce dal calcolo della divergenza. Il blocco 1 di perimetro non è mai contaminato: è fattuale. All'apertura di ogni sessione avverti l'intervistato (testo in `conduzione.md`): **niente dati personali di clienti finali né segreti a voce**. La redazione ripulisce ciò che si committa, non ciò che hai già letto in chat.
+**2. Regola dell'intervista alla cieca.** La fase 0 non mostra all'intervistato alcun dato misurato: **mai mostrare all'intervistato** `inventory.jsonl`, `slice-plan.md`, ranking, metriche (nemmeno a voce). Il criterio è ciò che gli è stato mostrato, non ciò che esiste su disco: se ha già visto dati misurati, all'apertura passi `--contaminated` con le aree viste, o `"*"` per tutto (sempre fra doppi apici: un asterisco nudo lo espande la shell). L'elenco si fissa all'apertura e non cambia; un claim nato in un'area contaminata resta nel ledger ma esce dal calcolo della divergenza. Il blocco 1 di perimetro non è mai contaminato: è fattuale. All'apertura di ogni sessione avverti l'intervistato (testo in `conduzione.md`): **niente dati personali di clienti finali né segreti a voce**. La redazione ripulisce ciò che si committa, non ciò che hai già letto in chat.
 
 **3. Blocco 1: il questionario di perimetro.** Fattuale e asincrono: il cliente deve andare a cercare le risposte.
 
@@ -86,7 +86,7 @@ Il batch di un questionario di perimetro inizia per `P`. Se c'è `pandoc` produc
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-questionnaire "$CTX_ROOT" --batch B01 --block core --date <YYYY-MM-DD> --to "<destinatari>" --roles <architect,tech-lead,sme,operations>
 ```
 
-**Committalo prima della sessione**: esegui qui il blocco di commit del passo 10, con messaggio `docs(as-is): questionario <B> inviato` (conferma esplicita; git ne tiene l'hash). Poi apri la sessione (aggiungi `--contaminated <aree|*>` se l'intervistato ha visto dati misurati, passo 2; il comando stampa l'id, annotalo; segna l'ora con `date +%s`) e per **ogni domanda**:
+**Committalo prima della sessione**: esegui qui il blocco di commit del passo 10, con messaggio `docs(as-is): questionario <B> inviato` (conferma esplicita; git ne tiene l'hash). Poi apri la sessione (aggiungi `--contaminated <aree>`, o `--contaminated "*"` per tutto, se l'intervistato ha visto dati misurati, passo 2; il comando stampa l'id, annotalo; segna l'ora con `date +%s`) e per **ogni domanda**:
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-session-open "$CTX_ROOT" --role <ruolo> --name "<nome>" --date <YYYY-MM-DD>
@@ -114,15 +114,20 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-source "$CTX_ROOT"
 
 Gli item si ancorano alle righe del documento salvato e portano una `quote` contenuta in quelle righe (obbligatoria); niente `said`: la confidenza è fissa 0.3. Un documento stantio è proprio ciò che le fasi 1-7 devono falsificare. Il perimetro serve comunque: manda il questionario di perimetro del passo 3 a chi può compilarlo, o scrivi un item `perimeter` ancorato a una riga del documento che nomina repo, database o interfacce.
 
-**6. Gradino ③: censimento da fonti esterne.** Nessuno da intervistare e nessun documento: si censisce attorno al codice, **mai dentro** (la fase 0 non apre i file dei repo). La rete la fai solo tu, dopo una **conferma esplicita**, in sola lettura. Le due chiavi `asis_census_org_url` (organizzazione) e `asis_census_token_env` (il **nome** della variabile d'ambiente col token, mai il token) le leggi tu da `.sdlc-local.json` con `grep -oP`; il pacchetto non le legge. Se mancano, chiedile all'umano; un token non si scrive in nessun file né si stampa. Segui i due blocchi del punto 8 di `conduzione.md` per ottenere l'export sotto `$CTX_ROOT/as-is/.work/discovery/`, poi:
+**6. Gradino ③: censimento da fonti esterne.** Nessuno da intervistare e nessun documento: si censisce attorno al codice, **mai dentro** (la fase 0 non apre i file dei repo). La rete la fai solo tu, in sola lettura, **dopo una conferma esplicita** (`AskUserQuestion`: ⏸ Rete). Le due chiavi `asis_census_org_url` (organizzazione) e `asis_census_token_env` (il **nome** della variabile d'ambiente col token, mai il token) le legge il blocco di `conduzione.md` da `.sdlc-local.json` con `grep -oP`; il pacchetto non le legge. Se mancano, chiedile all'umano; un token non si scrive in nessun file né si stampa. Per l'export lancia **il blocco unico del punto 8 di `conduzione.md`**, in una sola chiamata di shell (ogni chiamata è una shell a sé: leggere le chiavi, costruire il percorso e chiamare `gh` non si dividono). Scrive `$CTX_ROOT/as-is/.work/discovery/census-<organizzazione>.json`; poi il censimento, con l'organizzazione come fonte:
 
 ```bash
-python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-census "$CTX_ROOT" --source <fonte> --export "$CTX_ROOT/as-is/.work/discovery/census-<fonte>.json" --date <YYYY-MM-DD>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-census "$CTX_ROOT" --source <organizzazione> --export "$CTX_ROOT/as-is/.work/discovery/census-<organizzazione>.json" --date <YYYY-MM-DD>
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-questionnaire "$CTX_ROOT" --batch B01 --block core --date <YYYY-MM-DD> --to "nessun interlocutore"
+```
+
+I repo con un nome che non è un id valido (tipico `.github`) sono saltati e il comando li elenca su stderr: riportali. Il questionario del nucleo si genera comunque. **Prima del comando che segue** scrivi con il tool Write `$CTX_ROOT/as-is/.work/discovery/outcomes-B01.json`: una voce per ogni id di domanda del questionario appena generato (apri `as-is/discovery/questionnaire-B01.md`: `Q-01`…`Q-08`), tutte con `"outcome": "not-asked-no-interlocutor"` (forma in `conduzione.md`, punto 6). Poi:
+
+```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-outcomes "$CTX_ROOT" --batch B01 --outcomes "$CTX_ROOT/as-is/.work/discovery/outcomes-B01.json"
 ```
 
-I repo con un nome che non è un id valido (tipico `.github`) sono saltati e il comando li elenca su stderr: riportali. Il questionario del nucleo si genera comunque, e **ogni** domanda chiude con `not-asked-no-interlocutor`: ciascuna diventa un gap che la fase 7 porterà all'esperto quando qualcuno comparirà. Il perimetro che ne esce ha `owner: unknown` e `access: unknown` ovunque: prima di leggere un repo servono accesso e commit pin, cioè un nuovo giro di perimetro (`P02`) quando c'è un referente. Su un censimento lungo, al gate chiedi per ambiti, non repo per repo.
+**Ogni** domanda chiude con `not-asked-no-interlocutor`: ciascuna diventa un gap che la fase 7 porterà all'esperto quando qualcuno comparirà. Il perimetro che ne esce ha `owner: unknown` e `access: unknown` ovunque: prima di leggere un repo servono accesso e commit pin, cioè un nuovo giro di perimetro (`P02`) quando c'è un referente. Su un censimento lungo, al gate chiedi per ambiti, non repo per repo.
 
 **7. Conflitti.** Una coppia candidata non è ancora un conflitto: il codice trova solo gli scope che si intersecano con attribuzioni diverse, il giudizio è tuo.
 
@@ -138,14 +143,14 @@ Stampa un JSON di coppie `{a, b, shared}` (item nuovi per `key`, claim del ledge
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-propose "$CTX_ROOT"
 ```
 
-Mostra le proposte per tipo (perimetro; dichiarazioni con confidenza e citazione; gap; gruppi di conflitto) e chiedi con `AskUserQuestion` quali accettare. **Un gruppo si accetta o si respinge per intero**: passa ad `apply` tutti i membri o nessuno. Dì prima che ciò che non è accettato viene respinto in modo permanente. Poi applica **solo** le accettate (`--by` è il nome della persona che decide):
+Mostra le proposte per tipo (perimetro; dichiarazioni con confidenza e citazione; gap; gruppi di conflitto) e chiedi con `AskUserQuestion` quali accettare. **Un gruppo si accetta o si respinge per intero**: passa ad `apply` tutti i membri o nessuno. Dì prima che ciò che non accetti non entra nel ledger: lascia solo la sua riga in `as-is/decisions.md` (quella sì è permanente), ma `discovery-propose` può riproporlo al giro dopo, finché l'item è nei file. Poi applica **solo** le accettate (`--by` è il nome della persona che decide):
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/discovery/proposals.json" --by "<chi decide>" --accept <all|none|ID,ID>
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-render "$CTX_ROOT"
 ```
 
-`--accept all` solo se li accetta tutti; `--accept none` se li respinge tutti: il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`. Dopo ogni `apply` di questa fase il render (landscape, assessment, rischi) parte da solo; `discovery-render` serve solo se quel render è fallito (per esempio perché `interaction_language` non è `it`|`en`), dopo averne tolto la causa. Un `apply` totalmente respinto o senza perimetro lascia un manifest senza `discovery`: non è un perimetro, riparti dal passo 3, 5 o 6.
+`--accept all` solo se li accetta tutti; `--accept none` se li respinge tutti: il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`. Dopo ogni `apply` di questa fase il render (landscape, assessment, rischi) parte da solo; `discovery-render` serve solo se quel render è fallito (per esempio perché `interaction_language` non è `it`|`en`), dopo averne tolto la causa. Un `apply` che accetta solo item senza perimetro lascia un manifest senza `discovery`, e uno totalmente respinto su un progetto nuovo non scrive nessun manifest: in entrambi i casi non c'è un perimetro, riparti dal passo 3, 5 o 6.
 
 **9. ⏸ Gate del perimetro.** Prima `validate`: **deve stampare `OK`**. Prima del primo `apply` un `validate` con `MISSING_FILE` su landscape e manifest è atteso e non è un errore della fase: un `validate` a inizio corsa non può passare su un progetto nuovo, per questo non è nei passi iniziali. Poi il gate.
 
@@ -154,7 +159,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-gate "$CTX_ROOT"
 ```
 
-`discovery-gate` stampa `OK` (exit 0) o le violazioni (exit 1): un landscape assente o non aggiornato (`LANDSCAPE_STALE`), un insieme di repo che diverge da `asis_repos`, oppure un `asis_repos` assente. **I motivi stanno su stdout** (le violazioni e, se manca o diverge `asis_repos`, la riga esatta `"asis_repos": "<id,id>"` da aggiungere): leggi lo stdout per intero, non solo la riga `error:` su stderr, e riportalo com'è. Se manca `asis_repos`, mostra la riga all'umano, chiedi conferma dell'insieme dei repo con `AskUserQuestion` e solo allora aggiungila a `.sdlc-local.json` **del progetto** (oggetto JSON piatto, che resta valido); rilancia il gate. Senza un gate in `OK` la catena 1-7 non parte.
+`discovery-gate` stampa `OK` (exit 0) o le violazioni (exit 1): un landscape non aggiornato (`LANDSCAPE_STALE`), un insieme di repo che diverge da `asis_repos`, oppure un `asis_repos` assente. **I motivi stanno su stdout** (le violazioni e, se manca o diverge `asis_repos`, la riga esatta `"asis_repos": "<id,id>"` da aggiungere): leggi lo stdout per intero, non solo la riga `error:` su stderr (un riepilogo), e riportalo com'è. **Un'eccezione:** se manca `landscape.yaml` lo stdout è vuoto e l'unico motivo è la riga `error:` su stderr; vuol dire che nessun `apply` ha prodotto il perimetro (o `discovery-render` non è andato), torna al passo 8. Se manca `asis_repos`, mostra la riga all'umano, chiedi conferma dell'insieme dei repo con `AskUserQuestion` e solo allora aggiungila a `.sdlc-local.json` **del progetto** (oggetto JSON piatto, che resta valido); rilancia il gate. Senza un gate in `OK` la catena 1-7 non parte.
 
 Poi mostra l'assessment (`as-is/discovery/assessment.md`: `status` e confidenza di ogni claim in prima pagina, il banner **COPERTURA RIDOTTA** se la modalità è `degraded-3`, gruppi di conflitto e gap) e, se c'è `pandoc`, producine il DOCX come in `conduzione.md` (punto 7). Riporta **stima e consuntivo in minuti** dell'intervistato: la stima è `Tempo stimato: N minuti` in testa a `questionnaire-<B>.md`, il consuntivo la riga `<!-- session closed: N min -->` in coda alla trascrizione. Per il blocco 1 chiedi a chi ha compilato quanto ci ha messo.
 
@@ -177,7 +182,7 @@ Chiudi indicando il passo successivo: con il gate del perimetro in `OK`, `sdlc-a
 | Gate | Quando | Come | Cosa sblocca |
 |---|---|---|---|
 | ⏸ Proposte | dopo `discovery-propose`, prima di `apply` | `AskUserQuestion` su claim e gruppi (un gruppo per intero) | scrittura nel ledger, solo con `apply --accept` |
-| ⏸ Perimetro | dopo `apply` e `discovery-render`, con `validate` in `OK` | `discovery-gate`; `AskUserQuestion` per la riga `asis_repos` | condizione d'avvio della catena 1-7: senza landscape valido e `asis_repos` confermato non parte (spec §4.3) |
+| ⏸ Perimetro | dopo `apply` e `discovery-render`, con `validate` in `OK` | `discovery-gate` (motivi su stdout; landscape assente solo su stderr); `AskUserQuestion` per la riga `asis_repos` | condizione d'avvio della catena 1-7: senza landscape valido e `asis_repos` confermato non parte (spec §4.3) |
 | ⏸ Rete | prima del `gh api` del gradino ③ | conferma esplicita | l'export del censimento |
 | ⏸ Commit | prima della sessione (questionario) e a fine fase | conferma esplicita | commit di `as-is/` |
 
@@ -192,5 +197,5 @@ Chiudi indicando il passo successivo: con il gate del perimetro in `OK`, `sdlc-a
 5. mai mostrare all'intervistato un dato misurato (`inventory.jsonl`, `slice-plan.md`, ranking, metriche): se li ha visti, `--contaminated` all'apertura.
 6. il testo di un turno non passa mai in un argomento fra doppi apici: tool Write e `--question-file`/`--answer-file`.
 7. ogni decisione umana passa da `AskUserQuestion`; il nome in `--by` è quello della persona che decide, non il tuo.
-8. un exit 1 o 2 si riporta com'è e ci si ferma: niente aggiramenti, niente ritentativi automatici, niente `--force`. Il gate in exit 1 si riporta con il suo stdout.
+8. un exit 1 o 2 si riporta com'è e ci si ferma: niente aggiramenti, niente ritentativi automatici, niente `--force`. Il gate in exit 1 si riporta con il suo stdout e con la riga `error:`.
 9. la fase non blocca mai: senza interlocutore degrada (② poi ③) e ciò che non si raccoglie diventa un `gap`, mai un'invenzione. Una risposta senza qualifica vale 0.3 e resta tale.
