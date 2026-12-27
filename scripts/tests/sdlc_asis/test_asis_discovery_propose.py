@@ -559,9 +559,10 @@ def test_a_perimeter_item_does_not_carry_a_statement_or_a_scope(bare: Path) -> N
 
 
 def test_granted_without_an_authorization_is_refused_naming_the_asset(bare: Path) -> None:
-    item = perimeter_item("p-of-legacy", repo_asset())
+    # The key does not contain the asset id: "repos/of-legacy" can only come from the message about the asset.
+    item = perimeter_item("p-1", repo_asset())
 
-    assert_refused(bare, {"items": [item]}, "of-legacy", "p-of-legacy", "needs an 'authorization'")
+    assert_refused(bare, {"items": [item]}, "item 'p-1'", "repos/of-legacy", "needs an 'authorization'")
 
 
 @pytest.mark.parametrize(("label", "asset"), [
@@ -979,10 +980,23 @@ def test_the_group_goes_to_its_members_as_a_conflict_group(root: Path) -> None:
     ("no prefix", {"group": "fk", "members": ["arch-neri-fk", "arch-galli-fk"]}, "fk"),
     ("disjoint scopes", {"group": "cg#core", "members": ["arch-neri-core", "arch-galli-core"]}, "arch-neri-core"),
     ("an unknown member", {"group": "cg#x", "members": ["arch-neri-fk", "nobody"]}, "nobody"),
-    ("a gap", {"group": "cg#x", "members": ["arch-neri-fk", "gap-b01-q-05"]}, "gap-b01-q-05"),
 ])
 def test_a_group_is_refused_when_it_is_not_a_conflict(root: Path, label: str, group: dict, needle: str) -> None:
     assert_refused(root, with_groups(group), needle)
+
+
+def test_a_gap_cannot_be_in_a_group_even_with_a_scope_and_a_voice_that_conflict(root: Path) -> None:
+    document = demo_document()
+    gap = next(item for item in document["items"] if item["key"] == "gap-b01-q-05")
+    gap["scope"] = copy.deepcopy(FK_SCOPE)  # the scope and the person (Neri) of arch-neri-fk: only its status differs
+    document["groups"] = [{"group": "cg#fk", "members": ["arch-galli-fk", "arch-neri-fk"]}]
+    write_items(root, document, "bad")
+
+    control = build_proposals(root)  # the declared twin is a candidate against Galli, so the group is accepted
+    assert claim_of(control, "arch-neri-fk")["conflict_group"] == "cg#fk"
+    document["groups"] = [{"group": "cg#fk", "members": ["arch-galli-fk", "gap-b01-q-05"]}]
+
+    assert_refused(root, document, "'gap-b01-q-05' (AS-ARCH-00", "not a candidate")
 
 
 def test_a_member_cannot_be_in_two_groups(root: Path) -> None:
@@ -1094,13 +1108,37 @@ def test_a_pair_that_is_already_in_the_same_group_is_not_a_candidate() -> None:
     assert frozenset({"AS-ARCH-003", "AS-ARCH-004"}) not in pairs
 
 
-def test_a_gap_and_a_refuted_claim_are_never_candidates() -> None:
-    records = demo_records(grouped=False)
-    for pair in conflict_candidates(records):
-        assert "AS-ARCH-005" not in (pair.a, pair.b)
-    refuted = [dict(r, status="refuted") if r["id"] == "AS-ARCH-004" else r for r in records]
+def involving(pairs: dict[frozenset[str], Candidate], name: str) -> list[frozenset[str]]:
+    return [pair for pair in pairs if name in pair]
 
-    assert frozenset({"AS-ARCH-003", "AS-ARCH-004"}) not in pairs_of(conflict_candidates(refuted))
+
+@pytest.mark.parametrize("status", ["gap", "refuted"])
+def test_a_gap_and_a_refuted_claim_are_never_candidates(status: str) -> None:
+    # AS-ARCH-004 shares its tables with AS-ARCH-003 and is declared by another person: declared, it is a
+    # candidate (the control); only its status can take it out of the list.
+    records = demo_records(grouped=False)
+    control = pairs_of(conflict_candidates(records))
+    assert involving(control, "AS-ARCH-004") == [frozenset({"AS-ARCH-003", "AS-ARCH-004"})]
+    changed = [dict(r, status=status) if r["id"] == "AS-ARCH-004" else r for r in records]
+
+    assert involving(pairs_of(conflict_candidates(changed)), "AS-ARCH-004") == []
+
+
+@pytest.mark.parametrize("status", ["gap", "refuted"])
+def test_an_item_that_is_a_gap_is_not_a_candidate_either(status: str) -> None:
+    claim = {"id": "AS-ARCH-001", "status": "declared", "scope": {"tables": ["T"]}, "declared_by": person("x")}
+    item = {"key": "new-item", "status": "declared", "scope": {"tables": ["T"]}, "declared_by": person("y")}
+
+    assert [(c.a, c.b) for c in conflict_candidates([claim, item])] == [("AS-ARCH-001", "new-item")]  # control
+    assert conflict_candidates([claim, dict(item, status=status)]) == []
+
+
+def test_only_a_declared_claim_is_a_candidate() -> None:
+    first = {"id": "A", "kind": "declared", "scope": {"jobs": ["j"]}, "declared_by": person("x")}
+    second = {"id": "B", "kind": "declared", "scope": {"jobs": ["j"]}, "declared_by": person("y")}
+
+    assert len(conflict_candidates([first, second])) == 1  # control
+    assert conflict_candidates([first, dict(second, kind="observed")]) == []
 
 
 def person(name: str, **fields) -> dict:
