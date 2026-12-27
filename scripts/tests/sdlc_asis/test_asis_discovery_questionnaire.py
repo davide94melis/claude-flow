@@ -136,12 +136,19 @@ def test_question_is_frozen(bank):
         core[0].it = "changed"  # type: ignore[misc]
 
 
-def test_bank_file_is_utf8_lf_without_bom():
+def test_bank_file_is_utf8_without_bom():
+    """The checkout decides the line ends of a tracked file (autocrlf), so only encoding and BOM are asserted."""
     raw = BANK_FILE.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf")
-    assert b"\r" not in raw
     assert raw.endswith(b"\n")
     assert json.loads(raw.decode("utf-8"))["core"][0]["id"] == "Q-01"
+
+
+def test_load_bank_does_not_depend_on_the_line_ends_of_the_checkout(tmp_path):
+    lf = normalize_text(BANK_FILE.read_bytes())
+    for name, text in (("lf", lf), ("crlf", lf.replace("\n", "\r\n"))):
+        folder = _write_bank(tmp_path / name, text)
+        assert load_bank(folder) == load_bank(SCHEMAS_DIR), name
 
 
 def _write_bank(tmp_path: Path, document) -> Path:
