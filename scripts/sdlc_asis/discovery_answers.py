@@ -366,6 +366,8 @@ def _check_values(place: _Place, values: dict[str, str]) -> None:
     authorization = values.get("authorization", "")
     if authorization and _AUTHORIZATION.fullmatch(authorization) is None:
         _refuse(place, values, "authorization", f"{authorization!r} is not <slug>#L<n>, as in accesso-repo#L6 (lower-case slug)")
+    if section in ASSET_SECTIONS and values["access"].lower() == "granted" and not authorization:
+        _refuse(place, values, "authorization", "is empty, but a granted asset needs the line that authorizes the access")
 
 
 def _read_row(table: _Table, cells: list[str], number: int) -> FormRow:
@@ -412,15 +414,18 @@ def parse_form(text: str) -> list[FormRow]:
 
     Only the lines that start with ``## `` (a section) and ``|`` (a table row) count: the front matter, the title
     and the prose are skipped. The first line of a table is its header, whose columns may come in any order; a row
-    that is completely empty is ignored; every other row is checked (see :class:`AnswersError`).
+    that is completely empty is ignored; every other row is checked (see :class:`AnswersError`). A row is never
+    dropped as prose: inside a section, a line that holds an unescaped ``|`` but does not start with one is
+    refused (a row typed without its leading pipe, or a table without outer pipes).
 
     Raises:
         AnswersError: a table row before the first section, an unknown or repeated section, a second table in a
-            section, an unknown, repeated or missing column, a row with another number of cells than the header,
-            or a cell the landscape would refuse: an ``id`` that is empty, outside the grammar or repeated; an
-            ``access`` that is empty or outside the enum; ``probe_allowed``, ``direction`` or ``said`` outside
-            theirs; a repo without ``url``, or ``granted`` without a valid ``commit_pin``; a ``reason`` that is
-            empty; an ``authorization`` that is not ``<slug>#L<n>``.
+            section, a row without its leading pipe, an unknown, repeated or missing column, a row with another
+            number of cells than the header, or a cell the landscape would refuse: an ``id`` that is empty,
+            outside the grammar or repeated; an ``access`` that is empty or outside the enum; ``probe_allowed``,
+            ``direction`` or ``said`` outside theirs; a repo without ``url``, or ``granted`` without a valid
+            ``commit_pin``; any asset ``granted`` without an ``authorization``; a ``reason`` that is empty; an
+            ``authorization`` that is not ``<slug>#L<n>``.
     """
     lines = _lines(text)
     rows: list[FormRow] = []
@@ -437,8 +442,14 @@ def parse_form(text: str) -> list[FormRow]:
             row = _table_line(table, _split_cells(line), number)
             if row is not None:
                 rows.append(row)
-        elif table is not None and table.columns is not None:
-            table.ended = True
+        elif table is not None:
+            if _UNESCAPED_PIPE.search(line):  # a blank line or plain prose has none
+                excerpt = line.strip()[:60]
+                raise AnswersError(
+                    f"section '{table.name}', line {number}: {excerpt!r} looks like a table row without its leading pipe"
+                )
+            if table.columns is not None:
+                table.ended = True
     return rows
 
 

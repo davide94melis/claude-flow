@@ -339,9 +339,29 @@ def test_a_pipe_in_a_cell_is_written_escaped_and_read_back():
 
 
 def test_a_row_without_the_closing_pipe_and_a_separator_with_colons_are_read():
-    text = "## databases\n| id | access |\n|:--|--:|\n| D1 | granted\n"
+    text = "## databases\n| id | access |\n|:--|--:|\n| D1 | pending\n"
 
-    assert parse_form(text)[0].cells["access"] == "granted"
+    assert parse_form(text)[0].cells["access"] == "pending"
+
+
+def test_a_granted_asset_with_its_authorization_is_read_in_every_asset_section():
+    granted = {"access": "granted", "authorization": "accesso-repo-of-legacy#L6"}
+    rows = {
+        "repos": [{**DEMO_ROWS["repos"][0]}],
+        "databases": [{"id": "D1", **granted}],
+        "interfaces": [{"id": "I1", **granted}],
+        "batch": [{"id": "B1", **granted}],
+    }
+
+    parsed = [row for row in parse_form(fill(empty_form(), rows)) if row.section != "domande"]
+
+    assert [(row.section, row.cells["access"]) for row in parsed] == [(section, "granted") for section in rows]
+
+
+def test_prose_in_a_section_that_has_no_pipe_is_still_prose():
+    text = "## databases\nFill in one row each.\n| id | access |\n|---|---|\n| D1 | pending |\nA note: a \\| b is not a row.\n\nBye\n"
+
+    assert [row.cells["id"] for row in parse_form(text)] == ["D1"]
 
 
 # ---------------------------------------------------------------------------------------------- parse_form refuses (R03-47)
@@ -369,6 +389,11 @@ REFUSALS = [
     ("repos", repo_with(commit_pin="xyz"), "commit_pin", "xyz"),
     ("repos", repo_with(commit_pin="ABCDEF1"), "commit_pin", "ABCDEF1"),
     ("repos", repo_with(access="pending", commit_pin="12345"), "commit_pin", "12345"),
+    # F1: a granted asset needs the line that authorizes the access, in every asset section, whatever the case
+    ("repos", repo_with(authorization=""), "authorization", "granted asset"),
+    ("databases", {"databases": [{"id": "D1", "access": "granted"}]}, "authorization", "granted asset"),
+    ("interfaces", {"interfaces": [{"id": "I1", "access": "Granted", "direction": "inbound"}]}, "authorization", "granted asset"),
+    ("batch", {"batch": [{"id": "B1", "access": "GRANTED"}]}, "authorization", "granted asset"),
     ("databases", {"databases": [{"id": "D1", "access": ""}]}, "access", "empty"),
     ("interfaces", {"interfaces": [{"id": "I1", "access": "pending", "direction": "in"}]}, "direction", "'in'"),
     ("out_of_scope", {"out_of_scope": [{"id": "X", "reason": ""}]}, "reason", "empty"),
@@ -398,11 +423,16 @@ def test_a_row_the_landscape_could_not_take_is_refused_with_section_row_and_colu
         ("## repos\n| id | url |\n|---|---|\n", ("'repos'", "line 2", "'access'", "missing")),
         ("## out_of_scope\n| id | said |\n|---|---|\n", ("'out_of_scope'", "line 2", "'reason'", "missing")),
         ("## repos\n| id | id | access |\n|---|---|---|\n", ("'repos'", "line 2", "'id'", "twice")),
-        ("## databases\n| id | access |\n|---|---|\n| D1 | granted |\n| D1 | pending |\n", ("'databases'", "row 2", "line 5", "'id'", "line 4")),
-        ("## databases\n| id | access |\n|---|---|\n| D1 | granted | extra |\n", ("'databases'", "row 1", "line 4", "3 cells", "2 columns")),
+        ("## databases\n| id | access |\n|---|---|\n| D1 | pending |\n| D1 | pending |\n", ("'databases'", "row 2", "line 5", "'id'", "line 4")),
+        ("## databases\n| id | access |\n|---|---|\n| D1 | pending | extra |\n", ("'databases'", "row 1", "line 4", "3 cells", "2 columns")),
         ("## databases\n| id | access |\n|---|---|\n| D1 |\n", ("'databases'", "row 1", "line 4", "1 cell", "2 columns")),
-        ("| id | access |\n|---|---|\n| D1 | granted |\n", ("line 1", "'| id | access |'", "before any '## ' section")),
-        ("## databases\n| id | access |\n|---|---|\n| D1 | granted |\n\n| id | access |\n| D2 | granted |\n", ("'databases'", "line 6", "second table")),
+        ("| id | access |\n|---|---|\n| D1 | pending |\n", ("line 1", "'| id | access |'", "before any '## ' section")),
+        ("## databases\n| id | access |\n|---|---|\n| D1 | pending |\n\n| id | access |\n| D2 | pending |\n", ("'databases'", "line 6", "second table")),
+        # F3: a row typed without its leading pipe is not prose, and is not dropped
+        ("## databases\n| id | access |\n|---|---|\n| D1 | pending |\nD2 | pending |\n", ("'databases'", "line 5", "'D2 | pending |'", "without its leading pipe")),
+        ("## databases\n| id | access |\n|---|---|\nD1 | pending |\n", ("'databases'", "line 4", "without its leading pipe")),
+        ("## databases\nid | access\n--- | ---\nD1 | pending\n", ("'databases'", "line 2", "'id | access'", "without its leading pipe")),
+        ("## databases\n| id | access |\n|---|---|\n| D1 | pending |\n  D2 | pending\n", ("'databases'", "line 5", "without its leading pipe")),
         ("## databases\n| id | access |\n|---|---|\n\n## databases\n| id | access |\n", ("'databases'", "line 5", "twice", "line 1")),
         ("---\nbatch: P01\n\n## repos\n", ("front matter", "not closed")),
     ],
@@ -834,6 +864,18 @@ def test_the_level_of_a_heading_tells_a_title_from_a_section(tmp_path):
     assert [row.cells["id"] for row in parse_form(form_from_docx(docx_file(tmp_path, as_heading_3, name="h3.docx")))] == ["OF_ORA"]
     with pytest.raises(AnswersError, match="unknown section 'Notes'"):
         parse_form(form_from_docx(docx_file(tmp_path, p("Notes", "Heading2") + table, name="notes.docx")))
+
+
+def test_a_row_typed_as_a_paragraph_under_the_table_is_refused_not_dropped(tmp_path):
+    """F3: a row pasted or typed outside the table is text with a pipe in it; it must not vanish as prose."""
+    body = p("databases", "Heading2") + tbl(text_row("id", "access"), text_row("D1", "pending")) + p("D2 | pending")
+    text = form_from_docx(docx_file(tmp_path, body))
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(text)
+
+    message = str(caught.value)
+    assert "'databases'" in message and f"line {line_of(text, 'D2 | pending')}" in message and "without its leading pipe" in message
 
 
 def test_a_table_that_no_heading_introduces_is_refused_not_dropped(tmp_path):

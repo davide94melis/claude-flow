@@ -13,7 +13,9 @@ What the reader does with the file (R03-48, R03-49):
 * The XML must be UTF-8 and must not hold a document type declaration or an entity declaration: no entity can
   be expanded, so the parser of ``xml.etree`` has nothing to be tricked with.
 * Every failure of ``zipfile``, ``zlib`` or the XML parser, and every ``OSError``, is a :class:`DocxError` that
-  names the file; nothing else escapes.
+  names the file; nothing else escapes. The numbers the reader takes from the file (an outline level, a grid span)
+  are one to four ASCII digits or the file is refused, and a ``ValueError`` that nothing foresaw is a
+  :class:`DocxError` too.
 * Tracked changes: ``w:del`` and ``w:moveFrom`` are dropped, ``w:ins`` and ``w:moveTo`` are kept, a row deleted
   with a tracked change is not a row. Content controls (``w:sdt``), hyperlinks, smart tags and the like are
   transparent; a content control that still shows its placeholder has no value. A body element that the reader
@@ -58,6 +60,7 @@ _HEADING_NAME = re.compile(r"heading ([1-9])")  # matched on the lower-cased nam
 _BODY_TEXT_LEVEL = 9  # w:outlineLvl 9 means "body text"
 _MAX_STYLE_HOPS = 20
 _MAX_GRID_SPAN = 100
+_SMALL_NUMBER = re.compile(r"[0-9]{1,4}")  # ASCII digits only, and bounded: Word writes 0..9 and a few columns
 _UTF_16_32_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
 _XML_DECLARATION = re.compile(rb"(?:\xef\xbb\xbf)?<\?xml\b[^>]*>")
 _DECLARED_ENCODING = re.compile(rb"""encoding\s*=\s*(["'])(.*?)\1""")
@@ -67,6 +70,10 @@ _READ_ERRORS = (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.erro
 
 class DocxError(ValueError):
     """The file is not a DOCX the reader accepts: unreadable, over a limit, not UTF-8, or it hides text."""
+
+
+class _Malformed(Exception):
+    """A value of the untrusted document that the reader cannot use; ``docx_blocks`` makes a DocxError of it."""
 
 
 @dataclass(frozen=True)
@@ -141,13 +148,29 @@ def _parse(data: bytes, label: str, name: str) -> ET.Element:
 # ---------------------------------------------------------------------------
 
 
+def _attribute_number(element: ET.Element | None, what: str) -> int | None:
+    """The ``w:val`` of ``element`` as a number, ``None`` if there is no element or no value.
+
+    The value comes from an untrusted file: only one to four ASCII digits are a number (``str.isdigit`` accepts
+    other scripts and superscripts, and ``int`` refuses a very long string of digits with a ``ValueError``).
+
+    Raises:
+        _Malformed: the value is anything else.
+    """
+    value = element.get(_VAL) if element is not None else None
+    if value is None:
+        return None
+    if _SMALL_NUMBER.fullmatch(value) is None:
+        raise _Malformed(f"{what} has the value {value[:20]!r}, which is not a number of at most four ASCII digits")
+    return int(value)
+
+
 def _outline_level(properties: ET.Element | None) -> int | None:
     """The heading level an ``outlineLvl`` of ``properties`` gives (0: body text), or ``None`` if it has none."""
-    element = properties.find(_OUTLINE) if properties is not None else None
-    value = element.get(_VAL) if element is not None else None
-    if value is None or not value.isdigit():
+    number = _attribute_number(properties.find(_OUTLINE) if properties is not None else None, "w:outlineLvl")
+    if number is None:
         return None
-    return int(value) + 1 if int(value) < _BODY_TEXT_LEVEL else 0
+    return number + 1 if number < _BODY_TEXT_LEVEL else 0
 
 
 def _style_table(root: ET.Element | None) -> dict[str, tuple[str, str | None, int | None]]:
@@ -288,9 +311,8 @@ class _Reader:
 
     def _span(self, cell: ET.Element) -> int:
         properties = cell.find(_TCPR)
-        element = properties.find(_GRID_SPAN) if properties is not None else None
-        value = element.get(_VAL) if element is not None else None
-        span = int(value) if value is not None and value.isdigit() and int(value) > 0 else 1
+        number = _attribute_number(properties.find(_GRID_SPAN) if properties is not None else None, "w:gridSpan")
+        span = number if number else 1
         if span > _MAX_GRID_SPAN:
             raise DocxError(f"{self._label}: a cell spans {span} columns, over the limit of {_MAX_GRID_SPAN}")
         return span
@@ -315,8 +337,9 @@ def docx_blocks(path: Path) -> list[Block]:
 
     Raises:
         DocxError: the file cannot be read as a DOCX, is over a limit, is not UTF-8 or is not WordprocessingML,
-            has a document type or entity declaration, is nested too deeply, or has an element with text that the
-            reader cannot place. The message names the file.
+            has a document type or entity declaration, is nested too deeply, has an outline level or a grid span
+            that is not a small number, or has an element with text that the reader cannot place. The message names
+            the file.
     """
     target = Path(path)
     label = target.name
@@ -330,8 +353,14 @@ def docx_blocks(path: Path) -> list[Block]:
             raise DocxError(f"{label}: {DOCUMENT_MEMBER} has no body")
         styles = _style_table(_parse(styles_data, label, STYLES_MEMBER) if styles_data is not None else None)
         return _Reader(label, styles).blocks(body)
+    except DocxError:
+        raise
+    except _Malformed as exc:
+        raise DocxError(f"{label}: {exc}") from exc
     except RecursionError as exc:  # before _READ_ERRORS: it is a RuntimeError too
         raise DocxError(f"{label}: the document is nested too deeply to be read") from exc
     except _READ_ERRORS as exc:
         detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         raise DocxError(f"{label}: cannot be read as a DOCX file ({type(exc).__name__}: {detail})") from exc
+    except ValueError as exc:  # whatever else a value of the untrusted file makes the standard library refuse
+        raise DocxError(f"{label}: the document has a value that cannot be read ({type(exc).__name__}: {str(exc)[:100]})") from exc

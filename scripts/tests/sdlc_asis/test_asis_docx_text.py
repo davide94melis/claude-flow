@@ -37,7 +37,7 @@ def run(text: str) -> str:
     return "<w:r><w:t>" + escape(text) + "</w:t></w:r>"
 
 
-def para(text: str = "", *, style: str | None = None, outline: int | None = None, runs: str | None = None) -> str:
+def para(text: str = "", *, style: str | None = None, outline: int | str | None = None, runs: str | None = None) -> str:
     ppr = ""
     if style is not None:
         ppr += '<w:pStyle w:val="' + style + '"/>'
@@ -49,8 +49,8 @@ def para(text: str = "", *, style: str | None = None, outline: int | None = None
     return "<w:p>" + ppr + content + "</w:p>"
 
 
-def cell(*paragraphs: str, span: int | None = None) -> str:
-    tcpr = '<w:tcPr><w:gridSpan w:val="' + str(span) + '"/></w:tcPr>' if span else ""
+def cell(*paragraphs: str, span: int | str | None = None) -> str:
+    tcpr = '<w:tcPr><w:gridSpan w:val="' + str(span) + '"/></w:tcPr>' if span is not None else ""
     return "<w:tc>" + tcpr + "".join(paragraphs) + "</w:tc>"
 
 
@@ -83,7 +83,7 @@ def styles_xml(*styles: str) -> bytes:
     return (DECLARATION + '<w:styles xmlns:w="' + W_NS + '">' + "".join(styles) + "</w:styles>").encode("utf-8")
 
 
-def style(style_id: str, name: str, *, based_on: str | None = None, outline: int | None = None) -> str:
+def style(style_id: str, name: str, *, based_on: str | None = None, outline: int | str | None = None) -> str:
     out = '<w:style w:type="paragraph" w:styleId="' + style_id + '"><w:name w:val="' + name + '"/>'
     if based_on is not None:
         out += '<w:basedOn w:val="' + based_on + '"/>'
@@ -504,10 +504,87 @@ def test_a_deeply_nested_document_is_a_docx_error_not_a_recursion_error(tmp_path
 
 
 def test_a_grid_span_that_would_allocate_a_huge_row_is_refused(tmp_path):
-    body = table(row(cell(para("a"), span=1000000)))
+    body = table(row(cell(para("a"), span=1000)))
 
-    with pytest.raises(DocxError, match=r"form\.docx.*span"):
+    with pytest.raises(DocxError, match=r"form\.docx.*spans 1000 columns"):
         docx_blocks(build(tmp_path, body))
+
+
+# A number that Word never writes for these attributes: str.isdigit() is true for the first two, and int() of
+# the third hits the limit of Python on the length of a number made of digits.
+GARBLED_NUMBERS = [
+    pytest.param("²", id="superscript-two"),
+    pytest.param("٣", id="arabic-indic-three"),
+    pytest.param("9" * 5000, id="five-thousand-digits"),
+    pytest.param("12345", id="five-digits"),
+    pytest.param("-1", id="negative"),
+    pytest.param("1.5", id="decimal"),
+    pytest.param("two", id="word"),
+    pytest.param("", id="empty"),
+]
+
+
+@pytest.mark.parametrize("value", GARBLED_NUMBERS)
+def test_a_garbled_outline_level_on_a_paragraph_is_a_docx_error_that_names_the_file(tmp_path, value):
+    path = build(tmp_path, para("repos", outline=value))
+
+    with pytest.raises(DocxError, match=r"form\.docx.*w:outlineLvl") as caught:
+        docx_blocks(path)
+
+    assert str(caught.value).count("form.docx") == 1 and len(str(caught.value)) < 300
+
+
+@pytest.mark.parametrize("value", GARBLED_NUMBERS)
+def test_a_garbled_outline_level_in_a_style_is_a_docx_error_that_names_the_file(tmp_path, value):
+    path = build(tmp_path, para("repos", style="Custom"), styles=styles_xml(style("Custom", "Form section", outline=value)))
+
+    with pytest.raises(DocxError, match=r"form\.docx.*w:outlineLvl") as caught:
+        docx_blocks(path)
+
+    assert str(caught.value).count("form.docx") == 1 and len(str(caught.value)) < 300
+
+
+@pytest.mark.parametrize("value", GARBLED_NUMBERS)
+def test_a_garbled_grid_span_is_a_docx_error_that_names_the_file(tmp_path, value):
+    path = build(tmp_path, table(row(cell(para("a"), span=value))))
+
+    with pytest.raises(DocxError, match=r"form\.docx.*w:gridSpan") as caught:
+        docx_blocks(path)
+
+    assert str(caught.value).count("form.docx") == 1 and len(str(caught.value)) < 300
+
+
+def test_numbers_written_with_ascii_digits_are_still_read(tmp_path):
+    body = para("repos", outline="01") + table(row(cell(para("a"), span="02"), cell(para("b"))))
+
+    blocks = docx_blocks(build(tmp_path, body))
+
+    assert blocks[0] == Block("heading", "repos") and blocks[0].level == 2
+    assert blocks[1].rows == (("a", "", "b"),)
+
+
+def test_a_docx_error_is_not_wrapped_a_second_time(tmp_path):
+    hidden_text = build(tmp_path, para("kept") + "<w:textFrame><w:r><w:t>x</w:t></w:r></w:textFrame>", name="hidden.docx")
+    doctype = build(tmp_path, document=DECLARATION.encode("utf-8") + b"<!DOCTYPE a><a/>", name="doctype.docx")
+
+    for path in (hidden_text, doctype):
+        with pytest.raises(DocxError) as caught:
+            docx_blocks(path)
+        assert str(caught.value).count(path.name) == 1 and "DocxError" not in str(caught.value)
+
+
+def test_a_value_error_that_nothing_foresaw_is_still_a_docx_error(tmp_path, monkeypatch):
+    path = build(tmp_path, para("kept"))
+
+    def boom(paragraph):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(docx_text, "_paragraph_text", boom)
+
+    with pytest.raises(DocxError, match=r"form\.docx.*boom") as caught:
+        docx_blocks(path)
+
+    assert str(caught.value).count("form.docx") == 1
 
 
 # ---------------------------------------------------------------------------------------------- standalone module
