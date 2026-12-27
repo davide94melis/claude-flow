@@ -113,12 +113,23 @@ def _check_slug(slug: str) -> str:
     return slug
 
 
+def _is_utf8(text: str) -> bool:
+    """Whether ``text`` can be written as UTF-8: a lone surrogate (from a JSON escape, say) cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _check_title(title: str) -> str:
     if not isinstance(title, str) or not title.strip():
         raise SourceError("the title must be a non-empty string")
     title = title.strip()
     if len(title.splitlines()) != 1:
         raise SourceError("the title must be on one line")
+    if not _is_utf8(title):
+        raise SourceError("the title holds a character that cannot be written as UTF-8 (a lone surrogate)")
     return title
 
 
@@ -146,12 +157,16 @@ def _write(root: Path, rel: str, text: str, *, replace: bool) -> None:
     """Write ``text`` as UTF-8 bytes (so LF stays LF on Windows); without ``replace`` a file that exists is refused."""
     path = root / rel
     try:
+        data = text.encode("utf-8")  # before anything is created: a failure here leaves no file and no folder
+    except UnicodeEncodeError as exc:
+        raise SourceError(f"{rel} cannot be written: the text holds a character that is not valid UTF-8") from exc
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise SourceError(f"{rel} cannot be written: {exc.strerror or exc}") from exc
     try:
         with path.open("wb" if replace else "xb") as handle:
-            handle.write(text.encode("utf-8"))
+            handle.write(data)
     except FileExistsError as exc:
         raise SourceError(f"{rel} already exists: a stored source is never overwritten") from exc
     except OSError as exc:
@@ -263,6 +278,14 @@ def _check_url(name: str, url: str) -> None:
         raise SourceError(f"{name}: the url cannot be parsed") from None
     if credentials:
         raise SourceError(f"{name}: the url carries credentials: use the url without user information")
+    if parts.query or parts.fragment:
+        raise SourceError(
+            f"{name}: the url has a query string or a fragment: a clone url has neither, and either can carry a secret"
+        )
+    left = findings(url)
+    if left:
+        detail = ", ".join(f"{kind}={count}" for kind, count in left.items())
+        raise SourceError(f"{name}: the url matches a secret or personal-data detector ({detail}); it is not repeated")
 
 
 def _check_row(row: CensusRow) -> None:
@@ -270,6 +293,8 @@ def _check_row(row: CensusRow) -> None:
     cells = (row.id, row.url, row.language, row.archived)
     if not all(isinstance(cell, str) for cell in cells):
         raise SourceError(f"{row.id!r}: every cell of a census row must be a string")
+    if not all(_is_utf8(cell) for cell in cells):
+        raise SourceError(f"{row.id!r}: a cell holds a character that cannot be written as UTF-8 (a lone surrogate)")
     name = row.id
     if _ASSET_ID.fullmatch(name) is None:
         raise SourceError(f"{name!r} is {NOT_AN_ASSET_ID}")
@@ -392,8 +417,9 @@ def normalize_census(export: Any) -> tuple[list[CensusRow], list[tuple[str, str]
 
     Raises:
         SourceError: the export is empty or has no usable repository, an entry has no name, no url or a field of the
-            wrong type, a url carries credentials, or two repositories are the same one (the same id, or ids that
-            give the same item key). The message names the repository.
+            wrong type, a url carries credentials, a query string, a fragment or something a secret detector flags
+            (the url is never repeated), or two repositories are the same one (the same id, or ids that give the
+            same item key). The message names the repository.
     """
     rows: list[CensusRow] = []
     skipped: list[tuple[str, str]] = []

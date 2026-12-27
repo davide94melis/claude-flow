@@ -328,6 +328,24 @@ def test_a_census_slug_is_refused_for_an_authorization_too(root: Path) -> None:
         authorization(root, slug="census-accessi")
 
 
+@pytest.mark.parametrize("make", [legacy, authorization])
+def test_a_lone_surrogate_in_the_title_is_refused_and_leaves_nothing_behind(root: Path, make) -> None:
+    with pytest.raises(SourceError, match="title.*UTF-8"):
+        make(root, title="Verbale \ud800")
+
+    assert not any(root.rglob("*"))  # no empty file, no folder: the same call can be made again
+    assert make(root).path.endswith(".md")
+
+
+def test_the_writer_encodes_before_it_creates_anything(root: Path) -> None:
+    with pytest.raises(SourceError, match="as-is/new/doc.md.*UTF-8"):
+        discovery_sources._write(root, "as-is/new/doc.md", "riga \ud800\n", replace=False)
+    with pytest.raises(SourceError, match="UTF-8"):
+        discovery_sources._write(root, "as-is/new/doc.md", "riga \ud800\n", replace=True)
+
+    assert not any(root.rglob("*"))
+
+
 # ---------------------------------------------------------------------------
 # the census export
 # ---------------------------------------------------------------------------
@@ -419,6 +437,26 @@ def test_an_export_with_only_skipped_names_is_refused() -> None:
         ([{"name": "of-legacy", "clone_url": 7}], ("of-legacy", "'clone_url' must be a string")),
         ([{"name": "of-legacy", "clone_url": "https://user:tok@git.example/x.git"}], ("of-legacy", "credentials")),
         ([{"name": "of-legacy", "clone_url": "https://tok@git.example/x.git"}], ("of-legacy", "credentials")),
+        (
+            [{"name": "of-legacy", "clone_url": "https://git.example/x.git?private_token=abcdef123456"}],
+            ("of-legacy", "query string or a fragment"),
+        ),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/x.git?ref=main"}], ("of-legacy", "query string")),
+        (
+            [{"name": "of-legacy", "clone_url": "https://git.example/x.git#access_token=abcdef123456"}],
+            ("of-legacy", "query string or a fragment"),
+        ),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/x.git#readme"}], ("of-legacy", "fragment")),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/token=abcdef123456/x.git"}], ("of-legacy", "SECRET=1")),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/x.git;token=abcdef123456"}], ("of-legacy", "SECRET=1")),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/AKIAABCDEFGHIJKLMNOP/x.git"}], ("of-legacy", "SECRET=1")),
+        (
+            [{"name": "of-legacy", "clone_url": "https://git.example/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk/x.git"}],
+            ("of-legacy", "SECRET=1"),
+        ),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/mario@example.com/x.git"}], ("of-legacy", "EMAIL=1")),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/x\ud800.git"}], ("of-legacy", "UTF-8")),
+        ([{"name": "of-legacy", "clone_url": "https://git.example/x.git", "language": "J\ud800"}], ("of-legacy", "UTF-8")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/a b.git"}], ("of-legacy", "url")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/a|b.git"}], ("of-legacy", "url")),
         ([{"name": "of-legacy", "clone_url": "https://git.example/x.git", "archived": "yes"}], ("of-legacy", "archived")),
@@ -441,6 +479,58 @@ def test_normalize_census_refuses_what_would_not_survive_the_landscape(export: o
     for needle in needles:
         assert needle in str(raised.value), ascii(str(raised.value))
     assert "tok" not in str(raised.value)  # a credential is never echoed
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://git.example/x.git?private_token=abcdef123456", "abcdef123456"),
+        ("https://git.example/x.git#access_token=abcdef123456", "abcdef123456"),
+        ("https://git.example/token=abcdef123456/x.git", "abcdef123456"),
+        ("https://git.example/AKIAABCDEFGHIJKLMNOP/x.git", "AKIAABCDEFGHIJKLMNOP"),
+        ("https://user:hunter2xyz@git.example/x.git", "hunter2xyz"),
+    ],
+)
+def test_a_url_with_a_secret_is_refused_naming_the_repo_and_never_repeated(url: str, secret: str) -> None:
+    with pytest.raises(SourceError) as raised:
+        normalize_census([{"name": "of-legacy", "clone_url": url}])
+
+    message = str(raised.value)
+    assert message.startswith("of-legacy:")
+    assert secret not in message and url not in message and "git.example" not in message
+
+
+def test_a_plain_clone_url_and_a_relative_path_are_still_taken() -> None:
+    export = [
+        {"name": "a1", "clone_url": "https://git.example/org/a1.git"},
+        {"name": "b2", "clone_url": "../b2"},
+        {"name": "c3", "clone_url": "https://git.example/org/repo-12345678901.git"},
+    ]
+
+    rows, _ = normalize_census(export)
+
+    assert [row.url for row in rows] == ["https://git.example/org/a1.git", "../b2", "https://git.example/org/repo-12345678901.git"]
+
+
+def test_a_cell_with_a_lone_surrogate_is_refused_and_no_census_file_is_left_behind(root: Path) -> None:
+    bad = CensusRow("x1", "https://git.example/x\ud800.git", "", "")
+    with pytest.raises(SourceError, match="x1.*UTF-8"):
+        render_census([bad], source=SOURCE, date=DATE)
+    with pytest.raises(SourceError, match="x1.*UTF-8"):
+        store_census(root, source=SOURCE, date=DATE, rows=[ROWS[0], bad])
+    with pytest.raises(SourceError, match="x1.*UTF-8"):
+        store_census(root, source=SOURCE, date=DATE, rows=[CensusRow("x1", "https://git.example/x.git", "J\ud800", "")])
+
+    assert not any(root.rglob("*"))
+    assert store_census(root, source=SOURCE, date=DATE, rows=ROWS).path == CENSUS_PATH  # the same source can be used again
+
+
+def test_a_url_with_a_query_or_a_secret_cannot_be_rendered_into_a_census_file(root: Path) -> None:
+    for url in ("https://git.example/x.git?private_token=abcdef123456", "https://git.example/token=abcdef123456/x.git"):
+        with pytest.raises(SourceError, match="x1"):
+            store_census(root, source=SOURCE, date=DATE, rows=[CensusRow("x1", url, "", "")])
+
+    assert not any(root.rglob("*"))
 
 
 def test_the_asset_grammar_is_the_one_of_the_landscape() -> None:
@@ -637,6 +727,8 @@ TABLE = "| id | url | language | archived |\n|---|---|---|---|\n"
         (HEADER + TABLE + "| a1 | https://x.example/a | |\n", ("line 8", "4 cells")),
         (HEADER + TABLE + "| a1 | https://x.example/a | | |\nnot a row\n", ("line 9", "row")),
         (HEADER + TABLE + "| a1 | https://u:p@x.example/a | | |\n", ("line 8", "credentials")),
+        (HEADER + TABLE + "| a1 | https://x.example/a.git?private_token=abcdef123456 | | |\n", ("line 8", "query string")),
+        (HEADER + TABLE + "| a1 | https://x.example/token=abcdef123456/a.git | | |\n", ("line 8", "SECRET=1")),
         (HEADER + TABLE + "| .github | https://x.example/a | | |\n", ("line 8", "asset id")),
         (HEADER + TABLE + "| a_b | https://x.example/a | | |\n| A-b | https://x.example/b | | |\n", ("line 9", "line 8", "same item key")),
         (HEADER + TABLE + "| a1 | https://x.example/a | | |\n| a1 | https://x.example/b | | |\n", ("line 9", "twice")),
