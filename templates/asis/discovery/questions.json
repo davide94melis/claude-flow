@@ -1,0 +1,34 @@
+{
+  "core": [
+    {"id": "Q-01", "it": "Qual è il cuore del sistema, se dovessi indicarne uno?", "en": "If you had to pick one, what is the heart of the system?", "gap_topic": "architecture", "minutes": 3},
+    {"id": "Q-02", "it": "Cosa non toccheresti mai, e perché?", "en": "What would you never touch, and why?", "gap_topic": "architecture", "minutes": 3},
+    {"id": "Q-03", "it": "Cosa è morto?", "en": "What is dead?", "gap_topic": "architecture", "minutes": 3},
+    {"id": "Q-04", "it": "Dove si rompe più spesso?", "en": "Where does it break most often?", "gap_topic": "risk", "minutes": 3},
+    {"id": "Q-05", "it": "Qual è la parte che nessuno capisce più?", "en": "Which part does nobody understand any more?", "gap_topic": "architecture", "minutes": 3},
+    {"id": "Q-06", "it": "Quale regola di business sorprenderebbe un nuovo arrivato?", "en": "Which business rule would surprise a newcomer?", "gap_topic": "architecture", "minutes": 3},
+    {"id": "Q-07", "it": "Cosa è già stato tentato e abbandonato?", "en": "What has already been tried and abandoned?", "gap_topic": "history", "minutes": 3},
+    {"id": "Q-08", "it": "Se dovessi riscriverlo, da cosa partiresti?", "en": "If you had to rewrite it, where would you start?", "gap_topic": "architecture", "minutes": 3}
+  ],
+  "appendices": {
+    "architect": [
+      {"id": "Q-A1", "it": "Come è diviso il sistema in strati, e dove passano i confini?", "en": "How is the system split into layers, and where are the boundaries?", "gap_topic": "architecture", "minutes": 3},
+      {"id": "Q-A2", "it": "Dove si potrebbe tagliare il sistema senza rompere tutto?", "en": "Where could the system be cut without breaking everything?", "gap_topic": "architecture", "minutes": 3},
+      {"id": "Q-A3", "it": "Con quali sistemi esterni parla, in che direzione e con quale protocollo?", "en": "Which external systems does it talk to, in which direction and over which protocol?", "gap_topic": "architecture", "minutes": 3},
+      {"id": "Q-A4", "it": "Quali decisioni del passato pesano ancora oggi?", "en": "Which past decisions still weigh on it today?", "gap_topic": "history", "minutes": 3}
+    ],
+    "tech-lead": [
+      {"id": "Q-T1", "it": "Dove è sepolto il debito tecnico?", "en": "Where is the technical debt buried?", "gap_topic": "risk", "minutes": 3},
+      {"id": "Q-T2", "it": "Quali moduli conosce una persona sola?", "en": "Which modules does only one person know?", "gap_topic": "risk", "minutes": 3}
+    ],
+    "sme": [
+      {"id": "Q-S1", "it": "Perché esiste la regola che sorprende di più?", "en": "Why does the most surprising rule exist?", "gap_topic": "architecture", "minutes": 3},
+      {"id": "Q-S2", "it": "Quali casi limite deve gestire, e quasi nessuno li ricorda?", "en": "Which edge cases must it handle that almost nobody remembers?", "gap_topic": "risk", "minutes": 3},
+      {"id": "Q-S3", "it": "Quali vincoli normativi passano dal sistema?", "en": "Which regulatory constraints go through the system?", "gap_topic": "architecture", "minutes": 3}
+    ],
+    "operations": [
+      {"id": "Q-E1", "it": "Cosa gira di notte, e a che ora?", "en": "What runs at night, and at what time?", "gap_topic": "architecture", "minutes": 3},
+      {"id": "Q-E2", "it": "Cosa si rompe, e come ve ne accorgete?", "en": "What breaks, and how do you notice?", "gap_topic": "risk", "minutes": 3},
+      {"id": "Q-E3", "it": "Quali incident si ripetono?", "en": "Which incidents keep coming back?", "gap_topic": "risk", "minutes": 3}
+    ]
+  }
+}
