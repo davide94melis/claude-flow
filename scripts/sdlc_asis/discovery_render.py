@@ -375,14 +375,26 @@ def _text_of(perimeter: dict | None, key: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _pinned_repos(perimeter: dict) -> list[dict]:
-    """The repos of the landscape that have a ``commit_pin``, as the manifest wants them (a census gives none)."""
+def _landscape_repos(perimeter: dict) -> list[dict]:
     items = perimeter.get("repos")
     return [
-        {"id": item["id"], "commit_pin": item["commit_pin"]}
-        for item in (items if isinstance(items, list) else [])
-        if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("commit_pin"), str)
+        item for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
     ]
+
+
+def _pinned_repos(perimeter: dict) -> list[dict]:
+    """The repos of the landscape that have a ``commit_pin``, as the manifest wants them (a census gives none)."""
+    return [
+        {"id": item["id"], "commit_pin": item["commit_pin"]}
+        for item in _landscape_repos(perimeter)
+        if isinstance(item.get("commit_pin"), str)
+    ]
+
+
+def _unpinned_repo_ids(perimeter: dict) -> list[str]:
+    """The ids of the repos of the landscape with no ``commit_pin``: a pin the manifest still holds for one is stale."""
+    return [item["id"] for item in _landscape_repos(perimeter) if not isinstance(item.get("commit_pin"), str)]
 
 
 def _card_hashes(claims: Sequence[dict], language: str, mode: str | None, landscape: bool) -> dict[str, str]:
@@ -406,8 +418,11 @@ def _refresh(root: Path, perimeter: dict | None, hashes: Mapping[str, str]) -> l
     if perimeter is None and not path.exists():
         return []
     before = path.read_bytes() if path.is_file() else None
-    repos = None if perimeter is None else _pinned_repos(perimeter)  # the landscape is authoritative for the pins
-    refresh_manifest(root, repos=repos, card_hashes=hashes)
+    # The landscape is authoritative for the pins, for the ones it gives and for the ones it no longer gives (a later
+    # round may revise a granted repo to pending): a merge alone never removes a pin, so the manifest is told to drop it.
+    repos = None if perimeter is None else _pinned_repos(perimeter)
+    unpinned = None if perimeter is None else _unpinned_repo_ids(perimeter)
+    refresh_manifest(root, repos=repos, drop_repos=unpinned, card_hashes=hashes)
     return [MANIFEST_PATH] if path.read_bytes() != before else []
 
 

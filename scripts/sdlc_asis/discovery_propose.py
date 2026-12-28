@@ -556,6 +556,8 @@ class _Builder:
         facts = [self._fact(source.rel, item["anchor"]["locator"], source.text, spec)]
         facts += self._authorization_fact(item)
         statement = self._statement(item)
+        if self._held_against_census(item, source):
+            return
         first = facts[0]["fact_id"]
         existing = self.ledger.seen.get((statement, first))
         if existing is not None:
@@ -568,6 +570,21 @@ class _Builder:
         self.content[(statement, first)] = item["key"]
         self._register(item["key"], facts)
         self._queue(item, statement, declared_by, facts)
+
+    def _held_against_census(self, item: dict, source: _Source) -> bool:
+        """Skip a census item for an asset the ledger already has: the census is the weakest source (R03-42 follow-up).
+
+        A census never revises a declared perimeter claim (it would drop its pin, its owner and its authorization);
+        only an item that a person said, or a document, can. An asset the ledger does not have is still a new claim.
+        """
+        if source.kind != "census" or item["topic"] != "perimeter":
+            return False
+        held = self.ledger.assets.get((item["asset"]["section"], item["asset"]["id"]))
+        if held is None:
+            return False
+        self.skipped.append((item["key"], f"already in the ledger as {held}: a census does not revise a declared asset"))
+        self.claim_of[item["key"]] = held
+        return True
 
     def _statement(self, item: dict) -> str:
         if item["topic"] == "perimeter":

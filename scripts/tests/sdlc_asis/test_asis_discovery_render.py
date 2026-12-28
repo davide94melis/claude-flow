@@ -650,6 +650,50 @@ def test_a_landscape_of_unpinned_repos_leaves_the_manifest_repos_empty(tmp_path:
     assert "REDUCED COVERAGE" in _text(root, ASSESSMENT_EN).splitlines()[1]
 
 
+def _unpinned_revision_of_the_repo() -> dict:
+    """The claim of ``_repo_claim`` revised to ``pending``, with no pin and no authorization (a second round)."""
+    asset = {
+        "section": "repos", "id": "of-legacy", "url": "../of-legacy", "owner": "unknown", "access": "pending",
+        "probe_allowed": False, "blocker": "The access is being renegotiated.",
+    }
+    return {
+        **_repo_claim(), "rev": 2, "statement": "Repo of-legacy is in the perimeter (access: pending).",
+        "evidence": ["f#85db56d4"], "asset": asset,
+    }
+
+
+def test_a_repo_that_loses_its_pin_in_a_later_round_loses_it_in_the_manifest_too(demo: Path):
+    _demo_without_landscape(demo, _repo_claim(), _database_claim())
+    render_discovery(demo)
+    assert _manifest(demo)["repos"] == [{"id": "of-legacy", "commit_pin": PIN}]
+    _add_claims(demo, _unpinned_revision_of_the_repo())
+
+    written = render_discovery(demo)
+
+    assert MANIFEST_PATH in written
+    assert _manifest(demo)["repos"] == []
+    assert check_project(demo) == []  # no MANIFEST_PIN_MISMATCH
+    assert render_discovery(demo) == []  # and a second run has nothing left to do
+
+
+def test_a_pin_that_is_still_in_the_landscape_stays_in_the_manifest_when_another_repo_loses_its(demo: Path):
+    other = _perimeter_claim(
+        "AS-PERIM-004",
+        {"section": "repos", "id": "of-web", "url": "../of-web", "owner": "team-web", "access": "granted",
+         "probe_allowed": False, "commit_pin": "1234567"},
+        ["f#85db56d4", "f#d209a361"],
+    )
+    _demo_without_landscape(demo, _repo_claim(), other)
+    render_discovery(demo)
+    _add_claims(demo, _unpinned_revision_of_the_repo())
+
+    render_discovery(demo)
+
+    assert _manifest(demo)["repos"] == [{"id": "of-web", "commit_pin": "1234567"}]
+    # the demo's asis_repos names only of-legacy, so the repo set diverges; the pins agree
+    assert {violation.code for violation in check_project(demo)} == {"REPO_SET_DIVERGENCE"}
+
+
 def test_a_perimeter_that_cannot_be_projected_refuses_the_render_and_writes_nothing(demo: Path):
     granted_without_authorization = {**_repo_claim(), "evidence": ["f#85db56d4"]}
     _demo_without_landscape(demo, granted_without_authorization)

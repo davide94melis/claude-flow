@@ -459,6 +459,59 @@ def test_a_perimeter_claim_is_revised_and_an_old_item_file_never_flips_it_back(b
     assert [key for key, _ in again.skipped] == ["p-granted", "p-pending"]
 
 
+CENSUS = "as-is/discovery/sources/census-gh-2026.md"
+
+
+def write_census(root: Path) -> None:
+    write_text(root, CENSUS, (
+        "# Census: gh-2026\n\nDocumento: census-gh-2026\nData: 2026-12-01\n\n| id | url | language | archived |\n"
+        "|---|---|---|---|\n| billing | https://example.org/acme/billing.git | java | false |\n"
+        "| of-legacy | https://example.org/acme/of-legacy.git | java | false |\n"
+    ))
+
+
+def census_item(asset_id: str, locator: str) -> dict:
+    asset = {"section": "repos", "id": asset_id, "access": "unknown", "owner": "unknown", "probe_allowed": False,
+             "url": f"https://example.org/acme/{asset_id}.git", "language": "java"}
+    return perimeter_item(f"c-gh-2026-{asset_id}", asset, anchor=CENSUS, locator=locator, said=None)
+
+
+def test_a_census_item_never_revises_an_asset_that_is_already_in_the_ledger(bare: Path) -> None:
+    write_items(bare, {"items": [granted_repo()]}, "p01")
+    propose(bare)
+    apply_plan(bare)
+    ledger_before = (bare / CLAIMS).read_bytes()
+    write_census(bare)
+    write_items(bare, {"items": [census_item("billing", "L8"), census_item("of-legacy", "L9")]}, "census")
+
+    plan = propose(bare)
+
+    assert [(proposal.id, proposal.action) for proposal in plan.proposals] == [("c-gh-2026-billing", "create")]
+    reasons = dict(plan.skipped)
+    assert "AS-PERIM-001" in reasons["c-gh-2026-of-legacy"] and "census" in reasons["c-gh-2026-of-legacy"]
+    apply_plan(bare)
+    held = last_claims(bare)["AS-PERIM-001"]
+    assert held["rev"] == 1 and held["asset"]["access"] == "granted" and held["asset"]["commit_pin"] == COMMIT_PIN
+    assert len(held["evidence"]) == 2  # the authorization is still there
+    assert last_claims(bare)["AS-PERIM-002"]["asset"]["id"] == "billing"  # a census still makes a claim for a new asset
+    assert (bare / CLAIMS).read_bytes().startswith(ledger_before)  # the old lines are untouched
+
+
+def test_an_answers_row_still_revises_an_asset_that_a_census_declared(bare: Path) -> None:
+    write_census(bare)
+    write_items(bare, {"items": [census_item("of-legacy", "L9")]}, "census")
+    propose(bare)
+    apply_plan(bare)
+    (bare / PROPOSALS_PATH).unlink()
+    pending = perimeter_item("p-pending", repo_asset(access="pending"), anchor=GALLI, locator="L13", said="read")
+    del pending["asset"]["commit_pin"]
+    write_items(bare, {"items": [pending]}, "p02")
+
+    plan = propose(bare)
+
+    assert [(proposal.id, proposal.action) for proposal in plan.proposals] == [("p-pending", "revise")]
+
+
 def test_two_items_of_the_same_asset_in_one_run_are_refused(bare: Path) -> None:
     other = perimeter_item("p-pending", repo_asset(access="pending"), anchor=GALLI, locator="L13", said="read")
     del other["asset"]["commit_pin"]

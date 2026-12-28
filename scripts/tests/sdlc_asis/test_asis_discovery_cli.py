@@ -362,6 +362,32 @@ def test_a_second_round_with_a_pending_database_applies_and_regenerates_the_land
     assert [(db["id"], db["access"]) for db in after["databases"]] == [("of-db", "pending")]
 
 
+FORM_P02_UNPINNED = """# Questionario P02: perimetro e accessi
+
+## repos
+| id | url | commit_pin | language | owner | access | probe_allowed | blocker | authorization | said |
+|---|---|---|---|---|---|---|---|---|---|
+| of-legacy | https://git.example.org/acme/of-legacy.git |  | java | Neri | pending | false | accesso in rinegoziazione |  | told |
+"""
+
+
+def test_a_second_round_that_takes_the_pin_of_a_repo_away_leaves_a_manifest_that_validates(
+    after_round_one: Project,
+) -> None:
+    assert json.loads(after_round_one.read("as-is/manifest.json"))["repos"] == [
+        {"id": "of-legacy", "commit_pin": "7f3a91c"}
+    ]
+    answer(after_round_one, "P02", FORM_P02_UNPINNED)  # the correction of the perimeter that the skill prescribes
+    proposed = propose(after_round_one)
+    assert any(line.startswith("proposal p-p02-repos-of-legacy: revise AS-PERIM-001") for line in proposed.lines)
+    apply_all(after_round_one, date="2026-12-03")
+
+    assert ok(after_round_one.run("validate")).lines == ["OK"]  # no MANIFEST_PIN_MISMATCH
+    assert json.loads(after_round_one.read("as-is/manifest.json"))["repos"] == []
+    assert "commit_pin" not in landscape_of(after_round_one)["repos"][0]
+    assert ok(after_round_one.run("discovery-render")).lines == []
+
+
 def test_apply_with_none_accepted_still_runs_the_renderer_and_leaves_no_landscape(
     before_apply: Steps, tmp_path: Path
 ) -> None:
@@ -873,6 +899,33 @@ def test_a_bad_census_is_refused_without_repeating_a_secret_and_writes_nothing(p
         "discovery-census", "--source", "acme", "--export", project.cwd / "none.json", "--date", "2026-12-01",
     ))
     assert "none.json" in missing.err and project.snapshot() == {}
+
+
+def test_a_census_after_the_perimeter_round_skips_the_granted_repo_and_the_ledger_stays_valid(
+    after_round_one: Project,
+) -> None:
+    ledger_before = after_round_one.read("as-is/claims.jsonl")
+    export = [
+        {"name": "of-legacy", "clone_url": "https://git.example.org/acme/of-legacy.git", "language": "Java"},
+        {"name": "of-new", "clone_url": "https://git.example.org/acme/of-new.git", "language": "Go"},
+    ]
+    ok(_census(after_round_one, json.dumps(export)))
+
+    proposed = propose(after_round_one)
+
+    skipped = [line for line in proposed.lines if line.startswith("skipped c-acme-of-legacy: ")]
+    assert len(skipped) == 1 and "AS-PERIM-001" in skipped[0]
+    assert [line.split(":")[0] for line in proposed.lines if line.startswith("proposal ")] == ["proposal c-acme-of-new"]
+    assert after_round_one.read("as-is/claims.jsonl") == ledger_before  # propose writes no claim
+    apply_all(after_round_one, date="2026-12-03")
+
+    assert ok(after_round_one.run("validate")).lines == ["OK"]
+    by_id = {repo["id"]: repo for repo in landscape_of(after_round_one)["repos"]}
+    assert by_id["of-legacy"]["access"] == "granted" and by_id["of-legacy"]["commit_pin"] == "7f3a91c"
+    assert by_id["of-new"]["access"] == "unknown"
+    assert json.loads(after_round_one.read("as-is/manifest.json"))["repos"] == [
+        {"id": "of-legacy", "commit_pin": "7f3a91c"}
+    ]
 
 
 # ------------------------------------------------------------------------ discovery-conflicts, discovery-propose

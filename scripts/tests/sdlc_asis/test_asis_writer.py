@@ -840,6 +840,30 @@ def test_refresh_manifest_merges_the_maps_and_the_repos(make_project):
     assert refresh_manifest(root, repos={"ba-back-end": "7f3a91c"})["repos"] == both  # a mapping id -> pin works too
 
 
+def test_refresh_manifest_drops_the_repos_it_is_told_to_drop(make_project):
+    root = make_project
+    both = [{"id": "ba-back-end", "commit_pin": "7f3a91c"}, {"id": "other", "commit_pin": "abcdef1"}]
+    refresh_manifest(root, repos=both)
+
+    manifest = refresh_manifest(root, drop_repos=["other", "never-there"])  # an id that is not there is no error
+
+    assert manifest["repos"] == [{"id": "ba-back-end", "commit_pin": "7f3a91c"}]
+    assert refresh_manifest(root, drop_repos=["other"]) == manifest  # idempotent
+    # the same call may merge a pin and drop another one
+    both_again = refresh_manifest(root, repos={"third": "1234567"}, drop_repos=["ba-back-end"])
+    assert both_again["repos"] == [{"id": "third", "commit_pin": "1234567"}]
+
+
+def test_refresh_manifest_refuses_to_merge_and_drop_the_same_repo_and_leaves_the_file_alone(make_project):
+    root = make_project
+    before = (root / MANIFEST).read_bytes()
+    with pytest.raises(ValueError, match="ba-back-end"):
+        refresh_manifest(root, repos={"ba-back-end": "7f3a91c"}, drop_repos=["ba-back-end"])
+    with pytest.raises(ValueError, match="drop_repos"):
+        refresh_manifest(root, drop_repos="ba-back-end")  # a bare string would be read letter by letter
+    assert (root / MANIFEST).read_bytes() == before
+
+
 def test_refresh_manifest_is_idempotent(make_project):
     root = make_project
     first = refresh_manifest(root, extractor_versions={"inventory": "1.0"})

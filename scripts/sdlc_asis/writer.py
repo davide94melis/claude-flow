@@ -419,10 +419,25 @@ def _landscape_repos(perimeter: dict) -> list[dict]:
     ]
 
 
-def _merge_repos(current: list[dict], given: list[dict]) -> list[dict]:
+def _merge_repos(current: list[dict], given: list[dict], dropped: frozenset[str] = frozenset()) -> list[dict]:
     merged = {entry["id"]: entry for entry in current}  # a replaced entry keeps its position
     merged.update({entry["id"]: entry for entry in given})
-    return list(merged.values())
+    return [entry for entry in merged.values() if entry["id"] not in dropped]
+
+
+def _dropped_ids(drop_repos: Iterable[str] | None, given: list[dict]) -> frozenset[str]:
+    """The ids of ``drop_repos``, which must be a collection of strings that shares no id with ``given``."""
+    if drop_repos is None:
+        return frozenset()
+    if isinstance(drop_repos, (str, bytes)) or not isinstance(drop_repos, Iterable):
+        raise ValueError(f"drop_repos: expected a list of repo ids, found {drop_repos!r}")
+    dropped = frozenset(drop_repos)
+    if not all(isinstance(repo_id, str) for repo_id in dropped):
+        raise ValueError(f"drop_repos: every repo id must be a string, found {sorted(map(repr, dropped))}")
+    clash = sorted(dropped & {entry["id"] for entry in given})
+    if clash:
+        raise ValueError(f"repos and drop_repos both name {', '.join(clash)}: a repo is merged or dropped, not both")
+    return dropped
 
 
 def _merge_map(current: Any, given: Mapping[str, str] | None, key: str) -> Any:
@@ -453,6 +468,7 @@ def refresh_manifest(
     project_root: Path | str,
     *,
     repos: Mapping[str, str] | Iterable[Mapping[str, str]] | None = None,
+    drop_repos: Iterable[str] | None = None,
     inventory_sha256: str | None = None,
     extractor_versions: Mapping[str, str] | None = None,
     prompt_versions: Mapping[str, str] | None = None,
@@ -468,7 +484,11 @@ def refresh_manifest(
     ``prompt_versions`` and ``card_hashes`` are united with the ones already in the manifest (the new value
     wins on a shared key). ``repos`` is a mapping ``id -> commit_pin`` or a list of ``{"id", "commit_pin"}``;
     it is merged by id into the repos of the manifest, and a manifest that does not exist yet takes the repos
-    of the landscape, or none when there is no landscape. The document is validated against the manifest
+    of the landscape, or none when there is no landscape. ``drop_repos`` lists the ids to remove from the repos
+    of the manifest (a pin cannot be erased by a merge, and an entry has no pin-less form): the render of phase 0
+    names the repos of the landscape that have no ``commit_pin``, so that a later round that takes a pin away
+    does not leave the old one behind. An id that is not in the manifest is ignored; one that ``repos`` also
+    names is an error. The document is validated against the manifest
     schema before it is written (``indent=2``, LF, final newline, the file is not rewritten when nothing
     changed).
 
@@ -486,8 +506,10 @@ def refresh_manifest(
     repo_list = (
         _repo_entries(current_repos, MANIFEST_PATH) if current_repos is not None else _landscape_repos(perimeter or {})
     )
-    if repos is not None:
-        repo_list = _merge_repos(repo_list, _repo_entries(repos, "repos"))
+    given = _repo_entries(repos, "repos") if repos is not None else []
+    dropped = _dropped_ids(drop_repos, given)
+    if repos is not None or dropped:
+        repo_list = _merge_repos(repo_list, given, dropped)
     known: dict[str, Any] = {"schema_version": base.get("schema_version", 1), "repos": repo_list}
     for key, value in (
         ("extractor_versions", _merge_map(base.get("extractor_versions"), extractor_versions, "extractor_versions")),
