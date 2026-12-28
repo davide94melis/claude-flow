@@ -47,7 +47,7 @@ Anche questa cartella **non va mai data alle skill**.
 | `REVIEW.md` | una riga per file golden: lo stato della revisione umana (`pending-human-review` finche' nessuno lo ha letto) |
 
 Fuori dal golden, per natura (path di macchina o date): `.work/`, `egress-log.jsonl`, `cost-log.jsonl`,
-`decisions.md`, `slice-selection.json`. Le regole prodotte dal modello (fase 3, ponte LLM) stanno in `phase3-llm/`
+`decisions.md` (salvo in `phase0/`), `slice-selection.json`. Le regole prodotte dal modello (fase 3, ponte LLM) stanno in `phase3-llm/`
 ma non sono deterministiche e non si confrontano byte per byte: sono un insieme candidato, confrontato con le
 trappole da `golden.compare_rules`. Il risultato grezzo del workflow, rigiocato dal test
 `scripts/tests/context/test_ctx_post_phase3.py`, e' l'ingresso del ledger «dopo la fase 3».

@@ -32,7 +32,7 @@ La corsia A è di Davide; la B è del collega, che costruisce nell'ordine **04d,
 - **slice**: un modulo di un repo (id `<repo>:<modulo>`; il modulo è il package Java o la cartella). È l'unità che si «compra»: al gate della fase 1 una persona sceglie quali slice far interpretare dal modello, e una slice è *acquistabile* se ha almeno un file di codice.
 - **pin**: il commit di un repo scritto in `landscape.yaml`. Il codice si legge sempre a quel commit, mai dall'albero di lavoro.
 - **landscape** (`landscape.yaml`): il perimetro dichiarato (repo, database, interfacce, batch) con, per ogni asset, l'accesso (`access: granted` e simili). Lo scrive la fase 0, lo leggono tutte le altre.
-- **gate**: il punto in cui la catena si ferma e decide una persona (fase 0: `landscape.yaml` valido; fase 1: quali slice; fase 2: le chiavi esterne inferite; fase 7: gli esperti, via CLARIFY).
+- **gate**: il punto in cui la catena si ferma e decide una persona (fase 0: `landscape.yaml` valido e `asis_repos` confermato, `discovery-gate`; fase 1: quali slice; fase 2: le chiavi esterne inferite; fase 7: gli esperti, via CLARIFY).
 - **golden**: l'uscita attesa di una fase sul demo, congelata in `expected/golden/` e confrontata byte per byte; quella del modello non è deterministica ed è solo un insieme candidato.
 - **fatto e claim**: un *fatto* (`evidence.ndjson`) è l'ancoraggio a uno span di un file, con il suo hash; un *claim* (`claims.jsonl`) è un'affermazione del ledger che cita almeno un fatto.
 
