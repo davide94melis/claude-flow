@@ -25,7 +25,7 @@ is public information about the repositories, not a document of a person: it is 
 model, and its facts are ``census`` / ``static-read`` with the fixed confidence of ``discovery_propose``.
 
 Every failure is a :class:`SourceError` that names the slug, the repository or the line. A message never repeats a
-URL, because a URL can hold a credential. The clock is read only by the egress log, through ``now``.
+URL, because a URL can hold a credential. The url check is the one of the perimeter form (``discovery_screen``). The clock is read only by the egress log, through ``now``.
 """
 from __future__ import annotations
 
@@ -36,9 +36,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .discovery_answers import item_key
+from .discovery_screen import url_problem
 from .egress import EGRESS_LOG, EgressBlocked, Payload, PayloadSource, build_payload, findings, redact
 from .rules import AUTHORIZATIONS_DIR
 from .spans import normalize_text
@@ -55,7 +55,6 @@ _KINDS = ("legacy", "authorization")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")  # a slug, a census source
 _LETTER = re.compile(r"[a-z]")
 _ASSET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # the grammar of landscape.schema.json
-_URL_UNSAFE = re.compile(r"[\s\x00-\x1f\x7f|]")
 _CELL_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029|]")
 _JSON_SPACE = re.compile(r"\s*")
 _URL_FIELDS = ("clone_url", "html_url", "url")  # in order of preference (R03-61)
@@ -269,22 +268,9 @@ def store_document(
 
 
 def _check_url(name: str, url: str) -> None:
-    if not url or _URL_UNSAFE.search(url):
-        raise SourceError(f"{name}: the url is empty or holds a space, a control character or '|'")
-    try:
-        parts = urlsplit(url)
-        credentials = parts.username is not None or parts.password is not None
-    except ValueError:  # the error of urlsplit may quote the netloc, so it is not repeated
-        raise SourceError(f"{name}: the url cannot be parsed") from None
-    if credentials:
-        raise SourceError(f"{name}: the url carries credentials: use the url without user information")
-    if parts.query or parts.fragment:
-        raise SourceError(
-            f"{name}: the url has a query string or a fragment: a clone url has neither, and either can carry a secret"
-        )
-    secrets = findings(url).get("SECRET", 0)  # only secrets: a phone-like repo name or `git@host:` is not a refusal
-    if secrets:
-        raise SourceError(f"{name}: the url matches a secret detector (SECRET={secrets}); it is not repeated")
+    problem = url_problem(url)  # the same check as the url column of the perimeter form (discovery_screen)
+    if problem is not None:
+        raise SourceError(f"{name}: {problem}")
 
 
 def _check_row(row: CensusRow) -> None:

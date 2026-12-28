@@ -12,6 +12,10 @@ The path of the data::
 * :func:`parse_form` reads the rows, by column name (the order of the columns is free), and refuses with
   :class:`AnswersError`, naming section, row, line and column, whatever the landscape could not take later: it
   never drops a row and never lets a bad value go through to a message that no longer says where it came from.
+  It also refuses what must not be committed: a free-text cell that matches a detector of personal data or secrets
+  (``discovery_screen``), and a repo ``url`` that a census would refuse. The form is refused, not cleaned: the
+  answers file is not redacted. A refusal repeats a cell only for the closed vocabularies, as ``ascii()`` cut at
+  40 characters; for any other column it names the place and, for a screened cell, the detector.
 * :func:`render_answers` writes the canonical file: fixed front matter (R03-46), the columns of each section in
   the canonical order, one line per row, only the sections that have rows. ``source_sha256`` is the digest of the
   input: of the UTF-8 bytes of the filled form after LF-normalisation (``spans.normalize_text``) for a Markdown
@@ -38,6 +42,7 @@ from typing import NamedTuple, NoReturn
 
 from .discovery_landscape import PERIMETER_SECTIONS
 from .discovery_questionnaire import QuestionnaireError, questionnaire_path
+from .discovery_screen import detector_list, personal_data, url_problem
 from .discovery_transcript import TranscriptError, _check_date, _check_name, _check_role
 from .docx_text import docx_blocks
 from .rules import AUTHORIZATIONS_DIR
@@ -69,6 +74,13 @@ _SEPARATOR_CELL = re.compile(r":?-+:?")
 _UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 _NOT_KEY_CHAR = re.compile(r"[^A-Za-z0-9-]")
 _CLOSED_VOCABULARIES = ("access", "probe_allowed", "direction", "said")
+# What a person may write in a column is checked by its grammar (id, commit_pin, authorization), by its vocabulary or by
+# the url check; every other column is free text and goes through the detectors of personal data and secrets (E1).
+_CHECKED_COLUMNS = frozenset(("id", "commit_pin", "authorization", "url", *_CLOSED_VOCABULARIES))
+_FREE_COLUMNS: tuple[str, ...] = tuple(dict.fromkeys(
+    column for columns in FORM_COLUMNS.values() for column in columns if column not in _CHECKED_COLUMNS
+))
+_ECHOED = 40  # the most a refusal repeats of a cell, and only of a cell of a closed vocabulary
 _PIPE, _ESCAPED_PIPE = "|", "\\|"
 
 _QUESTION_IDS = ("Q-P1", "Q-P2")
@@ -84,6 +96,11 @@ _LAYOUT: dict[str, dict] = {
         "needs": (
             "authorization = <nome-file>#L<riga> di un file in {folder}/. Ogni repo richiede url; un asset con access "
             "granted richiede anche authorization, e un repo granted anche commit_pin."
+        ),
+        "warn": (
+            "Non scrivere dati personali né segreti (email, IBAN, codice fiscale, carta, password, token) in nessuna "
+            "colonna di testo libero ({columns}): il modulo con una cella così viene rifiutato, non ripulito. "
+            "L'url di un repo è senza credenziali, query o frammento."
         ),
         "questions": (
             "Quali vincoli valgono (on-prem, finestre di rilascio, change control)?",
@@ -101,6 +118,11 @@ _LAYOUT: dict[str, dict] = {
         "needs": (
             "authorization = <file-name>#L<line> of a file in {folder}/. Every repo needs url; an asset with access "
             "granted also needs authorization, and a granted repo also commit_pin."
+        ),
+        "warn": (
+            "Do not write personal data or secrets (email, IBAN, tax code, card, password, token) in any free-text "
+            "column ({columns}): a form with such a cell is refused, not cleaned. "
+            "The url of a repo has no credentials, query string or fragment."
         ),
         "questions": (
             "Which constraints apply (on-prem, release windows, change control)?",
@@ -246,7 +268,12 @@ def _check_form_date(date: str) -> str:
 
 def _instructions(layout: dict) -> str:
     vocabulary = {name: ", ".join(values) for name, values in _vocabulary().items()}
-    return "\n".join((layout["fill"], layout["allowed"].format(**vocabulary), layout["needs"].format(folder=AUTHORIZATIONS_DIR)))
+    return "\n".join((
+        layout["fill"],
+        layout["allowed"].format(**vocabulary),
+        layout["needs"].format(folder=AUTHORIZATIONS_DIR),
+        layout["warn"].format(columns=", ".join(_FREE_COLUMNS)),
+    ))
 
 
 def _section_block(section: str, questions: Sequence[str]) -> str:
@@ -327,9 +354,15 @@ def _read_header(table: _Table, cells: list[str], number: int) -> tuple[str, ...
     return tuple(cells)
 
 
+def _echo(value: str) -> str:
+    """``ascii(value)`` cut at :data:`_ECHOED` characters: all a refusal repeats of a cell (closed vocabularies only)."""
+    shown = ascii(value)
+    return shown if len(shown) <= _ECHOED else shown[: _ECHOED - 3] + "..."
+
+
 def _refuse(place: _Place, values: dict[str, str], column: str, why: str) -> NoReturn:
     ident = values.get("id", "")
-    who = f", id {ident!r}" if ident else ""
+    who = f", id {ident!r}" if ident and _ID.fullmatch(ident) else ""  # an id that breaks its grammar is not repeated
     raise AnswersError(f"section '{place.section}', row {place.row} (line {place.line}{who}), column '{column}': {why}")
 
 
@@ -337,17 +370,32 @@ def _check_vocabularies(place: _Place, values: dict[str, str]) -> None:
     for column, allowed in _vocabulary().items():
         value = values.get(column, "")
         if value and value.lower() not in allowed:
-            _refuse(place, values, column, f"{value!r} is not one of {', '.join(allowed)}")
+            _refuse(place, values, column, f"{_echo(value)} is not one of {', '.join(allowed)}")
 
 
 def _check_repo(place: _Place, values: dict[str, str]) -> None:
     if not values["url"]:
         _refuse(place, values, "url", "is empty: a repo needs its url")
+    problem = url_problem(values["url"])  # the check of the census: no user information, query, fragment or secret
+    if problem is not None:
+        _refuse(place, values, "url", problem)
     pin = values["commit_pin"]
     if pin and _COMMIT_PIN.fullmatch(pin) is None:
-        _refuse(place, values, "commit_pin", f"{pin!r} is not a commit (7 to 40 lower-case hexadecimal digits)")
+        _refuse(place, values, "commit_pin", "is not a commit (7 to 40 lower-case hexadecimal digits)")
     if not pin and values["access"].lower() == "granted":
         _refuse(place, values, "commit_pin", "is empty, but a granted repo pins the commit the map describes")
+
+
+def _screen_free_cells(place: _Place, values: dict[str, str]) -> None:
+    """Refuse a free-text cell that matches a detector of personal data or secrets; it is never repeated (E1)."""
+    for column, cell in values.items():
+        found = personal_data(cell) if cell and column not in _CHECKED_COLUMNS else {}
+        if found:
+            _refuse(
+                place, values, column,
+                f"the cell matches a detector of personal data or secrets ({detector_list(found)}); "
+                "it is not repeated: take the data out of the form",
+            )
 
 
 def _check_values(place: _Place, values: dict[str, str]) -> None:
@@ -355,7 +403,7 @@ def _check_values(place: _Place, values: dict[str, str]) -> None:
     if not ident:
         _refuse(place, values, "id", "is empty")
     if _ID.fullmatch(ident) is None:
-        _refuse(place, values, "id", f"{ident!r} is not an id: letters, digits, '_', '.' and '-', starting with a letter or digit")
+        _refuse(place, values, "id", "is not an id: letters, digits, '_', '.' and '-', starting with a letter or digit")
     if section in ASSET_SECTIONS and not values["access"]:
         _refuse(place, values, "access", f"is empty: expected one of {', '.join(_vocabulary()['access'])}")
     if section == "out_of_scope" and not values["reason"]:
@@ -365,9 +413,10 @@ def _check_values(place: _Place, values: dict[str, str]) -> None:
         _check_repo(place, values)
     authorization = values.get("authorization", "")
     if authorization and _AUTHORIZATION.fullmatch(authorization) is None:
-        _refuse(place, values, "authorization", f"{authorization!r} is not <slug>#L<n>, as in accesso-repo#L6 (lower-case slug)")
+        _refuse(place, values, "authorization", "is not <slug>#L<n>, as in accesso-repo#L6 (lower-case slug)")
     if section in ASSET_SECTIONS and values["access"].lower() == "granted" and not authorization:
         _refuse(place, values, "authorization", "is empty, but a granted asset needs the line that authorizes the access")
+    _screen_free_cells(place, values)
 
 
 def _read_row(table: _Table, cells: list[str], number: int) -> FormRow:
@@ -425,7 +474,9 @@ def parse_form(text: str) -> list[FormRow]:
             outside the grammar or repeated; an ``access`` that is empty or outside the enum; ``probe_allowed``,
             ``direction`` or ``said`` outside theirs; a repo without ``url``, or ``granted`` without a valid
             ``commit_pin``; any asset ``granted`` without an ``authorization``; a ``reason`` that is empty; an
-            ``authorization`` that is not ``<slug>#L<n>``.
+            ``authorization`` that is not ``<slug>#L<n>``; a repo ``url`` with user information (also in the scp
+            form), a query string, a fragment or a secret; any other cell that matches ``SECRET``, ``EMAIL``,
+            ``IBAN``, ``CF`` or ``CARD`` (``PHONE`` is not refused: prose and ticket numbers look like it).
     """
     lines = _lines(text)
     rows: list[FormRow] = []

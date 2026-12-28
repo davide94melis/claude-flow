@@ -376,19 +376,20 @@ REFUSALS = [
     ("repos", repo_with(access=""), "access", "empty"),
     ("repos", repo_with(probe_allowed="maybe"), "probe_allowed", "maybe"),
     ("repos", repo_with(said="rumour"), "said", "rumour"),
-    ("repos", repo_with(authorization="accesso-repo-of-legacy"), "authorization", "#L"),
-    ("repos", repo_with(authorization="accesso#L0"), "authorization", "#L0"),
-    ("repos", repo_with(authorization="../x#L1"), "authorization", "../x#L1"),
-    ("repos", repo_with(authorization="Accesso#L1"), "authorization", "Accesso#L1"),
-    ("repos", repo_with(authorization="a#L1 b"), "authorization", "a#L1 b"),
+    # E3: a cell outside the closed vocabularies is never repeated, so the fragment is the rule that it broke
+    ("repos", repo_with(authorization="accesso-repo-of-legacy"), "authorization", "<slug>#L<n>"),
+    ("repos", repo_with(authorization="accesso#L0"), "authorization", "<slug>#L<n>"),
+    ("repos", repo_with(authorization="../x#L1"), "authorization", "<slug>#L<n>"),
+    ("repos", repo_with(authorization="Accesso#L1"), "authorization", "<slug>#L<n>"),
+    ("repos", repo_with(authorization="a#L1 b"), "authorization", "<slug>#L<n>"),
     ("repos", repo_with(id=""), "id", "empty"),
-    ("repos", repo_with(id="-bad"), "id", "-bad"),
-    ("repos", repo_with(id="two words"), "id", "two words"),
+    ("repos", repo_with(id="-bad"), "id", "is not an id"),
+    ("repos", repo_with(id="two words"), "id", "is not an id"),
     ("repos", repo_with(url=""), "url", "empty"),
     ("repos", repo_with(commit_pin=""), "commit_pin", "granted"),
-    ("repos", repo_with(commit_pin="xyz"), "commit_pin", "xyz"),
-    ("repos", repo_with(commit_pin="ABCDEF1"), "commit_pin", "ABCDEF1"),
-    ("repos", repo_with(access="pending", commit_pin="12345"), "commit_pin", "12345"),
+    ("repos", repo_with(commit_pin="xyz"), "commit_pin", "is not a commit"),
+    ("repos", repo_with(commit_pin="ABCDEF1"), "commit_pin", "is not a commit"),
+    ("repos", repo_with(access="pending", commit_pin="12345"), "commit_pin", "is not a commit"),
     # F1: a granted asset needs the line that authorizes the access, in every asset section, whatever the case
     ("repos", repo_with(authorization=""), "authorization", "granted asset"),
     ("databases", {"databases": [{"id": "D1", "access": "granted"}]}, "authorization", "granted asset"),
@@ -412,6 +413,146 @@ def test_a_row_the_landscape_could_not_take_is_refused_with_section_row_and_colu
     message = str(caught.value)
     assert f"'{section}'" in message and f"line {first_row}" in message and "row 1" in message
     assert f"'{column}'" in message and fragment in message
+
+
+@pytest.mark.parametrize(
+    ("changes", "column", "value"),
+    [
+        ({"authorization": "mario.rossi@example.org#L1"}, "authorization", "mario.rossi"),
+        ({"id": "ghp_abcdefghijklmnopqrstuvwxyz0123456789 x"}, "id", "ghp_abcdef"),
+        ({"commit_pin": "ghp_abcdefghijklmnopqrstuvwxyz0123456789"}, "commit_pin", "ghp_abcdef"),
+        ({"commit_pin": "Sup3rS3cretValue"}, "commit_pin", "Sup3rS3cret"),
+    ],
+)
+def test_a_refusal_never_repeats_a_cell_that_is_not_of_a_closed_vocabulary(changes, column, value):
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(**changes)))
+
+    message = str(caught.value)
+    assert f"'{column}'" in message and "'repos'" in message and "row 1" in message
+    assert value not in message, message
+
+
+@pytest.mark.parametrize(("column", "value"), [("access", "forse"), ("probe_allowed", "maybe"), ("said", "rumour")])
+def test_a_refusal_repeats_a_cell_of_a_closed_vocabulary_as_ascii(column, value):
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(**{column: value})))
+
+    assert f"'{value}' is not one of" in str(caught.value)
+
+
+def test_a_refusal_truncates_and_escapes_what_it_repeats_of_a_closed_vocabulary():
+    pasted = "granted\u202e" + "x" * 200  # a long cell with a bidirectional control character
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(access=pasted)))
+
+    message = str(caught.value)
+    assert "\u202e" not in message and "x" * 40 not in message  # escaped, and cut at 40 characters of ascii()
+    assert "'granted\\u202exxx" in message and "..." in message
+
+
+@pytest.mark.parametrize(
+    ("section", "rows", "column", "detector", "leak"),
+    [
+        ("repos", repo_with(owner="mario.rossi@example.org"), "owner", "EMAIL", "mario.rossi"),
+        ("repos", repo_with(blocker="serve password=Sup3rS3cret!x per entrare"), "blocker", "SECRET", "Sup3rS3cret"),
+        ("repos", repo_with(language="IT60X0542811101000000123456"), "language", "IBAN", "IT60X05428"),
+        ("databases", {"databases": [{"id": "D1", "access": "pending", "owner": "RSSMRA85T10A562S"}]}, "owner", "CF", "RSSMRA85"),
+        ("databases", {"databases": [{"id": "D1", "access": "pending", "env": "4111 1111 1111 1111"}]}, "env", "CARD", "4111"),
+        (
+            "databases",
+            {"databases": [{"id": "D1", "access": "pending", "engine": "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}]},
+            "engine", "SECRET", "ghp_abcdef",
+        ),
+        (
+            "interfaces",
+            {"interfaces": [{"id": "I1", "access": "pending", "direction": "inbound", "counterparty": "a.b@example.org"}]},
+            "counterparty", "EMAIL", "a.b@",
+        ),
+        (
+            "interfaces",
+            {"interfaces": [{"id": "I1", "access": "pending", "direction": "inbound", "protocol": "api_key=abcdef123456ghij"}]},
+            "protocol", "SECRET", "abcdef123456",
+        ),
+        (
+            "batch",
+            {"batch": [{"id": "B1", "access": "pending", "declared_cadence": "avvisare mario.rossi@example.org"}]},
+            "declared_cadence", "EMAIL", "mario.rossi",
+        ),
+        (
+            "out_of_scope",
+            {"out_of_scope": [{"id": "X", "reason": "contatto: mario.rossi@example.org"}]},
+            "reason", "EMAIL", "mario.rossi",
+        ),
+        (
+            "domande",
+            {"domande": [{"id": "Q-P1", "domanda": "Quali vincoli?", "risposta": "scrivere a IT60X0542811101000000123456"}]},
+            "risposta", "IBAN", "IT60X05428",
+        ),
+    ],
+)
+def test_a_free_cell_with_personal_data_or_a_secret_is_refused_naming_the_place_and_the_detector(
+    section, rows, column, detector, leak
+):
+    text = fill(empty_form(), rows)
+    line = line_of(text, "| " + rows[section][0]["id"])
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(text)
+
+    message = str(caught.value)
+    assert f"'{section}'" in message and "row 1" in message and f"line {line}" in message
+    assert f"'{column}'" in message and f"{detector}=1" in message and "not repeated" in message
+    assert leak not in message, message
+
+
+@pytest.mark.parametrize(
+    ("url", "needle"),
+    [
+        ("https://mario:tok3n@git.example.org/acme/x.git", "credentials"),
+        ("https://tok3n@git.example.org/acme/x.git", "credentials"),
+        ("deploy:hunter2@host.example:org/repo.git", "credentials"),  # the scp form with a password (L45)
+        ("https://git.example.org/acme/x.git?private_token=abcdef123456", "query string"),
+        ("https://git.example.org/acme/x.git#access_token=abcdef123456", "fragment"),
+        ("https://git.example.org/token=abcdef123456/x.git", "SECRET=1"),
+    ],
+)
+def test_a_repo_url_is_checked_like_a_census_url_and_never_repeated(url, needle):
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(url=url)))
+
+    message = str(caught.value)
+    assert "'repos'" in message and "'url'" in message and needle in message
+    assert "tok3n" not in message and "hunter2" not in message and "abcdef123456" not in message
+    assert "git.example" not in message
+
+
+@pytest.mark.parametrize("url", ["https://git.example.org/acme/x.git", "../of-legacy", "git@github.com:org/repo.git"])
+def test_a_clone_url_a_relative_path_and_the_scp_form_without_a_password_are_accepted_in_the_form(url):
+    (row,) = [r for r in parse_form(fill(empty_form(), repo_with(url=url))) if r.section == "repos"]
+
+    assert row.cells["url"] == url
+
+
+def test_a_phone_like_number_in_a_free_cell_is_accepted():
+    # PHONE is not a refusal: a ticket number or a cadence reads like a phone number far more often than not
+    text = fill(empty_form(), repo_with(blocker="ticket 02 1234 5678, o il 339 123 4567; riunione il 2026-12-01"))
+
+    (row,) = [r for r in parse_form(text) if r.section == "repos"]
+
+    assert "02 1234 5678" in row.cells["blocker"]
+
+
+def test_the_instructions_of_the_form_say_that_no_free_column_may_hold_personal_data_or_secrets():
+    for language, needles in (
+        ("it", ("dati personali", "segreti", "url", "owner", "blocker", "reason", "risposta", "rifiut")),
+        ("en", ("personal data", "secrets", "url", "owner", "blocker", "reason", "risposta", "refus")),
+    ):
+        text = render_form(batch=BATCH, date=DATE, to=TO, language=language)
+        instructions = text.split("\n## ")[0]
+        for needle in needles:
+            assert needle in instructions, (language, needle)
 
 
 @pytest.mark.parametrize(

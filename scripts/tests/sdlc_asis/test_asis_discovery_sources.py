@@ -437,6 +437,9 @@ def test_an_export_with_only_skipped_names_is_refused() -> None:
         ([{"name": "of-legacy", "clone_url": 7}], ("of-legacy", "'clone_url' must be a string")),
         ([{"name": "of-legacy", "clone_url": "https://user:tok@git.example/x.git"}], ("of-legacy", "credentials")),
         ([{"name": "of-legacy", "clone_url": "https://tok@git.example/x.git"}], ("of-legacy", "credentials")),
+        # the scp form has no netloc for urlsplit: its user:password is still a credential (L45)
+        ([{"name": "of-legacy", "clone_url": "user:pw@host.example:org/repo.git"}], ("of-legacy", "credentials")),
+        ([{"name": "of-legacy", "clone_url": "deploy:hunter2@host.example:org/repo"}], ("of-legacy", "credentials")),
         (
             [{"name": "of-legacy", "clone_url": "https://git.example/x.git?private_token=abcdef123456"}],
             ("of-legacy", "query string or a fragment"),
@@ -488,6 +491,7 @@ def test_normalize_census_refuses_what_would_not_survive_the_landscape(export: o
         ("https://git.example/token=abcdef123456/x.git", "abcdef123456"),
         ("https://git.example/AKIAABCDEFGHIJKLMNOP/x.git", "AKIAABCDEFGHIJKLMNOP"),
         ("https://user:hunter2xyz@git.example/x.git", "hunter2xyz"),
+        ("deploy:hunter2xyz@host.example:org/repo", "hunter2xyz"),
     ],
 )
 def test_a_url_with_a_secret_is_refused_naming_the_repo_and_never_repeated(url: str, secret: str) -> None:
@@ -683,6 +687,15 @@ def test_store_census_refuses_a_bad_argument_and_writes_nothing(root: Path) -> N
     assert not any(root.rglob("*"))
 
 
+@pytest.mark.parametrize("url", ["user:pw@git.example:org/repo.git", "deploy:hunter2@host.example:org/repo"])
+def test_store_census_refuses_an_scp_url_with_credentials_and_writes_nothing(root: Path, url: str) -> None:
+    with pytest.raises(SourceError, match="of-legacy: the url carries credentials") as raised:
+        store_census(root, source=SOURCE, date=DATE, rows=[ROWS[0], CensusRow("of-legacy", url, "", "")])
+
+    assert "hunter2" not in str(raised.value) and "pw@" not in str(raised.value)
+    assert not any(root.rglob("*"))
+
+
 # ---------------------------------------------------------------------------
 # the perimeter items of a census
 # ---------------------------------------------------------------------------
@@ -734,6 +747,7 @@ TABLE = "| id | url | language | archived |\n|---|---|---|---|\n"
         (HEADER + TABLE + "| a1 | https://x.example/a | |\n", ("line 8", "4 cells")),
         (HEADER + TABLE + "| a1 | https://x.example/a | | |\nnot a row\n", ("line 9", "row")),
         (HEADER + TABLE + "| a1 | https://u:p@x.example/a | | |\n", ("line 8", "credentials")),
+        (HEADER + TABLE + "| a1 | u:p@x.example:org/a.git | | |\n", ("line 8", "credentials")),
         (HEADER + TABLE + "| a1 | https://x.example/a.git?private_token=abcdef123456 | | |\n", ("line 8", "query string")),
         (HEADER + TABLE + "| a1 | https://x.example/token=abcdef123456/a.git | | |\n", ("line 8", "SECRET=1")),
         (HEADER + TABLE + "| .github | https://x.example/a | | |\n", ("line 8", "asset id")),
