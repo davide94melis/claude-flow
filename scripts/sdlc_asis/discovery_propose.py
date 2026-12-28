@@ -22,7 +22,9 @@ because their claim is already in the ledger (the same statement and the same fi
 a claim, so an item applied once never comes back); :func:`propose` also writes the proposals file. Every error
 is a :class:`ProposeError` that names the file and the key, and nothing is written when one is raised: the
 anchors are resolved inside the project root, the claims are validated against their schema, and the perimeter
-claims must still project into a valid landscape once applied (R03-14).
+claims must still project into a valid landscape once applied (R03-14). A census item never revises an asset the
+ledger already has, a criticality is anchored to an interview only, and what the model writes (``statement``,
+``quote``, the free fields of an asset) is screened by ``discovery_screen``: it is refused, never repeated.
 
 The ids of the claims are assigned here, in item order, from the ids of the ledger and the ones given earlier in
 the run, so the ledger of the demo can be rebuilt byte for byte. An area holds 999 claims: past that the run is
@@ -43,6 +45,7 @@ from typing import Any, NamedTuple
 from .discovery_conflicts import SCOPE_KEYS, Candidate, conflict_candidates  # noqa: F401 - re-exported
 from .discovery_landscape import AUTHORIZATIONS_PREFIX, SECTION_KEYS, LandscapeError, project_landscape
 from .discovery_questionnaire import GAP_STATEMENTS, QuestionnaireError, parse_rows
+from .discovery_screen import item_text_problem
 from .discovery_transcript import INTERVIEWS_DIR, TranscriptError, read_front_matter
 from .ledger import Row, project_last_rev, read_jsonl
 from .rules import CLAIMS_PATH, EVIDENCE_PATH
@@ -81,6 +84,7 @@ _SECTION_LABELS = {"repos": "Repo", "databases": "Database", "interfaces": "Inte
 
 class ProposeError(ValueError):
     """An items file, an anchor, a group or the claims they make is not valid; nothing was written."""
+
 
 
 @dataclass
@@ -515,8 +519,11 @@ class _Builder:
         is_gap = item.get("status") == "gap"
         if is_gap != (source.kind == "questionnaire"):
             raise ProposeError("a gap is anchored to a questionnaire row, and only a gap is")
-        if item["topic"] == "criticality" and source.kind == "answers":
-            raise ProposeError("a criticality cannot be anchored to an answers file: the ranking reads interviews only")
+        if item["topic"] == "criticality" and source.kind != "interview":
+            raise ProposeError(
+                f"a criticality is an answer the interviewee confirmed: anchor it to an interview transcript "
+                f"({INTERVIEWS_DIR}/), not to a {source.kind} file"
+            )
         if "said" in item and source.kind not in _PERSON_KINDS:
             raise ProposeError(f"'said' means nothing for an anchor in a {source.kind} file")
         if "session" in item and not is_gap and item["session"] != source.stem:
@@ -525,6 +532,9 @@ class _Builder:
             raise ProposeError("an authorization only belongs to a perimeter item")
         if item["topic"] == "perimeter" and item.get("scope"):
             raise ProposeError("a perimeter claim has an empty scope: it belongs to no slice")
+        problem = item_text_problem(item)  # what the model wrote goes into the committed ledger as it is
+        if problem is not None:
+            raise ProposeError(problem)
 
     def _authorization_fact(self, item: dict) -> list[dict]:
         authorization = item.get("authorization")
@@ -572,11 +582,7 @@ class _Builder:
         self._queue(item, statement, declared_by, facts)
 
     def _held_against_census(self, item: dict, source: _Source) -> bool:
-        """Skip a census item for an asset the ledger already has: the census is the weakest source (R03-42 follow-up).
-
-        A census never revises a declared perimeter claim (it would drop its pin, its owner and its authorization);
-        only an item that a person said, or a document, can. An asset the ledger does not have is still a new claim.
-        """
+        """A census item for an asset the ledger already has is skipped: the weakest source never revises a claim."""
         if source.kind != "census" or item["topic"] != "perimeter":
             return False
         held = self.ledger.assets.get((item["asset"]["section"], item["asset"]["id"]))

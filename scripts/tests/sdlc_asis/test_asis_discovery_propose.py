@@ -52,6 +52,7 @@ RUNBOOK = "as-is/discovery/sources/runbook-esportazione-fatture.md"
 QUESTIONNAIRE = "as-is/discovery/questionnaire-B01.md"
 AUTHORIZATION = "as-is/discovery/authorizations/accesso-repo-of-legacy.md"
 ANSWERS = "as-is/discovery/answers-P01.md"
+CENSUS = "as-is/discovery/sources/census-gh-2026.md"
 LANDSCAPE = "as-is/discovery/landscape.yaml"
 COMMIT_PIN = "11c42e5c51b73770ab26d39bc08ffcb94642c618"
 FK_SCOPE = {"tables": ["CLIENTI", "ORDINI", "FATTURE"]}
@@ -368,6 +369,28 @@ def test_a_criticality_anchored_to_answers_is_refused_naming_the_key(root: Path)
     assert_refused(root, {"items": [item]}, "crit-in-answers", "answers")
 
 
+@pytest.mark.parametrize(
+    ("anchor", "locator", "kind"),
+    [(RUNBOOK, "L9", "legacy"), (CENSUS, "L8", "census")],
+)
+def test_a_criticality_anchored_to_anything_but_an_interview_is_refused_naming_the_key(
+    root: Path, anchor: str, locator: str, kind: str
+) -> None:
+    write_census(root)  # a census file to anchor to; the runbook is already in the demo folder
+    item = person_item("crit-elsewhere", "criticality", "Il cuore è l'esportazione.", anchor, locator, said=None,
+                       scope={"modules": ["batch"]}, criticality=3, quote="L'esportazione fatture gira alle 02:00")
+
+    assert_refused(root, {"items": [item]}, "crit-elsewhere", "interview", kind)
+
+
+def test_a_criticality_anchored_to_an_interview_is_still_accepted(root: Path) -> None:
+    write_items(root, {"items": [demo_document()["items"][0]]})
+
+    (proposal,) = build_proposals(root).proposals
+
+    assert proposal.claim["topic"] == "criticality" and proposal.claim["criticality"] == 3
+
+
 # ---------------------------------------------------------------------------
 # ids, scope, key order
 # ---------------------------------------------------------------------------
@@ -459,7 +482,81 @@ def test_a_perimeter_claim_is_revised_and_an_old_item_file_never_flips_it_back(b
     assert [key for key, _ in again.skipped] == ["p-granted", "p-pending"]
 
 
-CENSUS = "as-is/discovery/sources/census-gh-2026.md"
+SCREENED_TEXTS = [
+    ("statement", "Scrivere a mario.rossi@example.org per l'accesso.", "EMAIL=1", "mario.rossi"),
+    ("statement", "Il batch usa password=Sup3rS3cret!x per entrare.", "SECRET=1", "Sup3rS3cret"),
+    ("statement", "Il conto di appoggio è IT60X0542811101000000123456.", "IBAN=1", "IT60X05428"),
+    ("quote", "il conto IT60X0542811101000000123456", "IBAN=1", "IT60X05428"),
+    ("quote", "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789", "SECRET=1", "ghp_abcdef"),
+]
+
+
+@pytest.mark.parametrize(("field", "value", "needle", "leak"), SCREENED_TEXTS)
+def test_the_text_of_an_item_is_screened_by_the_detectors_and_never_repeated(
+    root: Path, field: str, value: str, needle: str, leak: str
+) -> None:
+    item = person_item("k-leak", "risk", "Si rompe.", GALLI, "L19")
+    item[field] = value
+    write_items(root, {"items": [item]}, "bad")
+    before = snapshot(root)
+
+    with pytest.raises(ProposeError) as raised:
+        propose(root)
+
+    message = str(raised.value)
+    for expected in ("items-bad.json", "k-leak", f"'{field}'", needle, "not repeated"):
+        assert expected in message, message
+    assert leak not in message, message
+    assert snapshot(root) == before and not (root / PROPOSALS_PATH).exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "needle", "leak"),
+    [
+        ({"owner": "mario.rossi@example.org"}, "asset.owner", "EMAIL=1", "mario.rossi"),
+        ({"blocker": "serve password=Sup3rS3cret!x"}, "asset.blocker", "SECRET=1", "Sup3rS3cret"),
+        ({"language": "IT60X0542811101000000123456"}, "asset.language", "IBAN=1", "IT60X05428"),
+        ({"url": "https://mario:tok3n@git.example.org/x.git"}, "asset.url", "credentials", "tok3n"),
+        ({"url": "deploy:hunter2@host.example:org/repo.git"}, "asset.url", "credentials", "hunter2"),
+        ({"url": "https://git.example.org/x.git?private_token=abcdef123456"}, "asset.url", "query string", "abcdef123456"),
+    ],
+)
+def test_the_free_fields_of_an_asset_are_screened_and_never_repeated(
+    bare: Path, changes: dict, field: str, needle: str, leak: str
+) -> None:
+    item = perimeter_item("p-leak", repo_asset(**changes), authorization=True)
+    write_items(bare, {"items": [item]}, "bad")
+    before = snapshot(bare)
+
+    with pytest.raises(ProposeError) as raised:
+        propose(bare)
+
+    message = str(raised.value)
+    for expected in ("items-bad.json", "p-leak", f"'{field}'", needle):
+        assert expected in message, message
+    assert leak not in message, message
+    assert snapshot(bare) == before
+
+
+def test_the_reason_of_an_out_of_scope_asset_is_screened_too(bare: Path) -> None:
+    asset = {"section": "out_of_scope", "id": "MAGAZZINO", "reason": "Chiedere a mario.rossi@example.org"}
+    item = perimeter_item("p-out", asset, anchor=GALLI, locator="L13", said="told")
+
+    write_items(bare, {"items": [item]}, "bad")
+
+    with pytest.raises(ProposeError, match=r"'asset.reason'.*EMAIL=1") as raised:
+        propose(bare)
+    assert "mario.rossi" not in str(raised.value)
+
+
+def test_a_phone_like_number_and_a_scp_url_without_a_password_are_accepted(bare: Path) -> None:
+    risk = person_item("k-phone", "risk", "Il ticket 02 1234 5678 resta aperto.", GALLI, "L19")
+    repo = perimeter_item("p-scp", repo_asset(url="git@github.com:org/of-legacy.git"), authorization=True)
+    write_items(bare, {"items": [risk, repo]})
+
+    plan = build_proposals(bare)
+
+    assert [proposal.id for proposal in plan.proposals] == ["k-phone", "p-scp"]
 
 
 def write_census(root: Path) -> None:
