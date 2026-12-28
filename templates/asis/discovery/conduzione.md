@@ -70,7 +70,7 @@ Le prime due domande del nucleo («il cuore», «cosa non toccheresti mai») dan
 
 **Rileggilo all'intervistato e fatti dare la conferma prima di scrivere l'item** (è un turno: si appende): «Ricapitolo: il modulo ordini è il cuore del sistema, livello 3 su 0-3. È così?» Non è una stima tua: è una risposta umana normalizzata, e l'intervistato l'ha vista. Se corregge («no, per me è 2»), l'item porta il valore corretto e si ancora alla riga della correzione. Se non conferma, non si scrive nessun item `criticality`.
 
-La criticità si chiede **solo in intervista**: un item `criticality` ancorato a un questionario di perimetro compilato (`answers-<B>.md`) è rifiutato da `discovery-propose`, perché non entrerebbe mai nel ranking B.
+La criticità si chiede **solo in intervista**: un item `criticality` ancorato a qualunque altro file (un questionario di perimetro compilato `answers-<B>.md`, un documento legacy, un censimento) è rifiutato da `discovery-propose`: è una risposta umana che l'intervistato ha visto, e solo una trascrizione la prova.
 
 ## 5. Il file di item
 
@@ -78,7 +78,7 @@ La criticità si chiede **solo in intervista**: un item `criticality` ancorato a
 
 - `key`: slug minuscolo (`^[a-z0-9][a-z0-9-]*$`), unico in tutta la corsa. I prefissi `p-`, `c-` e `gap-` sono dei comandi.
 - `topic`: `architecture`, `criticality`, `risk`, `history` o `perimeter`.
-- `statement`: ciò che è stato detto, nella lingua d'interazione, senza dati personali né segreti. Non c'è per un item di perimetro né per un gap.
+- `statement`: ciò che è stato detto, nella lingua d'interazione, senza dati personali né segreti. Non c'è per un item di perimetro né per un gap. `discovery-propose` **rifiuta** un item il cui `statement`, `quote` o campo di testo dell'asset (`owner`, `blocker`, `url`, `reason`…) contiene email, IBAN, codice fiscale, carta o un segreto: il messaggio nomina file, item, campo e rilevatore, mai il testo. Riscrivilo dalla riga della trascrizione, senza il dato.
 - `scope`: gli artefatti di cui parla, con le chiavi `repos`, `modules`, `tables`, `endpoints`, `screens`, `capabilities`, `interfaces`, `jobs`.
 - `anchor`: `{file, locator}`, un file sotto `as-is/discovery/` e `L<n>` o `L<a>-L<b>` (1-based). Per un'intervista è la riga della **risposta**.
 - `said`, `quote`, `criticality` (solo per `criticality`), `asset` e `authorization` (solo per `perimeter`).
@@ -283,7 +283,7 @@ Cosa dire a chi compila il questionario:
 - Una riga per asset, una colonna per campo; lascia vuota la cella che non conosci. Le risposte alle `domande` in fondo non diventano claim: se servono si riprendono in intervista.
 - `access` ∈ `granted`, `pending`, `denied`, `unknown`; `probe_allowed` resta `false` (mai profiling su produzione).
 - Un asset `granted` richiede `authorization` = `<slug>#L<riga>` di un'autorizzazione salvata con `discovery-source --kind authorization`, e un repo `granted` anche il `commit_pin`.
-- Le celle libere (`blocker`, `owner`, `reason`, `risposta`) **non vengono redatte**: niente dati personali né segreti lì dentro.
+- Le colonne di testo libero (`url`, `language`, `owner`, `blocker`, `reason`, `engine`, `env`, `kind`, `protocol`, `counterparty`, `scheduler`, `declared_cadence`, `risposta`) **non vengono redatte**: niente dati personali né segreti lì dentro (email, IBAN, codice fiscale, carta, password, token). `discovery-answers` **rifiuta** il modulo che ne contiene uno, nominando sezione, riga e colonna ma non il valore, senza scrivere niente: non ripulisce, si corregge la cella e si rilancia. L'`url` di un repo è senza credenziali, query né frammento (l'output di `git remote -v` ne porta spesso). Un numero che sembra un telefono non è rifiutato.
 
 Salvare un'autorizzazione:
 
@@ -302,17 +302,18 @@ Il gradino ③ non apre mai i file dei repo: censisce da fonti **attorno** al co
 
 Se una delle due chiavi manca, dillo e chiedi di aggiungerla (il nome della variabile, non il suo valore); non inventarla.
 
-Un **solo blocco**: ogni chiamata della skill è una shell a sé e le variabili non passano da un blocco al successivo, quindi leggere le chiavi, costruire il percorso e chiamare `gh` stanno insieme. Lancialo in una sola chiamata, con in testa le righe di «Contesto as-is» che definiscono `CTX_CFG` e `CTX_ROOT`. Il blocco ferma tutto (exit 1, con il motivo su stderr) se l'URL non porta l'organizzazione, se il nome della variabile non è un nome valido o se la variabile non è impostata; crea la cartella di lavoro; prende il token dalla variabile **il cui nome** sta in `asis_census_token_env` e lo passa a `gh` solo per ambiente (`GH_TOKEN` per github.com, `GH_ENTERPRISE_TOKEN` per gli altri host): il token non compare in nessun argomento né in nessun output, e stampa solo il nome della variabile.
+Un **solo blocco**: ogni chiamata della skill è una shell a sé e le variabili non passano da un blocco al successivo, quindi leggere le chiavi, costruire il percorso e chiamare `gh` stanno insieme. Lancialo in una sola chiamata, con in testa le righe di «Contesto as-is» che definiscono `CTX_CFG` e `CTX_ROOT`. Il blocco ferma tutto (exit 1, con il motivo su stderr) se l'URL non porta l'organizzazione, se il valore di `asis_census_token_env` non è il nome di una variabile (un valore che comincia come un token, `ghp_`, `github_pat_`, `glpat-`, `xoxb-`, o più lungo di 64 caratteri è un token incollato per errore: lo rifiuta senza ripeterlo) o se la variabile non è impostata; crea la cartella di lavoro; prende il token dalla variabile **il cui nome** sta in `asis_census_token_env` e lo passa a `gh` solo per ambiente (`GH_TOKEN` per github.com, `GH_ENTERPRISE_TOKEN` per gli altri host): il token non compare in nessun argomento né in nessun output, e il blocco non stampa nemmeno il nome della variabile. I suoi `grep -P` girano con `LC_ALL=C.UTF-8`: con `LANG` vuoto (Git Bash) `grep -P` si rifiuta di girare e l'URL verrebbe accusato a torto. Lo stesso vale per il blocco «Contesto as-is», che qui non si tocca: se `CTX_ROOT` risulta vuoto senza una ragione, può essere `grep -P` che fallisce con un locale vuoto, e `export LC_ALL=C.UTF-8` prima del blocco lo risolve.
 
 ```bash
 : "${CTX_CFG:?definisci CTX_CFG e CTX_ROOT come nel blocco Contesto as-is}" "${CTX_ROOT:?definisci CTX_ROOT come nel blocco Contesto as-is}"
-ORG_URL=$(grep -oP '"asis_census_org_url"\s*:\s*"\K[^"]+' "$CTX_CFG")
-TOKEN_ENV=$(grep -oP '"asis_census_token_env"\s*:\s*"\K[^"]+' "$CTX_CFG")
+ORG_URL=$(LC_ALL=C.UTF-8 grep -oP '"asis_census_org_url"\s*:\s*"\K[^"]+' "$CTX_CFG")
+TOKEN_ENV=$(LC_ALL=C.UTF-8 grep -oP '"asis_census_token_env"\s*:\s*"\K[^"]+' "$CTX_CFG")
 REST="${ORG_URL#*://}"; HOST="${REST%%/*}"; ORG="${REST#*/}"; ORG="${ORG%%/*}"
 [ -n "$ORG" ] && [ "$ORG" != "$HOST" ] || { echo "asis_census_org_url non contiene l'organizzazione" >&2; exit 1; }
-[[ "$TOKEN_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "asis_census_token_env deve essere il nome di una variabile d'ambiente" >&2; exit 1; }
-[ -n "${!TOKEN_ENV}" ] || { echo "la variabile $TOKEN_ENV non è impostata nell'ambiente" >&2; exit 1; }
-echo "host=$HOST org=$ORG token_env=$TOKEN_ENV"
+TOKEN_LIKE='^(gh[pousr]_|github_pat_|glpat-|xox[abeprs]-)'
+[[ "$TOKEN_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ "${#TOKEN_ENV}" -le 64 ] && ! [[ "$TOKEN_ENV" =~ $TOKEN_LIKE ]] || { echo "asis_census_token_env: il valore indicato non è il nome di una variabile d'ambiente" >&2; exit 1; }
+[ -n "${!TOKEN_ENV}" ] || { echo "la variabile indicata da asis_census_token_env non è impostata nell'ambiente" >&2; exit 1; }
+echo "host=$HOST org=$ORG"
 mkdir -p "$CTX_ROOT/as-is/.work/discovery"
 EXPORT="$CTX_ROOT/as-is/.work/discovery/census-$ORG.json"
 if [ "$HOST" = github.com ]; then export GH_TOKEN="${!TOKEN_ENV}"; else export GH_ENTERPRISE_TOKEN="${!TOKEN_ENV}"; fi
@@ -333,4 +334,4 @@ Per un account personale al posto di un'organizzazione il percorso è `users/<ut
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" discovery-census "$CTX_ROOT" --source acme --export "$CTX_ROOT/as-is/.work/discovery/census-acme.json" --date 2026-12-01
 ```
 
-I nomi che non sono un id valido del perimetro (tipico: `.github`) si saltano e il comando li elenca su stderr come `skipped <nome>: not a valid asset id`: riportali all'umano. Duplicati, URL con credenziali o un export vuoto fanno rifiutare il comando, col nome del repo. Un censimento non si sovrascrive: uno successivo è una `--source` nuova.
+I nomi che non sono un id valido del perimetro (tipico: `.github`) si saltano e il comando li elenca su stderr come `skipped <nome>: not a valid asset id`: riportali all'umano. Duplicati, URL con credenziali (anche nella forma `utente:password@host:percorso`), query o frammento, o un export vuoto, fanno rifiutare il comando, col nome del repo. Un item del censimento per un asset che il ledger ha già (per esempio un repo `granted` del questionario di perimetro) è **saltato** da `discovery-propose`, con il motivo: il censimento è la fonte più debole e non rivede un perimetro dichiarato; per correggerlo serve una nuova riga di risposta (`P02`). Un censimento non si sovrascrive: uno successivo è una `--source` nuova.

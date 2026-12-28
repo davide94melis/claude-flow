@@ -415,8 +415,14 @@ EXPORT_REL = ("as-is", ".work", "discovery", "census-acme.json")
 needs_bash = pytest.mark.skipif(not _bash_can_grep_pcre(), reason="bash with a grep that has -P is not available")
 
 
-def _run_census_block(conduzione, tmp_path, *, org_url, token_env="CENSUS_TOKEN", token=SENTINEL, fail=False):
-    """Il blocco di `gh api` in un progetto vuoto, con un `gh` finto davanti a ogni altro: `(esito, progetto, stub)`."""
+def _run_census_block(
+    conduzione, tmp_path, *, org_url, token_env="CENSUS_TOKEN", token=SENTINEL, fail=False, locale="C.UTF-8",
+):
+    """Il blocco di `gh api` in un progetto vuoto, con un `gh` finto davanti a ogni altro: `(esito, progetto, stub)`.
+
+    `locale=None` toglie dall'ambiente ogni variabile di locale: e' la shell di Git Bash con `LANG` vuoto, dove
+    `grep -P` si rifiuta di girare se il blocco non fissa il suo locale (C7).
+    """
     block = next(b for b in bash_blocks(conduzione) if "gh api" in b)
     project = tmp_path / "project"
     project.mkdir()
@@ -428,11 +434,12 @@ def _run_census_block(conduzione, tmp_path, *, org_url, token_env="CENSUS_TOKEN"
     cfg = project / ".sdlc-local.json"
     cfg.write_bytes(json.dumps({"asis_census_org_url": org_url, "asis_census_token_env": token_env}).encode("utf-8"))
     dropped = ("GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "CENSUS_TOKEN")
+    if locale is None:
+        dropped += ("LC_ALL", "LC_CTYPE", "LANG", "LANGUAGE")
     env = {key: value for key, value in os.environ.items() if key not in dropped}
-    env.update(
-        LC_ALL="C.UTF-8", PATH=f"{stub / 'bin'}{os.pathsep}{os.environ['PATH']}", STUB_DIR=stub.as_posix(),
-        STUB_SENTINEL=SENTINEL,
-    )
+    env.update(PATH=f"{stub / 'bin'}{os.pathsep}{os.environ['PATH']}", STUB_DIR=stub.as_posix(), STUB_SENTINEL=SENTINEL)
+    if locale is not None:
+        env["LC_ALL"] = locale
     if token is not None:
         env["CENSUS_TOKEN"] = token
     if fail:
@@ -461,7 +468,7 @@ def _tree_text(root) -> str:
 def test_the_census_block_is_read_only_and_never_leaks_the_token(conduzione, tmp_path, org_url, host, token_var):
     out, project, stub = _run_census_block(conduzione, tmp_path, org_url=org_url)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.splitlines()[0] == f"host={host} org=acme token_env=CENSUS_TOKEN"
+    assert out.stdout.splitlines()[0] == f"host={host} org=acme"  # the name of the token variable is never printed
     # un progetto di gradino ③: la cartella di lavoro non c'era e il blocco la crea
     export = project.joinpath(*EXPORT_REL)
     assert export.is_file(), "the export file was not written"
@@ -482,7 +489,8 @@ def test_the_census_block_is_read_only_and_never_leaks_the_token(conduzione, tmp
 def test_the_census_block_stops_when_the_token_variable_is_not_set(conduzione, tmp_path):
     out, project, stub = _run_census_block(conduzione, tmp_path, org_url="https://github.com/acme", token=None)
     assert out.returncode == 1
-    assert "CENSUS_TOKEN" in out.stderr and "non è impostata" in out.stderr
+    assert "asis_census_token_env" in out.stderr and "non è impostata" in out.stderr
+    assert "CENSUS_TOKEN" not in out.stderr + out.stdout  # E2: neither the name nor the value is ever echoed
     assert not (stub / "argv.txt").exists(), "gh must not be called without a token"
     assert not project.joinpath(*EXPORT_REL).exists()
 
@@ -494,6 +502,41 @@ def test_the_census_block_refuses_a_token_variable_name_that_is_not_a_name(condu
     )
     assert out.returncode == 1 and "nome di una variabile" in out.stderr
     assert not (tmp_path / "PWNED").exists() and not (stub / "argv.txt").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "pasted",
+    (
+        SENTINEL,  # a GitHub token pasted where the name of the variable goes: a valid identifier by shape
+        "github_pat_11ABCDEFG0123456789abcdefghijklmnopqrstuv",
+        "glpat-abcdefghijklmnopqrst",
+        "xoxb-1234567890-abcdefghij",
+        "A" * 65,  # longer than any name of a variable
+    ),
+)
+def test_the_census_block_never_echoes_a_token_pasted_as_the_variable_name(conduzione, tmp_path, pasted):
+    out, project, stub = _run_census_block(conduzione, tmp_path, org_url="https://github.com/acme", token_env=pasted)
+    assert out.returncode == 1 and "non è il nome di una variabile" in out.stderr
+    assert pasted not in out.stdout + out.stderr and SENTINEL not in out.stdout + out.stderr
+    assert not (stub / "argv.txt").exists() and not project.joinpath(*EXPORT_REL).exists()
+
+
+@needs_bash
+def test_the_census_block_runs_with_an_empty_locale(conduzione, tmp_path):
+    # Git Bash with an empty LANG: `grep -P` aborts unless the block sets its own locale, and the block then blames the url
+    out, project, stub = _run_census_block(conduzione, tmp_path, org_url="https://github.com/acme", locale=None)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines()[0] == "host=github.com org=acme"
+    assert project.joinpath(*EXPORT_REL).is_file() and (stub / "argv.txt").exists()
+
+
+def test_the_census_greps_set_their_own_locale_and_the_prose_tells_what_an_empty_ctx_root_can_mean(conduzione, text):
+    block = next(b for b in bash_blocks(conduzione) if "gh api" in b)
+    greps = [line for line in block.split("\n") if "grep -oP" in line]
+    assert len(greps) == 2 and all("LC_ALL=C.UTF-8 grep -oP" in line for line in greps)
+    for body in (conduzione, passi(text)):
+        assert "LC_ALL=C.UTF-8" in body and "CTX_ROOT" in body and "grep -P" in body
 
 
 @needs_bash

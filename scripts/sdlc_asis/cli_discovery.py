@@ -568,7 +568,8 @@ def _gate(args: argparse.Namespace, root: Path) -> int:
         print(f"{_ASIS_REPOS_MISSING} {SDLC_LOCAL_NAME}: asis_repos is not set: the repo set of the perimeter is not confirmed")
     repos = _landscape_repo_ids(root)
     if repos is not None and (missing or diverges):
-        print(f"add this line to {SDLC_LOCAL_NAME}:")
+        # a key that is there is replaced in place, never repeated: only a missing key is "added" (C2)
+        print(f"set asis_repos in {SDLC_LOCAL_NAME} to:" if diverges else f"add this line to {SDLC_LOCAL_NAME}:")
         print(f'"asis_repos": {json.dumps(",".join(repos))}')
     total = len(blocking) + int(missing)
     if total:

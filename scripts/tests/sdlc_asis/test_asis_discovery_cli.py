@@ -418,6 +418,7 @@ def test_the_gate_asks_for_asis_repos_when_the_key_is_missing(after_round_one: P
     result = after_round_one.run("discovery-gate")
     assert closed(result) == 1 and '"asis_repos": "of-legacy"' in result.lines
     assert any(line.startswith("ASIS_REPOS_MISSING ") for line in result.lines)
+    assert "add this line to .sdlc-local.json:" in result.lines  # the key is not there: it is added
     after_round_one.write(".sdlc-local.json", '{"interaction_language": "it"}\n')
     again = after_round_one.run("discovery-gate")
     assert closed(again) == 1 and '"asis_repos": "of-legacy"' in again.lines
@@ -438,6 +439,9 @@ def test_the_gate_reports_a_diverging_repo_set_with_the_line_to_use(after_round_
     assert any(line.startswith("REPO_SET_DIVERGENCE ") for line in result.lines)
     assert '"asis_repos": "of-legacy"' in result.lines
     assert not any(line.startswith("ASIS_REPOS_MISSING ") for line in result.lines)
+    # the key is there: the line replaces its value, it is not a second key (C2)
+    assert "set asis_repos in .sdlc-local.json to:" in result.lines
+    assert "add this line to .sdlc-local.json:" not in result.lines
 
 
 def test_an_asis_repos_that_is_not_a_string_is_a_divergence_and_not_also_a_missing_key(
@@ -795,10 +799,15 @@ def test_bad_answers_are_refused_and_write_nothing(project: Project) -> None:
         ("a form with headers and no row", "P01", no_row, "no row"),
         ("a granted asset with no authorization", "P01", FORM_P01.replace("acc-legacy#L5", ""), "authorization"),
         ("text that is not UTF-8", "P01", b"## repos\n| id |\n|---|\n| caff\xe8 |\n", "UTF-8"),
+        # E1: a free cell goes into committed files as it is, so the form is refused and nothing is written
+        ("a repo url with credentials", "P01", FORM_P01.replace("https://git", "https://mario:tok3n@git"), "credentials"),
+        ("an email in owner", "P01", FORM_P01.replace("| Neri |", "| mario.rossi@example.org |"), "EMAIL=1"),
+        ("an iban in the blocker", "P01", FORM_P01.replace("false |  |", "false | IT60X0542811101000000123456 |"), "IBAN=1"),
     )
     for label, batch, content, needle in cases:
         result = refused(project.run("discovery-answers", *_answers_args(batch, project.put("bad.md", content))))
         assert needle in result.err, (label, result.err)
+        assert not any(leak in result.err for leak in ("tok3n", "mario.rossi", "IT60X0542")), (label, result.err)
         assert project.snapshot() == {}, label
     for source in (project.put("not.docx", b"plain text"), project.cwd / "absent.docx"):
         result = refused(project.run("discovery-answers", *_answers_args("P01", source, "--docx")))
