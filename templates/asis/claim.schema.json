@@ -99,6 +99,55 @@
       },
       "description": "The asset of a perimeter claim: the landscape section it belongs to and its fields, as landscape.schema.json spells them (id, commit_pin, direction and access have exactly its grammar). Which fields hold for which section is checked on the projection, against landscape.schema.json. access_evidence and the evidence of an out_of_scope entry are not here: they come from the facts of the claim. Present if and only if topic is perimeter."
     },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "columns", "parent_table", "parent_columns"],
+      "properties": {
+        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" }
+        },
+        "parent_table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "parent_columns": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" }
+        },
+        "schema": { "type": "string", "minLength": 1 },
+        "parent_schema": { "type": "string", "minLength": 1 },
+        "database": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\n)" },
+        "signals": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "orm-declared", "join-in-code", "probe-clean", "comment-mention", "name-match", "name-similar",
+              "parent-name", "child-indexed", "type-exact", "pk-to-pk", "probe-orphans"
+            ]
+          }
+        }
+      },
+      "description": "The foreign key that a claim of phase 2 proposes between two tables, child first (plan 04a, DP04a-8). Names are upper case, without quotes (an identifier outside the grammar never becomes a claim); schema and parent_schema are left out when empty, database has the grammar of an asset id and is left out when the landscape declares more than one database. Only for kind design-recovery, and never together with table_class. Write the keys in this order: dumps_line does not reorder nested keys."
+    },
+    "table_class": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "class"],
+      "properties": {
+        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "class": {
+          "type": "string",
+          "enum": ["entity", "transaction", "lookup", "audit", "history", "junction", "staging", "config", "unknown"]
+        }
+      },
+      "description": "The class that a claim of phase 2 gives to a table (plan 04a, DP04a-8). Only for kind design-recovery, and never together with relation."
+    },
     "declared_by": {
       "type": "object",
       "required": ["kind"],
@@ -170,7 +219,10 @@
     },
     {
       "if": { "properties": { "kind": { "const": "declared" } }, "required": ["kind"] },
-      "then": { "required": ["declared_by", "topic", "scope"] },
+      "then": {
+        "required": ["declared_by", "topic", "scope"],
+        "properties": { "relation": { "not": {} }, "table_class": { "not": {} } }
+      },
       "else": {
         "properties": {
           "declared_by": { "not": {} },
@@ -188,6 +240,13 @@
       "if": { "properties": { "topic": { "const": "perimeter" } }, "required": ["topic"] },
       "then": { "required": ["asset"] },
       "else": { "properties": { "asset": { "not": {} } } }
+    },
+    {
+      "if": { "anyOf": [{ "required": ["relation"] }, { "required": ["table_class"] }] },
+      "then": { "properties": { "kind": { "const": "design-recovery" } } }
+    },
+    {
+      "not": { "type": "object", "required": ["relation", "table_class"] }
     }
   ]
 }

@@ -687,3 +687,105 @@ def test_errors_carry_the_json_path_and_come_sorted() -> None:
 def test_a_valid_document_yields_an_empty_list() -> None:
     assert validate_document("claim", BASE_CLAIM) == []
     assert validate_document("evidence", BASE_FACT) == []
+
+
+# ---------------------------------------------------------------------------
+# plan 04a, Task 5: the claims of phase 2, `relation` and `table_class` (DP04a-8)
+# ---------------------------------------------------------------------------
+
+
+def relation(**overrides: Any) -> dict:
+    """A complete `relation` of a candidate foreign key, with optional overrides."""
+    return {
+        "table": "ORDINI", "columns": ["COD_CLI"], "parent_table": "CLIENTI", "parent_columns": ["ID_CLIENTE"],
+        "signals": ["join-in-code", "name-similar"], **overrides,
+    }
+
+
+def with_relation(**overrides: Any) -> Mutation:
+    return setf(relation=relation(**overrides))
+
+
+def with_table_class(**overrides: Any) -> Mutation:
+    return setf(table_class={"table": "ORDINI", "class": "transaction", **overrides})
+
+
+RELATION_CASES = [
+    ok("design-recovery with a relation", with_relation()),
+    ok("a relation with every optional field",
+       with_relation(schema="APP", parent_schema="REF", database="of.ora-1", signals=[])),
+    ok("a relation of a composite key", with_relation(columns=["A", "B"], parent_columns=["X", "Y"])),
+    ok("a refuted relation", lambda c: (with_relation()(c), c.update(
+        status="refuted", refuted_by=["f#0000aaaa"], refutation="orphans found"))),
+    ok("a relation with a database in lower case with a dot and a hyphen", with_relation(database="of.ora-1")),
+    ok("a relation whose names hold the three symbols", with_relation(table="T$#_1", columns=["C$#_1"])),
+    ok("design-recovery with a table_class", with_table_class()),
+    *[ok(f"table_class {name}", with_table_class(**{"class": name})) for name in [
+        "entity", "transaction", "lookup", "audit", "history", "junction", "staging", "config", "unknown"]],
+    bad("relation on a declared claim", lambda c: (c.update(declared()), with_relation()(c)), "at 'relation':"),
+    bad("table_class on a declared claim", lambda c: (c.update(declared()), with_table_class()(c)),
+        "at 'table_class':"),
+    *[bad(f"relation on kind {kind}", lambda c, kind=kind: (with_relation()(c), c.update(kind=kind)), "at 'kind':")
+      for kind in ["redocumentation", "data-derived", "config-derived"]],
+    *[bad(f"table_class on kind {kind}", lambda c, kind=kind: (with_table_class()(c), c.update(kind=kind)),
+          "at 'kind':") for kind in ["redocumentation", "data-derived", "config-derived"]],
+    bad("relation and table_class together", lambda c: (with_relation()(c), with_table_class()(c)),
+        "should not be valid"),
+    bad("relation without parent_table", lambda c: (with_relation()(c), c["relation"].pop("parent_table")),
+        "'parent_table' is a required property"),
+    bad("relation with an unknown key", with_relation(extra="x"), "Additional properties"),
+    bad("relation that is not an object", setf(relation="ORDINI"), "at 'relation':"),
+    bad("empty columns", with_relation(columns=[]), "at 'relation/columns':"),
+    bad("empty parent_columns", with_relation(parent_columns=[]), "at 'relation/parent_columns':"),
+    bad("columns repeating a column", with_relation(columns=["A", "A"], parent_columns=["X", "Y"]),
+        "at 'relation/columns':"),
+    bad("a table in lower case", with_relation(table="ordini"), "at 'relation/table':"),
+    bad("a quoted table", with_relation(table='"Ordini Storici"'), "at 'relation/table':"),
+    bad("a table with a space", with_relation(table="Ordini Storici"), "at 'relation/table':"),
+    bad("a table with an accent", with_relation(table="CITTÀ"), "at 'relation/table':"),
+    bad("a table with a trailing newline", with_relation(table="ORDINI\n"), "at 'relation/table':"),
+    bad("a parent table in lower case", with_relation(parent_table="clienti"), "at 'relation/parent_table':"),
+    bad("a column in lower case", with_relation(columns=["cod_cli"]), "at 'relation/columns/0':"),
+    bad("a quoted column", with_relation(columns=['"COD CLI"']), "at 'relation/columns/0':"),
+    bad("a parent column with an accent", with_relation(parent_columns=["ID_CLIENTÈ"]),
+        "at 'relation/parent_columns/0':"),
+    bad("an empty schema", with_relation(schema=""), "at 'relation/schema':"),
+    bad("an empty parent schema", with_relation(parent_schema=""), "at 'relation/parent_schema':"),
+    bad("a database with a space", with_relation(database="OF ORA"), "at 'relation/database':"),
+    bad("an empty database", with_relation(database=""), "at 'relation/database':"),
+    bad("a database that starts with a dot", with_relation(database=".ora"), "at 'relation/database':"),
+    bad("a signal out of the enum", with_relation(signals=["name-guess"]), "at 'relation/signals/0':"),
+    bad("a repeated signal", with_relation(signals=["name-match", "name-match"]), "at 'relation/signals':"),
+    bad("a table_class with a class out of the enum", with_table_class(**{"class": "dimension"}),
+        "at 'table_class/class':"),
+    bad("a table_class without a class", lambda c: (with_table_class()(c), c["table_class"].pop("class")),
+        "'class' is a required property"),
+    bad("a table_class with a table in lower case", with_table_class(table="ordini"), "at 'table_class/table':"),
+    bad("a table_class with an unknown key", lambda c: (with_table_class()(c), c["table_class"].update(x=1)),
+        "Additional properties"),
+]
+
+
+@pytest.mark.parametrize("mutate,needle", RELATION_CASES)
+def test_claim_schema_relation_and_table_class(mutate: Mutation, needle: str | None) -> None:
+    claim = copy.deepcopy(BASE_CLAIM)
+    mutate(claim)
+    _assert_verdict(validate_document("claim", claim), needle)
+
+
+def test_signals_and_table_classes_are_the_enums_of_the_db_relations_module() -> None:
+    """Like the grammar of `asset`: the module that renders the claims and the schema that admits them agree."""
+    from sdlc_asis import db_relations
+
+    properties = load_schema("claim")["properties"]
+    assert list(db_relations.SIGNALS) == properties["relation"]["properties"]["signals"]["items"]["enum"]
+    assert list(db_relations.TABLE_CLASSES) == properties["table_class"]["properties"]["class"]["enum"]
+
+
+def test_the_relation_keys_of_the_schema_are_in_the_order_of_the_claim_object() -> None:
+    """`dumps_line` does not reorder nested keys: the claim writes them in the order of the schema (R04a-22)."""
+    properties = load_schema("claim")["properties"]
+    assert list(properties["relation"]["properties"]) == [
+        "table", "columns", "parent_table", "parent_columns", "schema", "parent_schema", "database", "signals",
+    ]
+    assert list(properties["table_class"]["properties"]) == ["table", "class"]

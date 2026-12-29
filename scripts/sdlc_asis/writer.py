@@ -9,7 +9,8 @@ decides with :func:`apply_proposals` (``sdlc-asis.py apply``):
   numbers and ids they carry are only valid on the same ledger;
 - it is atomic: when the written ledger would show a violation that the project did not show before,
   every file is restored byte for byte and the apply fails with the list (the codes of
-  :data:`RENDERED_AFTER_APPLY` do not count);
+  :data:`RENDERED_AFTER_APPLY`, the staleness rules of the files that a renderer rewrites after the apply,
+  do not count);
 - it leaves one line per proposal, accepted or rejected, in ``as-is/decisions.md``.
 
 The same module holds the small pieces a phase needs to build a proposal: :func:`make_fact`,
@@ -37,6 +38,7 @@ from .rules import (
     LANDSCAPE_PATH,
     LANDSCAPE_STALE,
     MANIFEST_PATH,
+    RELATIONS_STALE,
     Violation,
     _LandscapeLoader,
     check_project_report,
@@ -48,17 +50,20 @@ DECISIONS_PATH = "as-is/decisions.md"
 
 CLAIM_KEY_ORDER = (
     "id", "rev", "statement", "kind", "status", "evidence", "refuted_by", "refutation", "scope", "topic",
-    "declared_by", "criticality", "asset", "conflict_group", "liveness", "behavior", "verification", "review",
-)  # ruling R23: declared_by before criticality, as in the demo ledger; DP03-1: asset right after criticality
+    "declared_by", "criticality", "asset", "relation", "table_class", "conflict_group", "liveness", "behavior",
+    "verification", "review",
+)  # ruling R23: declared_by before criticality, as in the demo ledger; DP03-1: asset right after criticality;
+# DP04a-8: relation and table_class right after asset
 FACT_KEY_ORDER = (
     "fact_id", "source_file", "locator", "span_sha256", "extractor", "extractor_version", "method",
     "confidence", "human_verified", "note",
 )
 
-# Violation codes that an apply does not count as new. The renderer of phase 0 rewrites the file that
-# ``LANDSCAPE_STALE`` compares (landscape.yaml) right after the apply, so the apply cannot satisfy that rule and
-# counting it would undo every apply that adds a perimeter claim (plan decision DP03-3).
-RENDERED_AFTER_APPLY: frozenset[str] = frozenset({LANDSCAPE_STALE})
+# Violation codes that an apply does not count as new. A renderer rewrites the file that each of these two rules
+# compares right after the apply: ``LANDSCAPE_STALE`` (landscape.yaml, phase 0, plan decision DP03-3) and
+# ``RELATIONS_STALE`` (as-is/db/relations.accepted.yaml, phase 2, DP04a-9). The apply cannot satisfy them, and
+# counting them would undo every apply that adds a perimeter claim or a relation claim.
+RENDERED_AFTER_APPLY: frozenset[str] = frozenset({LANDSCAPE_STALE, RELATIONS_STALE})
 
 ACTIONS = ("create", "revise")
 _AREA_RE = re.compile(r"[A-Z][A-Z0-9]*")
@@ -709,7 +714,8 @@ def apply_proposals(
     claims, evidence, manifest and decisions are restored byte for byte (a file that did not exist is
     deleted) if anything fails, and also when the written project shows a violation that it did not show
     before (a violation is "the same" when code, place and message are equal), except the violations whose
-    code is in ``RENDERED_AFTER_APPLY`` (``LANDSCAPE_STALE``): the renderer of phase 0 fixes those right after.
+    code is in ``RENDERED_AFTER_APPLY`` (``LANDSCAPE_STALE``, ``RELATIONS_STALE``): the renderer of the phase fixes
+    those right after.
 
     Raises:
         ApplyError: ``claims.jsonl`` changed since the proposals were generated, the proposals file cannot

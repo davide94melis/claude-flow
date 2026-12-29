@@ -1168,3 +1168,174 @@ def test_the_launcher_docstring_points_to_help():
     assert {"validate", "apply", "backend-extract", "backend-prepare", "backend-ingest"} <= set(commands)
     docstring = LAUNCHER.read_text("utf-8").split('"""')[1]
     assert "--help" in docstring
+
+
+# ---------------------------------------------------------------------------
+# plan 04a, Task 5: RELATIONS_STALE (DP04a-9)
+# ---------------------------------------------------------------------------
+
+RELATIONS = "as-is/db/relations.accepted.yaml"
+RELATIONS_TWO_LINES = 'format: "sdlc-asis-relations/1"\nrelations: []\n'
+
+
+def _relation_claim(facts: dict[str, dict], **overrides: object) -> dict:
+    claim = {
+        "id": "AS-DBORDINI-001",
+        "rev": 1,
+        "statement": "ORDINI.COD_CLI references CLIENTI.ID_CLIENTE; the schema does not declare this foreign key.",
+        "kind": "design-recovery",
+        "status": "inferred",
+        "evidence": list(facts),
+        "relation": {
+            "table": "ORDINI", "columns": ["COD_CLI"], "parent_table": "CLIENTI", "parent_columns": ["ID_CLIENTE"],
+            "signals": ["join-in-code"],
+        },
+    }
+    claim.update(overrides)
+    return claim
+
+
+def _relations_project(root: Path, **overrides: object) -> tuple[list[dict], dict[str, dict]]:
+    """The fixture project plus one relation claim citing its two facts; the relations file is not written yet."""
+    from sdlc_asis.writer import refresh_manifest
+
+    facts = {row["fact_id"]: row for row in _rows(root, EVIDENCE)}
+    claim = _relation_claim(facts, **overrides)
+    _write_rows(root, CLAIMS, [*_rows(root, CLAIMS), claim])
+    refresh_manifest(root)
+    return [claim], facts
+
+
+def _write_relations(root: Path, text: str | bytes) -> None:
+    target = root / RELATIONS
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+
+def _render_relations(claims: list[dict], facts: dict[str, dict]) -> str:
+    from sdlc_asis.db_relations import render_relations
+
+    return render_relations(claims, facts)
+
+
+def test_relations_stale_is_a_code_of_the_closed_set_and_the_path_is_the_one_of_the_module():
+    from sdlc_asis.db_relations import RELATIONS_PATH
+
+    assert rules.RELATIONS_STALE == "RELATIONS_STALE"
+    assert "RELATIONS_STALE" in (rules.__doc__ or "")
+    assert RELATIONS_PATH == RELATIONS
+
+
+def test_rules_module_stays_under_800_lines():
+    assert Path(rules.__file__).read_bytes().count(b"\n") < 800  # what wc -l counts
+
+
+def test_a_project_without_a_relations_file_and_without_relations_is_not_stale(make_project):
+    assert _found(make_project) == []
+
+
+def test_a_missing_relations_file_after_an_accepted_relation_is_stale(make_project):
+    _relations_project(make_project)
+
+    found = [v for v in check_project(make_project) if v.code == rules.RELATIONS_STALE]
+
+    assert [(v.code, v.where) for v in found] == [(rules.RELATIONS_STALE, RELATIONS)]
+    assert "missing" in found[0].message
+    assert _found(make_project) == [(rules.RELATIONS_STALE, RELATIONS)]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_the_render_of_the_claims_is_not_stale(make_project, ending):
+    claims, facts = _relations_project(make_project)
+    _write_relations(make_project, _render_relations(claims, facts).replace("\n", ending))
+
+    assert _found(make_project) == []
+
+
+def test_a_relations_file_edited_by_hand_is_stale(make_project):
+    claims, facts = _relations_project(make_project)
+    _write_relations(make_project, _render_relations(claims, facts).replace("COD_CLI", "COD_ALTRO"))
+
+    found = [v for v in check_project(make_project) if v.code == rules.RELATIONS_STALE]
+
+    assert [(v.code, v.where) for v in found] == [(rules.RELATIONS_STALE, RELATIONS)]
+    assert "render of the claims" in found[0].message
+
+
+def test_a_present_file_without_relations_is_compared_with_its_two_lines(make_project):
+    _write_relations(make_project, "relations: []\n")
+    assert _found(make_project) == [(rules.RELATIONS_STALE, RELATIONS)]
+    _write_relations(make_project, "")
+    assert _found(make_project) == [(rules.RELATIONS_STALE, RELATIONS)]
+    _write_relations(make_project, RELATIONS_TWO_LINES)
+    assert _found(make_project) == []
+
+
+def test_a_refuted_relation_does_not_ask_for_a_file(make_project):
+    _relations_project(make_project, status="refuted", refuted_by=["f#00000000"], refutation="orphans found")
+
+    codes = {v.code for v in check_project(make_project)}
+
+    assert rules.RELATIONS_STALE not in codes
+
+
+def test_a_relations_file_that_is_not_text_or_not_a_file_is_skipped(make_project):
+    _relations_project(make_project)
+    _write_relations(make_project, b"\xff\xfe not utf-8\n")
+    assert rules.RELATIONS_STALE not in {v.code for v in check_project(make_project)}
+    (make_project / RELATIONS).unlink()
+    (make_project / RELATIONS).mkdir()
+    assert rules.RELATIONS_STALE not in {v.code for v in check_project(make_project)}
+
+
+def test_unreadable_evidence_does_not_add_a_relations_stale_violation(make_project):
+    _relations_project(make_project)
+    (make_project / EVIDENCE).write_bytes(b"\xff\xfe not utf-8\n")
+
+    codes = {v.code for v in check_project(make_project)}
+
+    assert rules.JSON in codes
+    assert rules.RELATIONS_STALE not in codes
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"relation": {"table": "ORDINI", "columns": ["A", "B"], "parent_table": "CLIENTI", "parent_columns": ["X"]}},
+        {"relation": "ORDINI"},
+        {"evidence": ["f#0000dead"]},
+    ],
+    ids=["different lengths", "relation not an object", "unknown fact"],
+)
+def test_a_relation_claim_that_cannot_be_rendered_is_a_stale_violation_with_the_reason(make_project, overrides):
+    _relations_project(make_project, **overrides)
+    _write_relations(make_project, RELATIONS_TWO_LINES)
+
+    found = [v for v in check_project(make_project) if v.code == rules.RELATIONS_STALE]
+
+    assert len(found) == 1 and found[0].where == RELATIONS
+    assert found[0].message.startswith("the relations cannot be rendered from the claims: claim AS-DBORDINI-001")
+
+
+def test_the_two_projection_rules_are_independent(make_project):
+    _relations_project(make_project)
+    _write_landscape_stale(make_project)
+
+    codes = {code for code, _ in _found(make_project)}
+
+    assert rules.RELATIONS_STALE in codes and rules.LANDSCAPE_STALE in codes
+
+
+def _write_landscape_stale(root: Path) -> None:
+    """A perimeter claim for the repo of the fixture, with the hand-written landscape left as it is."""
+    from sdlc_asis.writer import refresh_manifest
+
+    facts = {row["fact_id"]: row for row in _rows(root, EVIDENCE)}
+    perimeter = {
+        "id": "AS-PERIM-001", "rev": 1, "statement": "Repo ba-back-end is in the perimeter.",
+        "kind": "declared", "status": "declared", "evidence": list(facts), "scope": {}, "topic": "perimeter",
+        "declared_by": {"kind": "none", "reason": "no-interlocutor"},
+        "asset": {"section": "repos", "id": "ba-back-end", "access": "pending"},
+    }
+    _write_rows(root, CLAIMS, [*_rows(root, CLAIMS), perimeter])
+    refresh_manifest(root)

@@ -581,7 +581,7 @@ def test_apply_is_not_undone_by_landscape_stale(make_project, monkeypatch):
     """Plan decision DP03-3: the renderer rewrites the landscape right after the apply, so the rule cannot undo it."""
     root = make_project
     stale = Violation(asis_rules.LANDSCAPE_STALE, LANDSCAPE, "the landscape differs from its render")
-    assert asis_writer.RENDERED_AFTER_APPLY == frozenset({asis_rules.LANDSCAPE_STALE})
+    assert asis_writer.RENDERED_AFTER_APPLY == frozenset({asis_rules.LANDSCAPE_STALE, asis_rules.RELATIONS_STALE})
     assert isinstance(asis_writer.RENDERED_AFTER_APPLY, frozenset)
     fact = _fact(root, "L5")
     path = _write_set(root, _create("P1", _declared("AS-RISK-001", fact), fact))
@@ -1081,3 +1081,72 @@ def test_cli_apply_accept_none_rejects_every_proposal_and_logs_each_one(make_pro
         ["P1", "rejected", "Mario Rossi"], ["P2", "rejected", "Mario Rossi"], ["P3", "rejected", "Mario Rossi"],
     ]
     assert check_project_report(root).violations == []
+
+
+RELATIONS = "as-is/db/relations.accepted.yaml"
+
+
+def test_apply_is_not_undone_by_relations_stale(make_project, monkeypatch):
+    """Plan decision DP04a-9: the renderer of phase 2 rewrites the relations right after the apply."""
+    root = make_project
+    stale = Violation(asis_rules.RELATIONS_STALE, RELATIONS, "the relations differ from their render")
+    assert asis_rules.RELATIONS_STALE in asis_writer.RENDERED_AFTER_APPLY
+    assert asis_rules.LANDSCAPE_STALE in asis_writer.RENDERED_AFTER_APPLY
+    assert isinstance(asis_writer.RENDERED_AFTER_APPLY, frozenset)
+    fact = _fact(root, "L5")
+    path = _write_set(root, _create("P1", _declared("AS-RISK-001", fact), fact))
+    calls = _violations_after_the_append(monkeypatch, stale)
+
+    result = _apply(root, path, accept=None)
+
+    assert result == ApplyResult(applied=["P1"], rejected=[])
+    assert len(calls) == 2  # the report before and the report after were both asked for
+    assert "AS-RISK-001" in project_last_rev(read_jsonl(root / CLAIMS)[0])
+    assert _lines(root, DECISIONS) == ["- 2026-12-21 · scan · P1 · accepted · Mario Rossi · AS-RISK-001: created"]
+
+
+def test_apply_still_undoes_itself_for_another_violation_next_to_relations_stale(make_project, monkeypatch):
+    root = make_project
+    stale = Violation(asis_rules.RELATIONS_STALE, RELATIONS, "the relations differ from their render")
+    other = Violation("FACT_UNKNOWN", "as-is/claims.jsonl:9", "unknown fact f#00000000")  # a negative control
+    fact = _fact(root, "L5")
+    path = _write_set(root, _create("P1", _declared("AS-RISK-001", fact), fact))
+    before = _bytes(root)
+    _violations_after_the_append(monkeypatch, stale, other)
+
+    with pytest.raises(ApplyError, match="FACT_UNKNOWN") as caught:
+        _apply(root, path, accept=None)
+
+    assert {violation.code for violation in caught.value.violations} == {"FACT_UNKNOWN"}
+    assert asis_rules.RELATIONS_STALE not in str(caught.value)
+    assert _bytes(root) == before
+
+
+def test_relations_stale_is_a_code_of_the_closed_set():
+    assert asis_rules.RELATIONS_STALE == "RELATIONS_STALE"
+    assert "RELATIONS_STALE" in (asis_rules.__doc__ or "")  # the closed list of codes in the module docstring
+
+
+def test_the_claim_key_order_writes_relation_and_table_class_right_after_the_asset():
+    assert CLAIM_KEY_ORDER.index("relation") == CLAIM_KEY_ORDER.index("asset") + 1
+    assert CLAIM_KEY_ORDER.index("table_class") == CLAIM_KEY_ORDER.index("relation") + 1
+
+
+def test_dumps_line_writes_the_relation_of_a_claim_in_the_order_it_was_built():
+    relation = {
+        "table": "ORDINI", "columns": ["COD_CLI"], "parent_table": "CLIENTI", "parent_columns": ["ID_CLIENTE"],
+        "schema": "APP", "parent_schema": "REF", "database": "OF_ORA", "signals": ["join-in-code"],
+    }
+    claim = {
+        "id": "AS-DBORDINI-001", "rev": 1, "statement": "ORDINI.COD_CLI references CLIENTI.ID_CLIENTE.",
+        "kind": "design-recovery", "status": "inferred", "evidence": ["f#a91c0b3e"], "relation": relation,
+    }
+    line = dumps_line(claim, CLAIM_KEY_ORDER)
+
+    assert json.loads(line) == claim
+    assert list(json.loads(line)["relation"]) == list(relation)
+    assert line.index('"evidence"') < line.index('"relation"')
+    table_class = {"table": "ORDINI", "class": "transaction"}
+    assert '"table_class": {"table": "ORDINI", "class": "transaction"}' in dumps_line(
+        {**{k: v for k, v in claim.items() if k != "relation"}, "table_class": table_class}, CLAIM_KEY_ORDER
+    )

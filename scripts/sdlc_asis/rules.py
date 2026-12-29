@@ -25,11 +25,12 @@ Violation codes (a closed set, one per rule):
     MISSING_FILE, JSON, YAML, SCHEMA, REV_ORDER, FACT_UNKNOWN, FACT_ID_MISMATCH,
     SPAN_FILE_MISSING, SPAN_OUT_OF_RANGE, SPAN_MISMATCH, CHECKOUT_UNAVAILABLE,
     ACCESS_EVIDENCE_NOT_AUTHORIZATION, REPO_SET_DIVERGENCE, MANIFEST_PIN_MISMATCH,
-    LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH, LANDSCAPE_STALE.
+    LANDSCAPE_SHA_MISMATCH, DECLARED_COUNT_MISMATCH, LANDSCAPE_STALE, RELATIONS_STALE.
 
 ``LANDSCAPE_STALE`` is the code of the rule "landscape.yaml is the render of the perimeter claims". The
 writer does not count it when it decides whether an apply must be undone (``writer.RENDERED_AFTER_APPLY``):
-the renderer of phase 0 rewrites the landscape right after the apply.
+the renderer of phase 0 rewrites the landscape right after the apply. ``RELATIONS_STALE`` is the same rule for
+``as-is/db/relations.accepted.yaml``, the render of the relation claims (DP04a-9), also missing with a relation accepted.
 
 ``where`` is a project-relative path with forward slashes, plus ``:<line>`` for findings on one
 line of ``claims.jsonl`` or ``evidence.ndjson``. ``CHECKOUT_UNAVAILABLE`` has no line: it
@@ -49,7 +50,9 @@ from typing import Any, Callable, Iterator, NamedTuple
 import yaml
 
 from .config import CHECKOUTS_DIR_KEY
-from .discovery_landscape import stale_reason
+from .db_relations import RELATIONS_PATH
+from .db_relations import stale_reason as relations_stale_reason
+from .discovery_landscape import stale_reason as landscape_stale_reason
 from .ledger import Row, project_last_rev, read_jsonl, revision_errors
 from .repos import RepoError, RepoSnapshot, snapshot_for
 from .schemas import validate_document
@@ -79,6 +82,7 @@ MANIFEST_PIN_MISMATCH = "MANIFEST_PIN_MISMATCH"
 LANDSCAPE_SHA_MISMATCH = "LANDSCAPE_SHA_MISMATCH"
 DECLARED_COUNT_MISMATCH = "DECLARED_COUNT_MISMATCH"
 LANDSCAPE_STALE = "LANDSCAPE_STALE"
+RELATIONS_STALE = "RELATIONS_STALE"
 
 MANIFEST_PATH = "as-is/manifest.json"
 CLAIMS_PATH = "as-is/claims.jsonl"
@@ -86,6 +90,11 @@ EVIDENCE_PATH = "as-is/evidence.ndjson"
 LANDSCAPE_PATH = "as-is/discovery/landscape.yaml"
 AUTHORIZATIONS_DIR = "as-is/discovery/authorizations"
 SDLC_LOCAL_NAME = ".sdlc-local.json"
+# (code, file, stale reason, whether a missing file is a text of None) of the files that a renderer writes
+_PROJECTIONS = (
+    (LANDSCAPE_STALE, LANDSCAPE_PATH, landscape_stale_reason, False),
+    (RELATIONS_STALE, RELATIONS_PATH, relations_stale_reason, True),
+)
 
 _ASSET_SECTIONS = ("repos", "databases", "interfaces", "batch")
 _IMPLICIT_TAGS_KEPT = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"})
@@ -676,21 +685,21 @@ def _manifest_violations(
     return found
 
 
-def _landscape_stale_violations(
-    layout: _Layout, claims: list[Row] | None, facts: dict[str, dict] | None
-) -> list[Violation]:
-    """LANDSCAPE_STALE (DP03-3): ``landscape.yaml`` is not the render of the perimeter claims.
-
-    Skipped, like any rule whose input is unreadable, without the ledger, the facts or the landscape text.
-    """
+def _stale_violations(layout: _Layout, claims: list[Row] | None, facts: dict[str, dict] | None) -> list[Violation]:
+    """LANDSCAPE_STALE (DP03-3) and RELATIONS_STALE (DP04a-9): a file is not the render of its claims, or is missing."""
     if claims is None or facts is None:
         return []
-    try:
-        text = _read_text(layout.root / LANDSCAPE_PATH, YAML)
-    except _Unreadable:
-        return []
-    reason = stale_reason(text, project_last_rev(claims).values(), facts)
-    return [Violation(LANDSCAPE_STALE, LANDSCAPE_PATH, reason)] if reason else []
+    found: list[Violation] = []
+    for code, path, reason_of, missing_ok in _PROJECTIONS:
+        try:
+            text = _read_text(layout.root / path, YAML)
+        except _Unreadable:
+            if not missing_ok or (layout.root / path).exists():
+                continue
+            text = None
+        reason = reason_of(text, project_last_rev(claims).values(), facts)
+        found += [Violation(code, path, reason)] if reason else []
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -773,7 +782,7 @@ def check_project_report(
         found += _claim_violations(claims, facts)
     if facts is not None and landscape is not _UNREADABLE:
         found += _landscape_citation_violations(layout, landscape, facts)
-    found += _landscape_stale_violations(layout, claims, facts)
+    found += _stale_violations(layout, claims, facts)
     found += _manifest_violations(layout, manifest, landscape, claims)
     found += _repo_set_violations(local, landscape)
     violations = sorted(set(found), key=lambda violation: (violation.where, violation.code, violation.message))

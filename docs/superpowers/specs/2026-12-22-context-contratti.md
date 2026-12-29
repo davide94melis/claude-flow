@@ -145,7 +145,7 @@ L'appartenenza a una capability è un arco `CONTAINS` da `CAP-L<n>-NN` al membro
 Una foreign key inferita e accettata da un umano **non è un arco del grafo**: vive in `as-is/db/relations.accepted.yaml` [spec §4.2, righe 284 e 293: frammento di config in formato tbls + attributes SchemaCrawler, mai DDL reale].
 
 - **Il motivo**: l'insieme delle `rel` è chiuso e nessuna delle dieci è una FK (spec §4.1, righe 238-239).
-- La fase 6 (04d) può leggere il file come segnale. La spec non ne fissa i campi: li fissa il piano 04a nel proprio piano, e 04d li legge da lì.
+- La fase 6 (04d) può leggere il file come segnale. La spec non ne fissa i campi: li fissa DP04a-9 del piano 04a, con le quattordici chiavi di ogni voce (`id`, `table`, `columns`, `parentTable`, `parentColumns`, `def`, `schema`, `parentSchema`, `database`, `claim`, `status`, `confidence`, `signals`, `evidence`), e 04d li legge da lì. Il file è il render del ledger e non si scrive a mano: le fixture si ottengono da `render_relations` sui claim, e si legge con `yaml.safe_load`, non con `_LandscapeLoader` (che lascia `0.9` una stringa).
 - Le FK dichiarate nel DDL non sono archi neppure loro [la spec tace, deciso qui]: restano un attributo di `db/schema.json`.
 - **Limite dichiarato**: `impact` non attraversa le dipendenze fra tabelle per FK, e **lo scrive nel proprio output**, invece di tacere.
 - Nessun arco `READS` o `WRITES` punta a un `COL:` nella finestra dei piani 03-07: la colonna si raggiunge solo con il `CONTAINS` della sua tabella.
