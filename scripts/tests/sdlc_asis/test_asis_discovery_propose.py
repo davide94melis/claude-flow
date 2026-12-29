@@ -34,6 +34,7 @@ from sdlc_asis.discovery_propose import (
     load_items,
     propose,
 )
+from sdlc_asis.discovery_screen import item_text_problem
 from sdlc_asis.discovery_transcript import read_front_matter
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.rules import check_project_report
@@ -427,6 +428,15 @@ def test_the_scope_is_copied_as_given_and_a_claim_has_the_key_order_of_the_ledge
 
     assert claim["scope"] == {"tables": ["ZETA", "ALFA", "ZETA"]}
     assert claim["rev"] == 1 and claim["kind"] == "declared" and claim["status"] == "declared"
+
+
+def test_scope_values_pass_the_detectors(root: Path) -> None:
+    item = person_item(
+        "k", "architecture", "Tabelle.", NERI, "L31", scope={"tables": ["ALFA", "mario.rossi@example.org"]},
+    )
+
+    assert_refused(root, {"items": [item]}, "scope.tables", "EMAIL=1", "not repeated")
+    assert "mario.rossi" not in str(item_text_problem(item))
 
 
 # ---------------------------------------------------------------------------

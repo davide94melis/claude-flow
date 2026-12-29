@@ -586,6 +586,91 @@ def test_a_form_with_a_wrong_structure_is_refused_with_the_line(text, fragments)
         assert fragment in str(caught.value), (fragment, str(caught.value))
 
 
+_MALFORMED_PERSONAL = [
+    # a row before any section, a row without its leading pipe, a section name and a header cell: none is quoted
+    ("| mario.rossi@example.org | x |\n## databases\n", ("line 1", "before any '## ' section", "EMAIL=1")),
+    (
+        "## databases\n| id | access |\n|---|---|\nmario.rossi@example.org | pending |\n",
+        ("'databases'", "line 4", "without its leading pipe", "EMAIL=1"),
+    ),
+    ("## mario.rossi@example.org\n| id | access |\n|---|---|\n", ("line 1", "unknown section", "EMAIL=1")),
+    (
+        "## databases\n| id | mario.rossi@example.org | access |\n|---|---|---|\n",
+        ("'databases'", "header", "line 2", "unknown column", "EMAIL=1"),
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "fragments"), _MALFORMED_PERSONAL)
+def test_a_malformed_row_with_personal_data_is_not_quoted(text, fragments):
+    with pytest.raises(AnswersError) as caught:
+        parse_form(text)
+
+    message = str(caught.value)
+    for fragment in fragments:
+        assert fragment in message, (fragment, message)
+    assert "mario.rossi" not in message and "not repeated" in message, message
+
+
+def test_a_malformed_row_without_personal_data_keeps_its_excerpt_of_60_characters():
+    long_row = "| " + "x" * 80 + " | y |"
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(long_row + "\n")
+
+    message = str(caught.value)
+    assert repr(long_row[:60]) in message and "x" * 61 not in message and "not repeated" not in message, message
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "detector", "leak"),
+    [
+        ("access", "mario.rossi@example.org", "EMAIL", "mario.rossi"),
+        ("said", "IT60X0542811101000000123456", "IBAN", "IT60X05428"),
+    ],
+)
+def test_a_vocabulary_cell_with_personal_data_is_not_echoed(column, value, detector, leak):
+    text = fill(empty_form(), repo_with(**{column: value}))
+    line = line_of(text, "| " + DEMO_ROWS["repos"][0]["id"])
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(text)
+
+    message = str(caught.value)
+    assert "'repos'" in message and "row 1" in message and f"line {line}" in message
+    assert f"'{column}'" in message and f"{detector}=1" in message and "not repeated" in message
+    assert leak not in message, message
+
+
+@pytest.mark.parametrize(
+    ("changes", "column", "detector", "leak"),
+    [
+        ({"id": "IT60X0542811101000000123456"}, "id", "IBAN", "IT60X05428"),
+        ({"id": "RSSMRA85T10A562S"}, "id", "CF", "RSSMRA85"),
+        ({"id": "password=Sup3rS3cretx"}, "id", "SECRET", "Sup3rS3cret"),
+        ({"authorization": "rssmra85t10a562s"}, "authorization", "CF", "rssmra85"),
+        # the refusal is the data, not the other wrong cell, and it does not repeat the id
+        ({"id": "RSSMRA85T10A562S", "access": "forse"}, "id", "CF", "RSSMRA85"),
+    ],
+)
+def test_identifier_columns_pass_the_detectors(changes, column, detector, leak):
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(**changes)))
+
+    message = str(caught.value)
+    assert "'repos'" in message and "row 1" in message and "line " in message
+    assert f"'{column}'" in message and f"{detector}=1" in message and "not repeated" in message
+    assert leak not in message and ", id " not in message, message
+
+
+def test_a_commit_pin_in_hexadecimal_is_still_accepted_by_the_identifier_check():
+    pin = "0123456789abcdef0123456789abcdef01234567"
+
+    rows = parse_form(fill(empty_form(), repo_with(commit_pin=pin)))
+
+    assert [row.cells["commit_pin"] for row in rows if row.section == "repos"] == [pin]
+
+
 # ---------------------------------------------------------------------------------------------- render_answers (R03-46)
 
 

@@ -26,6 +26,7 @@ from sdlc_asis.discovery_transcript import (
     read_front_matter,
     session_id,
 )
+from sdlc_asis.egress import redact
 from sdlc_asis.slices import SliceMetrics, session_contamination, slice_criticality
 from sdlc_asis.spans import normalize_text, span_sha256, span_text
 
@@ -312,6 +313,16 @@ def test_email_and_iban_are_redacted_in_the_file_and_counted(opened):
     assert span_text(text, turn.answer) == "Verdi: Sì, il conto è ‹IBAN#1›."
     assert turn.redactions == {"EMAIL": 1, "IBAN": 1}
     assert EMAIL not in text and IBAN not in text
+
+
+def test_redact_without_language_redacts_secrets_and_phones_in_prose():
+    text = "password = hunter22 e chiamami al +39 333 1234567\nseconda riga\n"
+
+    redacted = redact(text, language=None)
+
+    assert redacted.counts.get("SECRET") == 1 and redacted.counts.get("PHONE") == 1, redacted.counts
+    assert "hunter22" not in redacted.text and "333 1234567" not in redacted.text
+    assert redacted.text.count("\n") == text.count("\n")
 
 
 def test_the_answer_is_redacted_too_and_the_counts_add_up_over_the_turn(opened):

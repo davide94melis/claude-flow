@@ -156,6 +156,28 @@ def test_the_text_is_normalized_before_it_is_redacted(root: Path) -> None:
     assert (root / stored.path).read_bytes().endswith(b"riga tre\n")
 
 
+def test_store_document_keeps_lines_with_multiline_redactions(root: Path) -> None:
+    source = (
+        "Dati di esempio\n"
+        "INSERT INTO clienti (nome, email) VALUES\n"
+        "  ('Mario Rossi', 'mario.rossi@example.org'),\n"
+        "  ('Anna Verdi', 'anna.verdi@example.org');\n"
+        "Chiave di servizio:\n"
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n"
+        "KUpRKfFLfRYC9AIKjbJTWit+CqvjWYzvQwECAwEAAQJAIJLixBy2qpFoS4DSmoEm\n"
+        "-----END RSA PRIVATE KEY-----\n"
+        "Fine del documento\n"
+    )
+
+    stored = legacy(root, text=source)
+
+    body = lines_of(text_of(root, stored.path))[5:]
+    assert len(body) == len(lines_of(source)), body
+    assert "mario.rossi" not in "\n".join(body) and "MIIBOgIBAAJB" not in "\n".join(body)
+    assert body[0] == "Dati di esempio" and body[-1] == "Fine del documento"
+
+
 def test_the_whole_stored_text_is_redacted_the_title_too(root: Path) -> None:
     stored = legacy(root, title=f"Contatti {EMAIL}")
 

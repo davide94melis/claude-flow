@@ -11,7 +11,7 @@ it refused: a message names the place and the detector, never the text.
 * :func:`url_problem`: why a text cannot be the url of a repository in a committed file (user information, a query
   string, a fragment, a secret, the credentials of the ``user:password@host:path`` form).
 * :func:`item_text_problem`: the same two checks on what the model writes into an item of ``discovery-propose``
-  (``statement``, ``quote`` and the free fields of an asset).
+  (``statement``, ``quote``, the free fields of an asset and the values of ``scope``).
 
 The module reads no file and no clock; it imports only the detectors of ``egress``.
 """
@@ -78,13 +78,19 @@ def url_problem(url: str) -> str | None:
 
 
 def _free_texts(item: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """``(field, text)`` of what the model wrote in an item: ``statement``, ``quote`` and the free fields of its asset."""
+    """``(field, text)`` of what the model wrote in an item: ``statement``, ``quote``, the free fields of its asset and the values of its ``scope``."""
     texts = [(name, item[name]) for name in ("statement", "quote") if isinstance(item.get(name), str)]
     asset = item.get("asset")
     if isinstance(asset, Mapping):
         texts += [
             (f"asset.{name}", value) for name, value in asset.items()
             if name not in _ASSET_CLOSED_FIELDS and isinstance(value, str)
+        ]
+    scope = item.get("scope")
+    if isinstance(scope, Mapping):  # the values of the scope are copied into the committed ledger as they are
+        texts += [
+            (f"scope.{key}", value) for key, values in scope.items() if isinstance(values, list)
+            for value in values if isinstance(value, str)
         ]
     return texts
 

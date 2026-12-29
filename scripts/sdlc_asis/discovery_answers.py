@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -80,7 +80,11 @@ _CHECKED_COLUMNS = frozenset(("id", "commit_pin", "authorization", "url", *_CLOS
 _FREE_COLUMNS: tuple[str, ...] = tuple(dict.fromkeys(
     column for columns in FORM_COLUMNS.values() for column in columns if column not in _CHECKED_COLUMNS
 ))
+# The two columns that name a row or the line that authorizes it: a grammar checks them, but a refusal repeats the id of
+# the row, so a datum typed into one of them goes through the detectors first, before any other refusal.
+_IDENTIFIER_COLUMNS = ("id", "authorization")
 _ECHOED = 40  # the most a refusal repeats of a cell, and only of a cell of a closed vocabulary
+_QUOTED = 60  # the most a refusal repeats of a line of the form that it could not read as a row
 _PIPE, _ESCAPED_PIPE = "|", "\\|"
 
 _QUESTION_IDS = ("Q-P1", "Q-P2")
@@ -324,10 +328,21 @@ def _front_matter_length(lines: list[str]) -> int:
     return closing + 1
 
 
+def _safe_excerpt(text: str, render: Callable[[str], str]) -> str:
+    """What a refusal says of a text somebody typed: ``render(text)``, or ``not repeated: EMAIL=1`` if it holds a datum.
+
+    The detectors run on the whole text (``strip``), not on the excerpt ``render`` cuts: a cut in the middle of an
+    email would hide the match, and the part that was cut is not what a message repeats.
+    """
+    found = personal_data(text.strip())
+    return f"not repeated: {detector_list(found)}" if found else render(text)
+
+
 def _open_section(line: str, number: int, sections: dict[str, int]) -> _Table:
     name = line[3:].strip()
     if name not in FORM_COLUMNS:
-        raise AnswersError(f"line {number}: unknown section {name!r} (expected one of {', '.join(FORM_COLUMNS)})")
+        shown = _safe_excerpt(name, repr)
+        raise AnswersError(f"line {number}: unknown section {shown} (expected one of {', '.join(FORM_COLUMNS)})")
     if name in sections:
         raise AnswersError(f"line {number}: section {name!r} appears twice (first at line {sections[name]})")
     sections[name] = number
@@ -339,10 +354,11 @@ def _read_header(table: _Table, cells: list[str], number: int) -> tuple[str, ...
     where = f"section '{section}', header (line {number}), column"
     allowed = FORM_COLUMNS[section]
     for column in cells:
+        shown = _safe_excerpt(column, _quoted)
         if column not in allowed:
-            raise AnswersError(f"{where} '{column}': unknown column (expected: {', '.join(allowed)})")
+            raise AnswersError(f"{where} {shown}: unknown column (expected: {', '.join(allowed)})")
         if cells.count(column) > 1:
-            raise AnswersError(f"{where} '{column}': it appears twice")
+            raise AnswersError(f"{where} {shown}: it appears twice")
     required = ["id"]
     if section in ASSET_SECTIONS:
         required.append("access")
@@ -354,10 +370,26 @@ def _read_header(table: _Table, cells: list[str], number: int) -> tuple[str, ...
     return tuple(cells)
 
 
-def _echo(value: str) -> str:
-    """``ascii(value)`` cut at :data:`_ECHOED` characters: all a refusal repeats of a cell (closed vocabularies only)."""
+def _quoted(text: str) -> str:
+    return f"'{text}'"
+
+
+def _ascii_cut(value: str) -> str:
     shown = ascii(value)
     return shown if len(shown) <= _ECHOED else shown[: _ECHOED - 3] + "..."
+
+
+def _echo(value: str) -> str:
+    """``ascii(value)`` cut at :data:`_ECHOED` characters: all a refusal repeats of a cell (closed vocabularies only).
+
+    A cell that holds personal data or a secret is not repeated at all (see :func:`_safe_excerpt`).
+    """
+    return _safe_excerpt(value, _ascii_cut)
+
+
+def _excerpt_of_line(line: str) -> str:
+    """The line of the form a refusal quotes: its first :data:`_QUOTED` characters, or the detectors if it holds a datum."""
+    return _safe_excerpt(line, lambda text: repr(text.strip()[:_QUOTED]))
 
 
 def _refuse(place: _Place, values: dict[str, str], column: str, why: str) -> NoReturn:
@@ -398,7 +430,23 @@ def _screen_free_cells(place: _Place, values: dict[str, str]) -> None:
             )
 
 
+def _screen_identifier_cells(place: _Place, values: dict[str, str]) -> None:
+    """Refuse a datum or a secret typed into ``id`` or ``authorization``, before any other refusal of the row.
+
+    A refusal repeats the id of the row when it is a valid one; this one is emitted with an empty id, so that
+    neither this refusal nor any other of the row repeats what was typed.
+    """
+    for column in _IDENTIFIER_COLUMNS:
+        found = personal_data(values.get(column, ""))
+        if found:
+            _refuse(
+                place, {**values, "id": ""}, column,
+                f"the cell matches a detector ({detector_list(found)}); it is not repeated: take the data out of the form",
+            )
+
+
 def _check_values(place: _Place, values: dict[str, str]) -> None:
+    _screen_identifier_cells(place, values)
     section, ident = place.section, values["id"]
     if not ident:
         _refuse(place, values, "id", "is empty")
@@ -488,16 +536,15 @@ def parse_form(text: str) -> list[FormRow]:
             table = _open_section(line, number, sections)
         elif line.strip().startswith(_PIPE):
             if table is None:
-                excerpt = line.strip()[:60]
-                raise AnswersError(f"line {number}: the table row {excerpt!r} comes before any '## ' section")
+                raise AnswersError(f"line {number}: the table row {_excerpt_of_line(line)} comes before any '## ' section")
             row = _table_line(table, _split_cells(line), number)
             if row is not None:
                 rows.append(row)
         elif table is not None:
             if _UNESCAPED_PIPE.search(line):  # a blank line or plain prose has none
-                excerpt = line.strip()[:60]
                 raise AnswersError(
-                    f"section '{table.name}', line {number}: {excerpt!r} looks like a table row without its leading pipe"
+                    f"section '{table.name}', line {number}: {_excerpt_of_line(line)} "
+                    "looks like a table row without its leading pipe"
                 )
             if table.columns is not None:
                 table.ended = True
