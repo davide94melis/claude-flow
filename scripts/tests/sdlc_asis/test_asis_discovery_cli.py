@@ -249,7 +249,12 @@ def test_help_lists_the_twelve_discovery_commands_after_the_historical_eight(tmp
     assert listed is not None
     commands = listed.group(1).split(",")
     assert tuple(commands[: len(LEGACY)]) == LEGACY
-    assert tuple(commands[len(LEGACY):]) == REGISTERED
+    # The commands of the other phases (``cli_capabilities``, ``cli_db``, ...) are registered in module-name order, so
+    # they may come before the ``discovery-*`` ones: what is fixed is that the twelve follow the historical eight, in
+    # their registration order, and that none of them sits among the eight.
+    assert not [name for name in commands[: len(LEGACY)] if name.startswith("discovery-")]
+    discovery = tuple(name for name in commands[len(LEGACY):] if name.startswith("discovery-"))
+    assert discovery == REGISTERED
 
 
 def test_the_contract_names_the_fourteen_commands_and_the_nine_files_and_the_code_knows_them() -> None:
