@@ -219,9 +219,11 @@ def test_review_md_has_a_valid_row_per_phase0_file():
     text = _read(REVIEW)
     assert REVIEW_HEADER in text.split("\n")
     rows = _table_rows(text)
-    phase0 = [row for row in rows if row[0].startswith(PHASE0)]
-    assert [row[0] for row in phase0] == sorted(GOLDEN_FILES), "one row per file of phase0/, in order, after the others"
-    assert rows[-len(phase0):] == phase0, "the rows of phase0/ come last"
+    at = [index for index, row in enumerate(rows) if row[0].startswith(PHASE0)]
+    phase0 = [rows[index] for index in at]
+    assert [row[0] for row in phase0] == sorted(GOLDEN_FILES), "one row per file of phase0/, sorted"
+    # Not necessarily the last ones: the plans that come after append their rows at the end (contratti §9).
+    assert at == list(range(at[0], at[0] + len(at))), "the rows of phase0/ are one contiguous block"
     assert all(len(row) == 5 for row in rows)
     for file, status, reviewer, date, _notes in phase0:
         assert (GOLDEN / file).is_file(), f"{file}: a row of REVIEW.md names a file that does not exist"
@@ -278,6 +280,89 @@ def test_write_golden_keeps_recorded_rows_drops_stale_ones_and_leaves_the_rest(d
     assert (target / "phase1" / "inventory.jsonl").read_bytes() == b"{}\n", "phase1/ is not this script's"
     regen_discovery.write_golden(discovery_of_specs, target)
     assert _read(target / "REVIEW.md") == text, "a second regeneration changes nothing"
+
+
+_REVIEW_HEAD = ["# Golden review", "", "Some intro.", "", REVIEW_HEADER, "| --- | --- | --- | --- | --- |"]
+_DECISIONS_ROW = "| phase0/decisions.md | reviewed | Jane | 2026-12-25 | read by hand |"
+_MANIFEST_ROW = "| phase0/manifest.json | reviewed | Jane | 2026-12-26 | ok |"
+_STALE_ROW = "| phase0/discovery/gone.md | reviewed | Jane | 2026-12-25 | no longer produced |"
+
+
+def _pending(file: str) -> str:
+    return f"| {file} | pending-human-review |  |  |  |"
+
+
+def _phase0_block(recorded: dict[str, str]) -> list[str]:
+    """Le righe attese per phase0/: una per file, ordinate, con la riga registrata dove c'e'."""
+    return [recorded.get(file) or _pending(file) for file in sorted(GOLDEN_FILES)]
+
+
+def _write_review(target: Path, rows: list[str]) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "REVIEW.md").write_bytes(("\n".join([*_REVIEW_HEAD, *rows]) + "\n").encode("utf-8"))
+
+
+def test_write_golden_leaves_phase0_rows_where_they_are_when_other_plans_appended_after_them(
+    discovery_of_specs, regen_discovery, tmp_path
+):
+    """Gli altri piani aggiungono le loro righe in coda (contratti §9): il blocco di phase0/ non va in fondo."""
+    target = tmp_path / "golden"
+    before = [
+        "| phase1/inventory.jsonl | reviewed | Jane | 2026-12-22 | ok |",
+        "| phase3/be/jobs.json | pending-human-review |  |  |  |",
+    ]
+    after = [
+        "| phase2/db/relations.yaml | pending-human-review |  |  |  |",
+        "| phase6/capabilities.yaml | pending-human-review |  |  |  |",
+        "| phase6/graph/nodes.csv | reviewed | Jane | 2026-12-27 | recall 4/6 \\| unlisted 3 |",
+    ]
+    old_block = [row for row in _phase0_block({"phase0/decisions.md": _DECISIONS_ROW}) if "claims.jsonl" not in row]
+    old_block.insert(len(old_block) // 2, _STALE_ROW)  # una riga stantia in mezzo al blocco; claims.jsonl non c'e' ancora
+    _write_review(target, [*before, *old_block, *after])
+
+    regen_discovery.write_golden(discovery_of_specs, target)
+
+    text = _read(target / "REVIEW.md")
+    new_block = _phase0_block({"phase0/decisions.md": _DECISIONS_ROW})
+    assert text == "\n".join([*_REVIEW_HEAD, *before, *new_block, *after]) + "\n", (
+        "the block stays between the rows before and after it; the rows after it are identical and still after it; "
+        "the recorded row is kept, the stale one goes, the new file starts pending"
+    )
+    regen_discovery.write_golden(discovery_of_specs, target)
+    assert _read(target / "REVIEW.md") == text, "a second regeneration changes nothing"
+
+
+def test_write_golden_gathers_scattered_phase0_rows_at_the_place_of_the_first_one(
+    discovery_of_specs, regen_discovery, tmp_path
+):
+    target = tmp_path / "golden"
+    first = "| phase1/inventory.jsonl | reviewed | Jane | 2026-12-22 | ok |"
+    between = [
+        "| phase2/db/relations.yaml | pending-human-review |  |  |  |",
+        "| phase6/capabilities.yaml | pending-human-review |  |  |  |",
+    ]
+    last = "| notes/x.md | reviewed | Jane | 2026-12-22 | ok |"
+    _write_review(target, [first, _DECISIONS_ROW, between[0], _STALE_ROW, between[1], _MANIFEST_ROW, last])
+
+    regen_discovery.write_golden(discovery_of_specs, target)
+
+    new_block = _phase0_block({"phase0/decisions.md": _DECISIONS_ROW, "phase0/manifest.json": _MANIFEST_ROW})
+    assert _read(target / "REVIEW.md") == "\n".join([*_REVIEW_HEAD, first, *new_block, *between, last]) + "\n"
+
+
+def test_write_golden_appends_phase0_rows_after_the_table_when_there_are_none(
+    discovery_of_specs, regen_discovery, tmp_path
+):
+    target = tmp_path / "golden"
+    rows = [
+        "| phase1/inventory.jsonl | reviewed | Jane | 2026-12-22 | ok |",
+        "| phase6/capabilities.yaml | pending-human-review |  |  |  |",
+    ]
+    _write_review(target, rows)
+
+    regen_discovery.write_golden(discovery_of_specs, target)
+
+    assert _read(target / "REVIEW.md") == "\n".join([*_REVIEW_HEAD, *rows, *_phase0_block({})]) + "\n"
 
 
 def test_write_golden_starts_a_review_when_there_is_none(discovery_of_specs, regen_discovery, tmp_path):

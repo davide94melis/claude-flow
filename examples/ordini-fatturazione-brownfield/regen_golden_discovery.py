@@ -154,31 +154,39 @@ def _prune(folder: Path, keep: set[Path]) -> None:
 def _review_text(files: list[str], current: str | None) -> str:
     """The ``REVIEW.md`` after a regeneration of phase 0: ``current`` with its ``phase0/`` rows replaced (R03-82).
 
-    The rows of ``files`` come last, in that order, each with what was recorded for it or as pending; the recorded rows
-    of any other ``phase0/`` file are dropped. Every other line (the text, the header, the rows of the other phases) is
-    kept exactly as it is. ``current`` is ``None`` when there is no ``REVIEW.md`` yet.
+    The rows of ``files`` form ONE contiguous block, in that order, each with what was recorded for it or as pending;
+    the recorded rows of any other ``phase0/`` file are dropped. The block takes the place of the first ``phase0/`` row
+    of ``current``, wherever it is in the table: it is not necessarily the last block, because every plan appends its own
+    rows at the end of the table (contracts section 9) and a regeneration must not move them. Only when ``current`` has
+    no ``phase0/`` row does the block go after the last row of the table. Every other line (the text, the header, the
+    rows of the other phases) is kept exactly as it is, in order. ``current`` is ``None`` when there is no ``REVIEW.md``
+    yet.
     """
     regen = _load("regen_golden")
     recorded: dict[str, list[str]] = {}
     kept: list[str] = []
+    first_phase0 = -1  # the index in ``kept`` where the first phase0/ row stood
     last_row = -1  # the index in ``kept`` of the last line of the table that is not a phase0/ row
     for line in (current or "\n".join(_NEW_REVIEW_HEAD)).split("\n"):
         if line.startswith("|"):
             cells = regen._review_cells(line)
             if cells[0].startswith(PHASE0):
                 recorded.setdefault(cells[0], cells)
+                if first_phase0 < 0:
+                    first_phase0 = len(kept)
                 continue
             kept.append(line)
             last_row = len(kept) - 1
         else:
             kept.append(line)
-    if last_row < 0:  # no table yet: start one at the end of the text
+    if first_phase0 < 0 and last_row < 0:  # no table yet: start one at the end of the text
         while kept and not kept[-1]:
             kept.pop()
         kept += ["", regen.REVIEW_HEADER, regen.REVIEW_RULE]
         last_row = len(kept) - 1
+    at = first_phase0 if first_phase0 >= 0 else last_row + 1
     rows = [recorded.get(file, [file, regen.PENDING, "", "", ""]) for file in files]
-    kept[last_row + 1:last_row + 1] = ["| " + " | ".join(row) + " |" for row in rows]
+    kept[at:at] = ["| " + " | ".join(row) + " |" for row in rows]
     text = "\n".join(kept)
     return text if text.endswith("\n") else text + "\n"
 
