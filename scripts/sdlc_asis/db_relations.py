@@ -111,7 +111,7 @@ def _utf8(label: str, field: str, value: str) -> str:
 def _string(label: str, field: str, value: Any, *, empty: bool = False) -> str:
     if not isinstance(value, str) or (not value and not empty):
         article = "a string" if empty else "a non-empty string"
-        raise RelationsError(f"{label}: {field} must be {article}, found {value!r:.40}")
+        raise RelationsError(f"{label}: {field} must be {article}, found {_shown(value)}")
     return _utf8(label, field, value)
 
 
@@ -145,8 +145,20 @@ def _relation_fields(label: str, relation: Any) -> dict[str, Any]:
     return fields
 
 
-def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+def _finite(value: Any) -> float | None:
+    """``value`` as a float, or ``None`` for a bool, a non-number, nan, inf or an integer too big for a float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _shown(value: Any) -> str:
+    """A short text for a refused value; the repr of an enormous integer can itself raise, so it is not used."""
+    return "an integer" if isinstance(value, int) and not isinstance(value, bool) else f"{value!r:.40}"
 
 
 def _evidence(label: str, claim: dict, facts: Mapping[str, dict]) -> tuple[list[str], float]:
@@ -161,7 +173,7 @@ def _evidence(label: str, claim: dict, facts: Mapping[str, dict]) -> tuple[list[
     every: list[float] = []
     for fact_id in cited:
         if not isinstance(fact_id, str):
-            raise RelationsError(f"{label}: evidence must hold fact ids, found {fact_id!r:.40}")
+            raise RelationsError(f"{label}: evidence must hold fact ids, found {_shown(fact_id)}")
         if fact_id not in facts:
             raise RelationsError(f"{label}: evidence cites the unknown fact {fact_id}")
         fact = facts[fact_id]
@@ -174,14 +186,16 @@ def _evidence(label: str, claim: dict, facts: Mapping[str, dict]) -> tuple[list[
             raise RelationsError(f"{label}: fact {fact_id} has a bad locator ({exc})") from exc
         extractor = fact.get("extractor")
         if not isinstance(extractor, str):
-            raise RelationsError(f"{label}: fact {fact_id} extractor must be a string, found {extractor!r:.40}")
-        confidence = fact.get("confidence")
-        if not _is_number(confidence):
-            raise RelationsError(f"{label}: fact {fact_id} confidence must be a number, found {confidence!r:.40}")
+            raise RelationsError(f"{label}: fact {fact_id} extractor must be a string, found {_shown(extractor)}")
+        confidence = _finite(fact.get("confidence"))
+        if confidence is None:
+            raise RelationsError(
+                f"{label}: fact {fact_id} confidence must be a finite number, found {_shown(fact.get('confidence'))}"
+            )
         points.add((source, start))
-        every.append(float(confidence))
+        every.append(confidence)
         if extractor.endswith(_LLM_EXTRACTOR_SUFFIX):
-            llm.append(float(confidence))
+            llm.append(confidence)
     pointers = [f"{source}#L{start}" for source, start in sorted(points)]
     return pointers, max(llm or every)
 

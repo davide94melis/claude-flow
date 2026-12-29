@@ -104,23 +104,23 @@
       "additionalProperties": false,
       "required": ["table", "columns", "parent_table", "parent_columns"],
       "properties": {
-        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\\n)" },
         "columns": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" }
+          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\\n)" }
         },
-        "parent_table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "parent_table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\\n)" },
         "parent_columns": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" }
+          "items": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\\n)" }
         },
         "schema": { "type": "string", "minLength": 1 },
         "parent_schema": { "type": "string", "minLength": 1 },
-        "database": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\n)" },
+        "database": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$(?!\\n)" },
         "signals": {
           "type": "array",
           "uniqueItems": true,
@@ -140,7 +140,7 @@
       "additionalProperties": false,
       "required": ["table", "class"],
       "properties": {
-        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\n)" },
+        "table": { "type": "string", "pattern": "^[A-Z0-9_$#]+$(?!\\n)" },
         "class": {
           "type": "string",
           "enum": ["entity", "transaction", "lookup", "audit", "history", "junction", "staging", "config", "unknown"]

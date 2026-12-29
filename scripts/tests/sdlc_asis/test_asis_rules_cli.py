@@ -1279,13 +1279,39 @@ def test_a_refuted_relation_does_not_ask_for_a_file(make_project):
     assert rules.RELATIONS_STALE not in codes
 
 
-def test_a_relations_file_that_is_not_text_or_not_a_file_is_skipped(make_project):
-    _relations_project(make_project)
+@pytest.mark.parametrize("with_relation", [True, False], ids=["with a relation", "without relations"])
+def test_a_relations_file_that_is_not_utf8_is_a_stale_violation_with_the_reason(make_project, with_relation):
+    """Ruling R04a-16b: a relations file that is there but cannot be read is reported, not skipped."""
+    if with_relation:
+        _relations_project(make_project)
     _write_relations(make_project, b"\xff\xfe not utf-8\n")
-    assert rules.RELATIONS_STALE not in {v.code for v in check_project(make_project)}
-    (make_project / RELATIONS).unlink()
-    (make_project / RELATIONS).mkdir()
-    assert rules.RELATIONS_STALE not in {v.code for v in check_project(make_project)}
+
+    found = [v for v in check_project(make_project) if v.code == rules.RELATIONS_STALE]
+
+    assert [(v.code, v.where) for v in found] == [(rules.RELATIONS_STALE, RELATIONS)]
+    assert found[0].message.startswith("the file cannot be read: not valid UTF-8")
+
+
+@pytest.mark.parametrize("with_relation", [True, False], ids=["with a relation", "without relations"])
+def test_a_folder_in_the_place_of_the_relations_file_is_a_stale_violation_with_the_reason(make_project, with_relation):
+    if with_relation:
+        _relations_project(make_project)
+    (make_project / RELATIONS).mkdir(parents=True)
+
+    found = [v for v in check_project(make_project) if v.code == rules.RELATIONS_STALE]
+
+    assert [(v.code, v.where) for v in found] == [(rules.RELATIONS_STALE, RELATIONS)]
+    assert found[0].message == "the file cannot be read: is not an existing file"
+
+
+def test_an_unreadable_landscape_is_still_left_to_its_own_violation_and_never_stale(make_project):
+    _write_landscape_stale(make_project)  # a perimeter claim, so that the landscape would be compared
+    (make_project / LANDSCAPE).write_bytes(b"\xff\xfe not utf-8\n")
+
+    codes = {v.code for v in check_project(make_project)}
+
+    assert rules.YAML in codes
+    assert rules.LANDSCAPE_STALE not in codes
 
 
 def test_unreadable_evidence_does_not_add_a_relations_stale_violation(make_project):

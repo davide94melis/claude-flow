@@ -30,7 +30,7 @@ Violation codes (a closed set, one per rule):
 ``LANDSCAPE_STALE`` is the code of the rule "landscape.yaml is the render of the perimeter claims". The
 writer does not count it when it decides whether an apply must be undone (``writer.RENDERED_AFTER_APPLY``):
 the renderer of phase 0 rewrites the landscape right after the apply. ``RELATIONS_STALE`` is the same rule for
-``as-is/db/relations.accepted.yaml``, the render of the relation claims (DP04a-9), also missing with a relation accepted.
+``as-is/db/relations.accepted.yaml``, the render of the relation claims (DP04a-9); a missing file counts as well.
 
 ``where`` is a project-relative path with forward slashes, plus ``:<line>`` for findings on one
 line of ``claims.jsonl`` or ``evidence.ndjson``. ``CHECKOUT_UNAVAILABLE`` has no line: it
@@ -50,8 +50,7 @@ from typing import Any, Callable, Iterator, NamedTuple
 import yaml
 
 from .config import CHECKOUTS_DIR_KEY
-from .db_relations import RELATIONS_PATH
-from .db_relations import stale_reason as relations_stale_reason
+from .db_relations import RELATIONS_PATH, stale_reason as relations_stale_reason
 from .discovery_landscape import stale_reason as landscape_stale_reason
 from .ledger import Row, project_last_rev, read_jsonl, revision_errors
 from .repos import RepoError, RepoSnapshot, snapshot_for
@@ -90,8 +89,7 @@ EVIDENCE_PATH = "as-is/evidence.ndjson"
 LANDSCAPE_PATH = "as-is/discovery/landscape.yaml"
 AUTHORIZATIONS_DIR = "as-is/discovery/authorizations"
 SDLC_LOCAL_NAME = ".sdlc-local.json"
-# (code, file, stale reason, whether a missing file is a text of None) of the files that a renderer writes
-_PROJECTIONS = (
+_PROJECTIONS = (  # (code, file, stale reason, whether a missing file is a text of None): the rendered files
     (LANDSCAPE_STALE, LANDSCAPE_PATH, landscape_stale_reason, False),
     (RELATIONS_STALE, RELATIONS_PATH, relations_stale_reason, True),
 )
@@ -686,18 +684,19 @@ def _manifest_violations(
 
 
 def _stale_violations(layout: _Layout, claims: list[Row] | None, facts: dict[str, dict] | None) -> list[Violation]:
-    """LANDSCAPE_STALE (DP03-3) and RELATIONS_STALE (DP04a-9): a file is not the render of its claims, or is missing."""
+    """LANDSCAPE_STALE (DP03-3), RELATIONS_STALE (DP04a-9): the file is stale, missing or (relations) unreadable."""
     if claims is None or facts is None:
         return []
+    last = project_last_rev(claims).values()
     found: list[Violation] = []
     for code, path, reason_of, missing_ok in _PROJECTIONS:
         try:
-            text = _read_text(layout.root / path, YAML)
-        except _Unreadable:
-            if not missing_ok or (layout.root / path).exists():
+            reason = reason_of(_read_text(layout.root / path, YAML), last, facts)
+        except _Unreadable as exc:
+            if not missing_ok:  # the landscape: _load_landscape already reports it (MISSING_FILE, YAML)
                 continue
-            text = None
-        reason = reason_of(text, project_last_rev(claims).values(), facts)
+            exists = (layout.root / path).exists()
+            reason = f"the file cannot be read: {exc.message}" if exists else reason_of(None, last, facts)
         found += [Violation(code, path, reason)] if reason else []
     return found
 

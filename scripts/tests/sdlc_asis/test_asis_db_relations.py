@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ast
 import copy
-import json
 from pathlib import Path
 
 import pytest
@@ -86,10 +85,6 @@ def _claim(claim_id: str = "AS-DBORDINI-001", **overrides) -> dict:
     }
     claim.update(overrides)
     return claim
-
-
-def _relation_claim(claim_id: str, **relation) -> dict:
-    return _claim(claim_id, relation=_relation(**relation))
 
 
 # ---------------------------------------------------------------------------
@@ -304,9 +299,13 @@ def test_stale_reason_turns_every_malformed_claim_into_a_message(label):
         {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": None},
         {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": True},
         {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": float("nan")},
+        {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": float("inf")},
+        {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": 10**400},
+        {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": -(10**400)},
+        {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm", "confidence": 2**1024},
         {"source_file": DDL, "locator": "L82", "extractor": "ddl+llm"},
     ],
-    ids=["string", "none", "bool", "nan", "missing"],
+    ids=["string", "none", "bool", "nan", "inf", "10**400", "-10**400", "2**1024", "missing"],
 )
 def test_a_confidence_that_is_not_a_number_raises_relations_error(fact):
     facts = {**_facts(), "f#00000002": fact}
@@ -494,5 +493,22 @@ def test_the_three_files_are_deterministic_and_end_with_one_newline():
     entries = _entries(_relation())
     for text in (render_relations([_claim()], _facts()), render_tbls(entries), render_schemacrawler(entries)):
         assert text.endswith("\n") and not text.endswith("\n\n") and "\r" not in text
-        assert json.dumps(text) == json.dumps(text)  # plain text
     assert render_tbls(entries) == render_tbls(copy.deepcopy(entries))
+
+
+@pytest.mark.parametrize("huge", [10**400, 10**5000], ids=["10**400", "10**5000"])
+def test_an_enormous_integer_anywhere_is_refused_with_relations_error_not_overflow(huge):
+    """``float(10**400)`` raises OverflowError and the repr of ``10**5000`` raises ValueError: neither may escape."""
+    bad_fact = {**_facts(), "f#00000002": {"source_file": DDL, "locator": "L1", "extractor": "ddl", "confidence": huge}}
+    cases = [
+        ([_claim()], bad_fact),
+        ([_claim(relation=_relation(table=huge))], _facts()),
+        ([_claim(relation=_relation(columns=[huge]))], _facts()),
+        ([_claim(evidence=[huge])], _facts()),
+        ([_claim()], {**_facts(), "f#00000002": {**_facts()["f#00000002"], "extractor": huge}}),
+    ]
+    for claims, facts in cases:
+        with pytest.raises(RelationsError, match="AS-DBORDINI-001"):
+            render_relations(claims, facts)
+        reason = stale_reason(EMPTY, claims, facts)
+        assert reason is not None and reason.startswith(CANNOT + "claim AS-DBORDINI-001")

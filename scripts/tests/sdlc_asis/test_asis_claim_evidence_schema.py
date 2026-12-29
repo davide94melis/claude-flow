@@ -789,3 +789,24 @@ def test_the_relation_keys_of_the_schema_are_in_the_order_of_the_claim_object() 
         "table", "columns", "parent_table", "parent_columns", "schema", "parent_schema", "database", "signals",
     ]
     assert list(properties["table_class"]["properties"]) == ["table", "class"]
+
+
+def _patterns(node: Any) -> list[str]:
+    if isinstance(node, dict):
+        found = [node["pattern"]] if isinstance(node.get("pattern"), str) else []
+        return found + [pattern for value in node.values() for pattern in _patterns(value)]
+    if isinstance(node, list):
+        return [pattern for value in node for pattern in _patterns(value)]
+    return []
+
+
+def test_every_pattern_of_relation_and_table_class_ends_with_the_newline_guard_of_the_other_patterns() -> None:
+    """R13: the guard is written `$(?!\\n)` in JSON, so the regex holds the text `\n` and not a raw line feed."""
+    guard = r"$(?!\n)"
+    properties = load_schema("claim")["properties"]
+    mine = _patterns(properties["relation"]) + _patterns(properties["table_class"])
+    assert len(mine) == 6  # table, columns[], parent_table, parent_columns[], database; table_class.table
+    for pattern in mine:
+        assert pattern.endswith(guard), pattern
+        assert "\n" not in pattern, pattern  # a real line feed would be a different regex
+    assert all(pattern.endswith(guard) for pattern in _patterns(load_schema("claim")))
