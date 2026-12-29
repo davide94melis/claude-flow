@@ -1,0 +1,15 @@
+{
+  "phase": "db",
+  "number": 2,
+  "skill": "sdlc-asis-db",
+  "slash": "/sdlc-asis-db",
+  "label": "fase 2 as-is",
+  "commands": [
+    "validate"
+  ],
+  "work_dir": "as-is/.work/db/",
+  "entry": [],
+  "exit": [],
+  "gate": false,
+  "graph_layer": "db"
+}
