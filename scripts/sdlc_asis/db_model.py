@@ -12,7 +12,9 @@ is already redacted when it reaches a model object (DP04a-5): nothing here repea
   ``VARCHAR2(80 CHAR)``, ``TIMESTAMP(6) WITH TIME ZONE``).
 * ``Table.repo``, ``Table.path``, ``Table.line`` and ``Column.line`` are ``None`` for a table or a column that comes
   only from the catalog. ``Table.kind`` is ``table`` or ``view``, ``Table.source`` is ``ddl``, ``catalog`` or
-  ``ddl+catalog``. A view has no columns in the model: its base tables are in ``SchemaModel.views``.
+  ``ddl+catalog``. A view that only the DDL declares has no columns in the model: its base tables are in
+  ``SchemaModel.views``. A view that a catalog export also lists takes the columns of the catalog (``db_catalog``:
+  the catalog wins on columns), and stays a ``view``.
 * ``ForeignKey.status`` is ``ENABLED`` or ``DISABLED``; the foreign keys of the DDL are ``ENABLED`` unless the
   statement says ``DISABLE``. ``ForeignKey.parent_columns`` is empty only when the parent table is unknown or has no
   primary key (``REFERENCES t`` without columns points at the primary key of ``t``).

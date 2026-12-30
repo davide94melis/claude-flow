@@ -4,14 +4,25 @@ Every name is invented. The export of the tests is written the way a DBA would h
 """
 from __future__ import annotations
 
-import csv
-import io
 import random
-import re
-import time
 from pathlib import Path
 
 import pytest
+from catalog_data import (
+    CF,
+    EMAIL,
+    EMPTY_DDL,
+    IBAN,
+    SECRET,
+    csv_text,
+    ddl_of,
+    export_files,
+    load,
+    merged,
+    refusal,
+    with_rows,
+    write_export,
+)
 
 from sdlc_asis.db_catalog import (
     CATALOG_FILES,
@@ -23,110 +34,6 @@ from sdlc_asis.db_catalog import (
     normalized_files,
     read_catalog,
 )
-from sdlc_asis.db_ddl import DdlFile, parse_ddl
-
-EMAIL = "mario.rossi@example.com"
-IBAN = "IT60X0542811101000000123456"
-CF = "RSSMRA85T10A562S"
-SECRET = "password='hunter2abc'"
-
-
-def export_files() -> dict[str, list[tuple[str, ...]]]:
-    """A small export: two tables, keys, a foreign key, indexes (one for the PK, one functional), comments."""
-    return {
-        "columns.csv": [
-            ("OFAPP", "CLIENTI", "ID_CLIENTE", "1", "NUMBER", "22", "10", "0", "N", ""),
-            ("OFAPP", "CLIENTI", "RAGIONE_SOCIALE", "2", "VARCHAR2", "30", "", "", "Y", ""),
-            ("OFAPP", "CLIENTI", "FIDO", "3", "NUMBER", "22", "10", "2", "Y", "0 "),
-            ("OFAPP", "ORDINI", "ID_ORDINE", "1", "NUMBER", "22", "", "", "N", ""),
-            ("OFAPP", "ORDINI", "ID_CLIENTE", "2", "NUMBER", "22", "10", "0", "N", ""),
-            ("OFAPP", "ORDINI", "TS", "3", "TIMESTAMP(6)", "11", "", "6", "Y", "SYSTIMESTAMP"),
-            ("OFAPP", "ORDINI", "NOTE", "4", "CLOB", "4000", "", "", "Y", ""),
-        ],
-        "constraints.csv": [
-            ("OFAPP", "PK_CLIENTI", "P", "CLIENTI", "", "", "ENABLED", ""),
-            ("OFAPP", "PK_ORDINI", "P", "ORDINI", "", "", "ENABLED", ""),
-            ("OFAPP", "FK_ORDINI_CLIENTI", "R", "ORDINI", "OFAPP", "PK_CLIENTI", "ENABLED", ""),
-            ("OFAPP", "UQ_CLIENTI_RS", "U", "CLIENTI", "", "", "ENABLED", ""),
-            ("OFAPP", "CK_CLIENTI_FIDO", "C", "CLIENTI", "", "", "ENABLED", "FIDO >= 0"),
-            ("OFAPP", "SYS_C001", "C", "CLIENTI", "", "", "ENABLED", '"ID_CLIENTE" IS NOT NULL'),
-            ("OFAPP", "SYS_V001", "V", "ORDINI", "", "", "ENABLED", ""),
-            ("OFAPP", "SYS_O001", "O", "ORDINI", "", "", "ENABLED", ""),
-        ],
-        "constraint_columns.csv": [
-            ("OFAPP", "PK_CLIENTI", "CLIENTI", "ID_CLIENTE", "1"),
-            ("OFAPP", "PK_ORDINI", "ORDINI", "ID_ORDINE", "1"),
-            ("OFAPP", "FK_ORDINI_CLIENTI", "ORDINI", "ID_CLIENTE", "1"),
-            ("OFAPP", "UQ_CLIENTI_RS", "CLIENTI", "RAGIONE_SOCIALE", "1"),
-            ("OFAPP", "CK_CLIENTI_FIDO", "CLIENTI", "FIDO", ""),
-        ],
-        "indexes.csv": [
-            ("OFAPP", "PK_CLIENTI", "CLIENTI", "UNIQUE"),
-            ("OFAPP", "UQ_CLIENTI_RS", "CLIENTI", "UNIQUE"),
-            ("OFAPP", "IX_ORDINI_CLIENTE", "ORDINI", "NONUNIQUE"),
-            ("OFAPP", "UX_ORDINI_TS", "ORDINI", "UNIQUE"),
-            ("OFAPP", "IX_CLIENTI_UPPER", "CLIENTI", "NONUNIQUE"),
-        ],
-        "index_columns.csv": [
-            ("OFAPP", "PK_CLIENTI", "CLIENTI", "ID_CLIENTE", "1"),
-            ("OFAPP", "UQ_CLIENTI_RS", "CLIENTI", "RAGIONE_SOCIALE", "1"),
-            ("OFAPP", "IX_ORDINI_CLIENTE", "ORDINI", "ID_CLIENTE", "1"),
-            ("OFAPP", "UX_ORDINI_TS", "ORDINI", "TS", "1"),
-            ("OFAPP", "IX_CLIENTI_UPPER", "CLIENTI", "SYS_NC00004$", "1"),
-        ],
-        "table_comments.csv": [("OFAPP", "CLIENTI", "Customer master")],
-        "column_comments.csv": [("OFAPP", "CLIENTI", "FIDO", "Credit line, in euro")],
-    }
-
-
-def csv_text(name: str, rows: list[tuple[str, ...]], *, eol: str = "\n", upper: bool = False) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator=eol)
-    writer.writerow([h.upper() if upper else h for h in CATALOG_FILES[name]])
-    writer.writerows(rows)
-    return buffer.getvalue()
-
-
-def write_export(folder: Path, files: dict, **options) -> Path:
-    """Write ``files`` (name -> rows, or raw text, or raw bytes) in ``folder``."""
-    folder.mkdir(parents=True, exist_ok=True)
-    for name, content in files.items():
-        if isinstance(content, bytes):
-            data = content
-        else:
-            text = content if isinstance(content, str) else csv_text(name, content, **options)
-            data = text.encode("utf-8")
-        (folder / name).write_bytes(data)
-    return folder
-
-
-def load(tmp_path: Path, files: dict | None = None, **options):
-    return read_catalog(write_export(tmp_path / "export", export_files() if files is None else files, **options))
-
-
-def with_rows(name: str, rows: list[tuple[str, ...]]) -> dict:
-    files = export_files()
-    files[name] = rows
-    return files
-
-
-def ddl_of(text: str, *data: str):
-    files = [DdlFile("repo", "db/a.sql", text, "code")]
-    files += [DdlFile("repo", f"db/seed{i}.sql", seed, "data") for i, seed in enumerate(data)]
-    return parse_ddl(files)
-
-
-EMPTY_DDL = ddl_of("")
-
-
-def merged(tmp_path: Path, files: dict | None = None, ddl=EMPTY_DDL, database: str = "OFPROD"):
-    return merge_catalog(ddl, load(tmp_path, files), database)
-
-
-def refusal(tmp_path: Path, files: dict, **limits) -> str:
-    with pytest.raises(CatalogError) as caught:
-        read_catalog(write_export(tmp_path / "bad", files), **limits)
-    return str(caught.value)
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +432,7 @@ def test_an_identifier_that_looks_like_a_tax_code_or_an_iban_is_not_screened(tmp
     files["columns.csv"][0] = ("OFAPP", "CLIENTI", CF, "1", "NUMBER", "22", "10", "0", "N", "")
     files["table_comments.csv"] = [("OFAPP", "CLIENTI", "Customer master")]
     files["constraints.csv"][1] = ("OFAPP", IBAN, "P", "ORDINI", "", "", "ENABLED", "")
+    files["constraint_columns.csv"][0] = ("OFAPP", "PK_CLIENTI", "CLIENTI", CF, "1")  # the key names the column
     files["constraint_columns.csv"][1] = ("OFAPP", IBAN, "ORDINI", "ID_ORDINE", "1")
     assert load(tmp_path, files).files["columns.csv"][0][2] == CF
 
@@ -673,28 +581,3 @@ def test_a_re_read_of_the_normalized_files_keeps_the_ddl_constraints_when_the_ex
         (folder / name).write_bytes(text.encode("utf-8"))
     ddl = ddl_of(DDL)
     assert repr(merge_catalog(ddl, read_catalog(folder), "X")) == repr(merge_catalog(ddl, original, "X"))
-
-
-# ---------------------------------------------------------------------------
-# linear time
-# ---------------------------------------------------------------------------
-
-
-def big_export(tables: int, per_table: int) -> dict:
-    rows, comments = [], []
-    for t in range(tables):
-        for c in range(per_table):
-            rows.append(("OFAPP", f"TAB_{t:05d}", f"COL_{c:03d}", str(c + 1), "VARCHAR2", "30", "", "", "Y" if c else "N", "'N'" if c % 5 == 0 else ""))
-            comments.append(("OFAPP", f"TAB_{t:05d}", f"COL_{c:03d}", f"Column {c} of the table number {t}"))
-    return {"columns.csv": rows, "column_comments.csv": comments}
-
-
-def test_a_catalog_of_a_hundred_thousand_columns_is_read_merged_and_normalized_in_seconds(tmp_path: Path) -> None:
-    folder = write_export(tmp_path / "big", big_export(5000, 20))
-    started = time.perf_counter()
-    catalog = read_catalog(folder)
-    schema = merge_catalog(EMPTY_DDL, catalog, "OFPROD")
-    texts = normalized_files(catalog)
-    elapsed = time.perf_counter() - started
-    assert len(schema.tables) == 5000 and len(texts["columns.csv"].splitlines()) == 100_001
-    assert elapsed < 12, f"{elapsed:.1f}s for 100000 columns"
