@@ -80,7 +80,7 @@ def test_classic_mode_spells_out_the_result_shape(skill_text_6):
     start = steps.index("- **`classic`**")
     classic = steps[start:steps.index("**6.")]
     for needle in (
-        "args.json", "`declared`", "buildNamePrompt", "un payload alla volta", "result.json", '"partial": true',
+        "args.json", "`declared`", "`to_name`", "`to_name: true`", "buildNamePrompt", "un payload alla volta", "result.json", '"partial": true',
         "prompt_version", '"names"', '"verdicts"', '"meta_run"', '"output_tokens": 0', "n/d",
     ):
         assert needle in classic, needle
