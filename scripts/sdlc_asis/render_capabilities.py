@@ -13,12 +13,14 @@ import csv
 import io
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
 from .capabilities import (
+    EXTRACTOR,
+    EXTRACTOR_VERSION,
     MAP_PATH,
     NOT_READ,
     PROMPT_NAME,
@@ -28,6 +30,8 @@ from .capabilities import (
     descendant_units,
     read_facts,
     read_map,
+    build_map,
+    map_bytes,
     read_union,
     rule_claims,
     unit_map,
@@ -35,7 +39,7 @@ from .capabilities import (
 from .communities import parse_cap_id
 from .graph import Edge, Node, file_node_id, merge_layers, write_layer
 from .ledger import read_jsonl
-from .scan import ScanRefused, _claims_last_rev
+from .scan import ScanRefused, _claims_last_rev, _gate, _settings
 from .spans import parse_locator, split_repo_source
 from .writer import card_hash, refresh_manifest
 
@@ -534,3 +538,58 @@ def render_capabilities(root: Path | str) -> list[str]:
         raise ScanRefused(f"{MAP_PATH} not found: run `capabilities-build` first")
     union = read_union(root / "as-is")
     return write_outputs(root, render_outputs(root, rows, union))
+
+
+@dataclass
+class BuildRun:
+    """What ``capabilities_build`` did: the paths written, the warnings, and the one-line summary."""
+
+    written: list[str]
+    warnings: list[str] = field(default_factory=list)
+    summary: str = ""
+
+
+def _summary(outputs: RenderOutputs, union: GraphUnion) -> str:
+    document = yaml.safe_load(outputs.yaml)
+    caps = document["capabilities"]
+    per_level = [sum(1 for cap in caps if cap["level"] == level) for level in (1, 2, 3)]
+    assigned_rules = sum(cap["rules"] for cap in caps if cap["level"] == 3)
+    unassigned_rules = len(document["unassigned_rules"])
+    units = len(set(unit_map(union).values()))
+    return (
+        f"capabilities: {per_level[0]} level 1, {per_level[1]} level 2, {per_level[2]} level 3; "
+        f"units {units} ({len(document['unassigned_units'])} unassigned); "
+        f"rules {assigned_rules + unassigned_rules} ({unassigned_rules} unassigned)"
+    )
+
+
+def capabilities_build(
+    project_root: Path | str, *, sdlc_local: Path | None = None, checkouts_dir: Path | None = None
+) -> BuildRun:
+    """Run the deterministic half of phase 6: group the graph into capabilities and write the map and the render.
+
+    Gate and settings as for ``scan``. Everything is computed in memory first: nothing is written if the gate, a
+    layer, the previous map or the render fails.
+
+    Raises:
+        ScanRefused: the project fails the gate, a setting is invalid, a layer or the previous map is malformed,
+            or the manifest cannot be refreshed.
+        ScanEnvironmentError: the ``scan`` or the ``backend`` layer is missing.
+    """
+    root = Path(project_root)
+    warnings = _gate(root, sdlc_local, checkouts_dir)
+    _settings(root, sdlc_local, checkouts_dir)
+    rows, union = build_map(root)
+    outputs = render_outputs(root, rows, union)
+    warnings += [
+        f"the {layer} layer of the graph is missing: its nodes and edges are not part of the capabilities"
+        for layer in union.missing
+    ]
+    (root / MAP_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (root / MAP_PATH).write_bytes(map_bytes(rows))
+    written = [MAP_PATH, *write_outputs(root, outputs)]
+    try:
+        refresh_manifest(root, extractor_versions={EXTRACTOR: EXTRACTOR_VERSION})
+    except ValueError as exc:
+        raise ScanRefused(f"the manifest cannot be refreshed: {exc}") from exc
+    return BuildRun(written, warnings, _summary(outputs, union))

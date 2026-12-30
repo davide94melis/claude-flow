@@ -8,8 +8,35 @@
     "validate"
   ],
   "work_dir": "as-is/.work/capabilities/",
-  "entry": [],
-  "exit": [],
+  "entry": [
+    "as-is/discovery/landscape.yaml",
+    "as-is/inventory.jsonl",
+    "as-is/graph/layers/scan.nodes.csv",
+    "as-is/graph/layers/scan.edges.csv",
+    "as-is/graph/layers/backend.nodes.csv",
+    "as-is/graph/layers/backend.edges.csv",
+    "as-is/claims.jsonl",
+    "as-is/evidence.ndjson",
+    "as-is/be/symbols.jsonl",
+    "as-is/slice-selection.json"
+  ],
+  "exit": [
+    "as-is/capability-map.csv",
+    "as-is/capabilities.yaml",
+    "as-is/traceability.csv",
+    "as-is/service-map.mmd",
+    "as-is/graph/layers/capabilities.nodes.csv",
+    "as-is/graph/layers/capabilities.edges.csv",
+    "as-is/graph/layers/capabilities.frontier.csv",
+    "as-is/graph/nodes.csv",
+    "as-is/graph/edges.csv",
+    "as-is/claims.jsonl",
+    "as-is/evidence.ndjson",
+    "as-is/decisions.md",
+    "as-is/egress-log.jsonl",
+    "as-is/cost-log.jsonl",
+    "as-is/manifest.json"
+  ],
   "gate": false,
   "graph_layer": "capabilities"
 }
