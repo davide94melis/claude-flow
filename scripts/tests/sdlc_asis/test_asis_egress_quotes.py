@@ -157,3 +157,26 @@ def test_overlapping_tuple_spans_are_read_in_linear_time(name):
         out = redact(text, language=language).text
         assert time.perf_counter() - started < 8, (name, language)
         assert out.count("\n") == text.count("\n")
+
+
+# Fix round 1: a closed tuple that holds many `VALUES (` (inside its string), and statements that each open a string
+# the standard reading never closes, start scans that differ in depth, so the memo of `_Unresolved` cannot share
+# them. The budget of fresh scan steps ends such a text in the safe direction: the rest is shaped, in linear time.
+_NESTED = {
+    "VALUES openings inside one string": "INSERT INTO t VALUES ('" + "VALUES (" * 4000 + "');",
+    "VALUES openings with arguments inside one string": "INSERT INTO t VALUES ('" + "VALUES (a, " * 4000 + "x)');",
+    "a string with a VALUES opening in every statement": "INSERT INTO t VALUES ('VALUES (');\n" * 4000,
+    "the R62 repro repeated": "INSERT INTO t VALUES ('(\\'a');\n" * 4000,
+}
+
+
+@pytest.mark.parametrize("name", list(_NESTED))
+def test_nested_openings_and_unclosed_scans_are_read_in_linear_time(name):
+    text = _NESTED[name]
+    for language in ("sql", None, "java"):
+        started = time.perf_counter()
+        out = redact(text, language=language).text
+        assert time.perf_counter() - started < 2, (name, language)
+        assert out.count("\n") == text.count("\n")
+        if language == "sql":  # every tuple of an INSERT is shaped in sql
+            assert "VALUES (" not in out, (name, language)

@@ -500,17 +500,23 @@ class _Unresolved:
     A point is ``position << 10 | depth``. A depth beyond 1023 shares the last number, so such a point only
     carries (and only accepts) an open outcome: a wrong match can then only turn a reading into an
     unresolved one, which is shaped to the end, the safe direction.
+
+    Scans that differ only in depth (the openings inside a string, a statement that opens a string per row) share
+    nothing, so the tables have a budget: past ``limit`` entries no scan starts, the tuple is read as unclosed.
     """
 
     standard: dict[int, tuple[str, int]]
     escaped: dict[int, tuple[str, int]]
+    limit: int
 
     @classmethod
-    def empty(cls) -> _Unresolved:
-        return cls({}, {})
+    def empty(cls, size: int) -> _Unresolved:
+        """The tables for a text of ``size`` characters: one entry per two characters is far above any real text."""
+        return cls({}, {}, size // 2 + _MIN_SCAN_BUDGET)
 
 
 _MAX_DEPTH = 1023
+_MIN_SCAN_BUDGET = 10_000
 
 
 def _scan_tuple(
@@ -603,6 +609,8 @@ def _tuple_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tup
     A scan that finds no end is not repeated from the next tuple (see :class:`_Unresolved`), and one that
     finds it is consumed, because the whole statement is shaped: the work stays linear.
     """
+    if len(unresolved.standard) + len(unresolved.escaped) > unresolved.limit:
+        return (len(text) if sql else _literal_end(text, start)), False, None  # budget spent: shaped to the end
     kind, standard = _scan_tuple(text, start, _SQL_TOKENS[0], unresolved.standard, False)
     if kind == "closed" and "\\'" not in text[start:standard]:
         return standard, True, None
@@ -707,7 +715,7 @@ def _values_hits(text: str, sql: bool, shape_all: bool | None = None) -> Iterato
     open_starts = [found.start() for found in opens]
     open_parens = [found.end() - 1 for found in opens]
     semicolon = -1  # the next `;` at or after the position being read, len(text) when there is none
-    unresolved = _Unresolved.empty()
+    unresolved = _Unresolved.empty(len(text))
     read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
     resume = 0
     insert_all = sql if shape_all is None else shape_all
