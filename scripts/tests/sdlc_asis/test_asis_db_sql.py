@@ -4,6 +4,7 @@ The demo files are read through ``spans.normalize_text``, as the production code
 """
 from __future__ import annotations
 
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -537,3 +538,123 @@ def test_raw_text_drops_comments_and_joins_the_lines() -> None:
     assert raw_text(text, toks) == "IN ('A', 'B', 'C')"
     assert raw_text("f(/* c */ x /* d */)", tokenize("f(/* c */ x /* d */)")) == "f(x)"
     assert raw_text("'a -- b' /* c */ + 1", tokenize("'a -- b' /* c */ + 1")) == "'a -- b' + 1"
+
+
+# ---------------------------------------------------------------------------
+# fix round 2
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        "CREATE TRIGGER t BEFORE UPDATE ON a FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION f();",
+        "CREATE TRIGGER t BEFORE UPDATE ON a FOR EACH ROW WHEN (NEW.x IS NOT NULL) EXECUTE FUNCTION f();",
+        "CREATE OR REPLACE TRIGGER t AFTER INSERT ON a FOR EACH ROW WHEN (NEW.x IS NULL)\n  EXECUTE PROCEDURE f();",
+    ],
+)
+def test_a_postgresql_trigger_with_is_in_its_when_clause_is_not_a_unit(trigger: str) -> None:
+    statements, problems = split_statements(f"{trigger}\nCREATE TABLE after_it (x int);\n")
+    assert problems == []
+    assert [s.keyword for s in statements] == ["CREATE TRIGGER", "CREATE TABLE"]
+    assert not any(db_sql.is_unit_statement(s) for s in statements)
+    assert statements[1].start_line == statements[0].end_line + 1
+
+
+def test_oracle_types_written_with_is_are_still_units_and_so_is_a_trigger_with_a_when_is_not_null_and_a_body() -> None:
+    text = (
+        "CREATE TYPE t_obj IS OBJECT (a NUMBER, b NUMBER);\n/\nCREATE TYPE t_opq AS OPAQUE VARYING (x) USING LIBRARY l;\n/\n"
+        "CREATE TYPE t_arr IS VARRAY(5) OF NUMBER;\n/\nCREATE TYPE t_tab IS TABLE OF NUMBER;\n/\n"
+        "CREATE TRIGGER trg BEFORE UPDATE ON x FOR EACH ROW WHEN (new.a IS NOT NULL)\nBEGIN\n  :new.b := 1;\nEND;\n/\n"
+        "CREATE TRIGGER trg2 BEFORE UPDATE ON x FOR EACH ROW\nDECLARE n NUMBER;\nBEGIN\n  n := 1;\nEND;\n/\nCREATE TABLE after_it (x int);\n"
+    )
+    statements, problems = split_statements(text)
+    assert problems == []
+    assert [s.keyword for s in statements] == ["CREATE TYPE"] * 4 + ["CREATE TRIGGER"] * 2 + ["CREATE TABLE"]
+    assert [db_sql.is_unit_statement(s) for s in statements] == [True] * 6 + [False]
+
+
+@pytest.mark.parametrize("opener", ["AS", "as", "As\n  "])
+def test_a_postgresql_body_with_a_line_that_holds_only_a_slash_is_still_a_body(opener: str) -> None:
+    text = (
+        f"CREATE FUNCTION half(x int) RETURNS int {opener} $$BEGIN\n  RETURN x\n/\n  2;\nEND$$ LANGUAGE plpgsql;\n"
+        "CREATE TABLE after_it (x int);\nCREATE TABLE last_one (y int);\n"
+    )
+    first_table = text.count("\n", 0, text.index("CREATE TABLE after_it")) + 1
+    statements, problems = split_statements(text)
+    assert [(s.keyword, s.start_line) for s in statements] == [("CREATE FUNCTION", 1), ("CREATE TABLE", first_table), ("CREATE TABLE", first_table + 1)]
+    assert problems == [Problem(1, "PL/pgSQL body not read")]
+    assert "RETURN x" not in mask_sql(text) and "CREATE TABLE after_it" in mask_sql(text)
+
+
+@pytest.mark.parametrize("opener", ["DO", "do"])
+def test_a_do_block_with_a_line_that_holds_only_a_slash_is_still_a_body(opener: str) -> None:
+    text = f"{opener} $$BEGIN\n  PERFORM 1\n/\n  2;\nEND$$;\nCREATE TABLE after_it (x int);\n"
+    statements, problems = split_statements(text)
+    assert [(s.keyword, s.start_line) for s in statements] == [(opener.upper(), 1), ("CREATE TABLE", 6)]
+    assert problems == [] and "PERFORM" not in mask_sql(text)
+
+
+def test_a_word_that_merely_ends_in_as_or_do_does_not_make_a_directive_a_body_opener() -> None:
+    text = "SELECT alias $$PLSQL_UNIT FROM t;\n/\nCREATE TABLE after_it (x int);\nSELECT undo $$PLSQL_LINE FROM t;\n"
+    assert [(s.keyword, s.start_line) for s in split(text)] == [("SELECT", 1), ("CREATE TABLE", 3), ("SELECT", 4)]
+
+
+def test_a_dollar_quote_followed_by_a_blank_is_never_an_oracle_directive() -> None:
+    text = "SELECT $$ a\n/\n b $$;\nCREATE TABLE after_it (x int);\n"
+    statements, problems = split_statements(text)
+    assert [(s.keyword, s.start_line) for s in statements] == [("SELECT", 1), ("CREATE TABLE", 4)] and problems == []
+
+
+def test_a_postgresql_body_with_a_go_line_is_still_a_body() -> None:
+    text = "CREATE FUNCTION f() RETURNS int AS $$\n  SELECT 1\nGO\n$$ LANGUAGE sql;\nCREATE TABLE after_it (x int);\n"
+    statements, problems = split_statements(text)
+    assert [s.keyword for s in statements] == ["CREATE FUNCTION", "CREATE TABLE"]
+    assert problems == [Problem(1, "PL/pgSQL body not read")]
+
+
+def _storm(count: int) -> str:
+    return "".join(f"CREATE TYPE t_{n} AS OBJECT (a NUMBER, b NUMBER)\n/\n" for n in range(count))
+
+
+def test_many_oracle_types_closed_by_a_slash_and_without_a_semicolon_are_read_in_linear_time() -> None:
+    text = _storm(3000)
+    started = time.perf_counter()
+    statements, problems = split_statements(text)
+    elapsed = time.perf_counter() - started
+    assert problems == [] and len(statements) == 3000 and all(s.keyword == "CREATE TYPE" for s in statements)
+    assert elapsed < 1.0, f"{elapsed:.2f}s for 3000 types"
+
+
+def test_the_head_of_a_type_or_trigger_stops_at_the_next_line_with_only_a_slash_or_go() -> None:
+    # a T-SQL trigger without `;`, then a PostgreSQL type: the `AS ENUM` of the second must not make the first a plain statement
+    text = "CREATE TRIGGER trg ON t AFTER INSERT AS UPDATE u SET x = 1\nGO\nCREATE TYPE mood AS ENUM ('a', 'b');\nCREATE TABLE after_it (x int);\n"
+    statements, problems = split_statements(text)
+    assert [s.keyword for s in statements] == ["CREATE TRIGGER", "CREATE TYPE", "CREATE TABLE"]
+    assert problems == [Problem(1, "T-SQL body not read")]
+    assert [db_sql.is_unit_statement(s) for s in statements] == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    "shell",
+    [
+        "CREATE TYPE box;",
+        "CREATE TYPE n (INPUT = n_in, OUTPUT = n_out, LIKE = int4);",
+        "CREATE TYPE t_forward;",
+        "create or replace type t_forward;",
+    ],
+)
+def test_a_shell_or_base_type_without_any_marker_ends_at_its_semicolon(shell: str) -> None:
+    statements, problems = split_statements(f"{shell}\nCREATE TABLE after_it (x int);\nCREATE TABLE last_one (y int);\n")
+    assert problems == []
+    assert [(s.keyword, s.start_line) for s in statements] == [("CREATE TYPE", 1), ("CREATE TABLE", 2), ("CREATE TABLE", 3)]
+    assert not any(db_sql.is_unit_statement(s) for s in statements)
+
+
+def test_a_forward_type_closed_by_a_slash_ends_there_and_an_object_type_closed_by_a_slash_is_a_unit() -> None:
+    statements, problems = split_statements(
+        "CREATE TYPE t_forward\n/\nCREATE TYPE t_obj AS OBJECT (a NUMBER)\n/\nCREATE TABLE after_it (x int);\nCREATE TYPE t_end"
+    )
+    assert problems == [] and [s.keyword for s in statements] == ["CREATE TYPE", "CREATE TYPE", "CREATE TABLE", "CREATE TYPE"]
+    assert [db_sql.is_unit_statement(s) for s in statements] == [False, True, False, False]
+    assert [(s.start_line, s.end_line) for s in statements] == [(1, 1), (3, 3), (5, 5), (6, 6)]

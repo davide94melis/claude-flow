@@ -4,8 +4,9 @@
 own scanner because ``lexing.mask(text, 'sql')`` does not know ``"a'b"``, ``[a'b]``, ``$$ it's $$`` or the SQL*Plus
 ``REM``/``PROMPT`` lines, and an apostrophe in any of them would swallow the rest of the file. The four alternatives of
 ``lexing._SQL`` are copied (``_SQL`` is private); on a text without the new constructs the two functions agree.
-A ``$$`` span (empty tag) never crosses a line with only ``/`` or ``GO``: ``$$PLSQL_UNIT`` and ``$$PLSQL_LINE`` of two
-units are directives, not the two ends of a PostgreSQL body.
+An Oracle inquiry directive (``$$PLSQL_UNIT``: a ``$$`` directly followed by a letter, not after ``AS`` or ``DO``) opens
+no span that crosses a line with only ``/`` or ``GO``: ``$$PLSQL_UNIT`` and ``$$PLSQL_LINE`` of two units are directives,
+not the two ends of a PostgreSQL body. A body written ``AS $$ .. $$`` or ``DO $$ .. $$`` may hold such a line.
 """
 from __future__ import annotations
 
@@ -38,6 +39,20 @@ def _kind(found: re.Match[str]) -> str:
     raise AssertionError("a match of _SPAN always belongs to one alternative")  # pragma: no cover
 
 
+def _is_directive(text: str, at: int) -> bool:
+    """Whether the ``$$`` at ``at`` looks like an Oracle inquiry directive: an ASCII letter or ``_`` follows it, and ``AS`` /
+    ``DO`` (the words that open a PostgreSQL body) does not come before it."""
+    after = text[at + 2 : at + 3]
+    if not after or not (after.isascii() and (after.isalpha() or after == "_")):
+        return False
+    before = at
+    while before > 0 and text[before - 1].isspace():
+        before -= 1
+    if text[max(before - 2, 0) : before].upper() not in ("AS", "DO"):
+        return True
+    return before - 2 > 0 and (text[before - 3].isalnum() or text[before - 3] in "_$#")
+
+
 def _span_end(text: str, found: re.Match[str], endpos: int) -> int:
     if found.group("q") is None:
         return found.end()
@@ -53,8 +68,8 @@ def iter_spans(text: str, pos: int, endpos: int) -> Iterator[tuple[int, int, str
         if found is None:
             return
         if found.group("dollar") is not None and not found.group("tag"):
-            # `$$PLSQL_UNIT .. $$PLSQL_LINE` of two units is no body: a `$$` span never crosses a `/` or `GO` line
-            if LONE.search(text, found.start(), found.end()) is not None:
+            # `$$PLSQL_UNIT .. $$PLSQL_LINE` of two units is no body: a directive opens no span across a `/` or `GO` line
+            if _is_directive(text, found.start()) and LONE.search(text, found.start(), found.end()) is not None:
                 pos = found.start() + 2
                 continue
         end = _span_end(text, found, endpos)

@@ -11,6 +11,7 @@ import pytest
 
 from sdlc_asis.db_ddl import DdlFile, DdlResult, normalize_name, parse_ddl
 from sdlc_asis.db_model import ForeignKey
+from sdlc_asis.db_sql import Problem
 from sdlc_asis.spans import normalize_text
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -609,3 +610,29 @@ def test_two_oracle_directives_in_two_packages_keep_the_table_between_them() -> 
 
 def test_a_statement_that_starts_with_a_literal_is_counted_under_a_printable_key() -> None:
     assert run("'stray';\nCREATE TABLE t (x int);\n").ignored == {"LITERAL": 1}
+
+
+def test_postgresql_triggers_with_is_in_their_when_clause_keep_the_table_after_them() -> None:
+    result = run(
+        "CREATE TRIGGER t1 BEFORE UPDATE ON a FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION f();\n"
+        "CREATE TABLE a (x int);\n"
+        "CREATE TRIGGER t2 BEFORE UPDATE ON a FOR EACH ROW WHEN (NEW.x IS NOT NULL) EXECUTE FUNCTION f();\n"
+        "CREATE TABLE b (y int);\n"
+    )
+    assert sorted(result.schema.tables) == ["A", "B"] and result.statements == [] and result.problems == []
+    assert result.ignored == {"CREATE TRIGGER": 2}
+
+
+def test_a_postgresql_body_with_a_slash_on_its_own_line_keeps_the_table_after_it() -> None:
+    result = run(
+        "CREATE FUNCTION half(x int) RETURNS int AS $$\nBEGIN\n  RETURN x\n/\n  2;\nEND\n$$ LANGUAGE plpgsql;\n"
+        "CREATE TABLE after_it (x int);\n"
+    )
+    assert list(result.schema.tables) == ["AFTER_IT"] and result.statements == []
+    assert [(f.path, problem) for f, problem in result.problems] == [("f00.sql", Problem(1, "PL/pgSQL body not read"))]
+
+
+def test_shell_types_keep_the_tables_after_them_and_are_not_units() -> None:
+    result = run("CREATE TYPE box;\nCREATE TABLE a (x int);\nCREATE TYPE n (INPUT = n_in, OUTPUT = n_out);\nCREATE TABLE b (y int);\n")
+    assert sorted(result.schema.tables) == ["A", "B"] and result.statements == [] and result.problems == []
+    assert result.ignored == {"CREATE TYPE": 2}

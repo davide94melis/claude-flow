@@ -26,13 +26,12 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import islice
 
 from .db_mask import LONE, iter_spans, mask_sql, scan
 from .db_tokens import (
-    Q_CLOSERS,
     QName,
     Token,
     ident_name,
@@ -66,9 +65,11 @@ _TERMINATOR = re.compile(
 )
 _SEMICOLON = re.compile(r"\"(?:\"\"|[^\"\n])*\"|\[[^\]\n]*\]|(?P<semi>;)")
 # What tells a PostgreSQL `CREATE TYPE` / `CREATE TRIGGER` (closed by its first `;`) from an Oracle unit (closed by `/`).
+# A bare `IS` is no marker: `WHEN (x IS NOT NULL)` of a PostgreSQL trigger; BEGIN/DECLARE mark every Oracle trigger.
 _PLSQL_MARKER = re.compile(
-    r"(?<![\w$#])(?:BEGIN|DECLARE|IS|UNDER|AS\s+(?:OBJECT|TABLE|VARRAY|VARYING|OPAQUE))(?![\w$#])", re.IGNORECASE
+    r"(?<![\w$#])(?:BEGIN|DECLARE|UNDER|(?:AS|IS)\s+(?:OBJECT|TABLE|VARRAY|VARYING|OPAQUE))(?![\w$#])", re.IGNORECASE
 )
+_AS_OR_IS = re.compile(r"(?<![\w$#])(?:AS|IS)(?![\w$#])", re.IGNORECASE)
 _POSTGRES_MARKER = re.compile(
     r"(?<![\w$#])(?:AS\s+(?:ENUM|RANGE)|EXECUTE\s+(?:FUNCTION|PROCEDURE))(?![\w$#])|(?<![\w$#])AS\s*\(", re.IGNORECASE
 )
@@ -188,19 +189,26 @@ def _trim_end(visible: str, start: int, stop: int) -> int:
     return end
 
 
-def _postgres_statement(masked: str, start: int) -> bool:
-    """Whether a ``CREATE TYPE`` or ``CREATE TRIGGER`` is PostgreSQL's: no PL/SQL marker and a PostgreSQL one before its first ``;``."""
-    semi = _first_semicolon(masked, start)
-    head = masked[start : semi if semi is not None else len(masked)]
-    return _PLSQL_MARKER.search(head) is None and _POSTGRES_MARKER.search(head) is not None
+def _plain_statement(masked: str, start: int, limit: int, is_type: bool) -> bool:
+    """Whether a ``CREATE TYPE`` or ``CREATE TRIGGER`` is an ordinary statement, not an Oracle unit.
+
+    Its head runs to the first ``;`` and never past ``limit`` (the next line with only ``/`` or ``GO``, so that it does not
+    read into the next statement). No PL/SQL marker in it, and a PostgreSQL one; or, for a type, no ``AS``/``IS`` at all
+    (``CREATE TYPE box;``, ``CREATE TYPE n (INPUT = ..)`` and an Oracle forward declaration have no body to read).
+    """
+    semi = _first_semicolon(masked, start, limit)
+    head = masked[start : limit if semi is None else semi]
+    if _PLSQL_MARKER.search(head) is not None:
+        return False
+    return _POSTGRES_MARKER.search(head) is not None or (is_type and _AS_OR_IS.search(head) is None)
 
 
-def _is_unit(keyword: str, masked: str, start: int) -> bool:
+def _is_unit(keyword: str, masked: str, start: int, limit: int) -> bool:
     if keyword not in UNIT_KEYWORDS:
         return False
     if keyword == "BEGIN":
         return not _BEGIN_BLOCK.match(masked, start)
-    return not (keyword in _POSTGRES_ALSO and _postgres_statement(masked, start))
+    return not (keyword in _POSTGRES_ALSO and _plain_statement(masked, start, limit, keyword == "CREATE TYPE"))
 
 
 def is_unit_statement(stmt: Statement) -> bool:
@@ -211,7 +219,8 @@ def is_unit_statement(stmt: Statement) -> bool:
     if stmt.keyword == "BEGIN" and stmt.text.strip().upper() == "BEGIN":
         return False  # `BEGIN;` (its `;` is not part of the text) opens a transaction, not a block
     if stmt.keyword == "BEGIN" or stmt.keyword in _POSTGRES_ALSO:
-        return _is_unit(stmt.keyword, mask_sql(stmt.text), 0)
+        masked = mask_sql(stmt.text)
+        return _is_unit(stmt.keyword, masked, 0, len(masked))
     return True
 
 
@@ -229,8 +238,8 @@ def _body_literal_end(text: str, masked: str, start: int, stop: int) -> int | No
     return None
 
 
-def _first_semicolon(masked: str, pos: int) -> int | None:
-    for found in _SEMICOLON.finditer(masked, pos):
+def _first_semicolon(masked: str, pos: int, endpos: int | None = None) -> int | None:
+    for found in _SEMICOLON.finditer(masked, pos, len(masked) if endpos is None else endpos):
         if found.group("semi"):
             return found.start()
     return None
@@ -323,7 +332,8 @@ def split_statements(text: str) -> tuple[list[Statement], list[Problem]]:
             pos = len(text) if end_of_line < 0 else end_of_line
             continue
         keyword = _keyword(masked, start)
-        if _is_unit(keyword, masked, start):
+        next_lone = lone_lines.after(start)
+        if _is_unit(keyword, masked, start, len(masked) if next_lone is None else next_lone[0]):
             pos = _read_unit(text, masked, visible, lines, start, keyword, statements, problems, lone_lines)
         else:
             pos = _read_plain(text, masked, visible, lines, start, keyword, statements)
