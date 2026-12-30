@@ -46,13 +46,13 @@ from .db_ddl_objects import (
 from .db_ddl_table import parse_alter_table, parse_create_table
 from .db_model import Index, SchemaModel
 from .db_sql import (
-    UNIT_KEYWORDS,
     Problem,
     QName,
     Statement,
     Token,
     body_not_read,
     header_length,
+    is_unit_statement,
     is_word,
     normalize_name,
     read_qname,
@@ -118,7 +118,7 @@ class _Replay:
         self.problems.extend((file, problem) for problem in problems)
         skipped = body_not_read(problems)
         for stmt in statements:
-            if stmt.keyword in UNIT_KEYWORDS:
+            if is_unit_statement(stmt):
                 if stmt.start_line not in skipped:
                     self.units.append((file, stmt))
                 continue

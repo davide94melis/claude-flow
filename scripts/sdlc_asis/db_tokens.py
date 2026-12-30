@@ -143,11 +143,27 @@ def split_top_level(toks: Sequence[Token], lo: int, hi: int) -> list[tuple[int, 
     return ranges
 
 
+_COMMENT = re.compile(r"--[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
+
+
 def raw_text(text: str, toks: Sequence[Token]) -> str:
-    """The text of ``text`` from the first to the last of ``toks`` (blanks between lines become one blank)."""
+    """The text of ``text`` from the first to the last of ``toks``, without comments.
+
+    The tokens are copied as written (a literal keeps what is inside it) and so are the blanks between them,
+    except that a gap that holds a comment or a line break becomes one blank (none next to a parenthesis, a comma
+    or a dot): a ``--`` or ``/* */`` comment is never part of a text that is written to a file (DP04a-5).
+    """
     if not toks:
         return ""
-    return re.sub(r"\s*\n\s*", " ", text[toks[0].start : toks[-1].end]).strip()
+    parts = [text[toks[0].start : toks[0].end]]
+    for before, tok in zip(toks, toks[1:]):
+        gap = text[before.end : tok.start]
+        if "\n" in gap or _COMMENT.search(gap) is not None:
+            tight = is_symbol(before, "(") or is_symbol(before, ".") or any(is_symbol(tok, s) for s in "),.")
+            gap = "" if tight else " "
+        parts.append(gap)
+        parts.append(text[tok.start : tok.end])
+    return "".join(parts)
 
 
 def skip_if_exists(toks: Sequence[Token], i: int) -> int:

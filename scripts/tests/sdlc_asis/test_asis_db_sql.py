@@ -429,13 +429,111 @@ def test_free_text_redacts_personal_data_and_leaves_prose_alone() -> None:
     assert free_text("Modalita' di pagamento abituale") == "Modalita' di pagamento abituale"
 
 
-@pytest.mark.parametrize("name", ["db_sql", "db_tokens", "db_model", "db_ddl", "db_ddl_draft", "db_ddl_table", "db_ddl_objects"])
+@pytest.mark.parametrize("name", ["db_sql", "db_mask", "db_tokens", "db_model", "db_ddl", "db_ddl_draft", "db_ddl_table", "db_ddl_objects"])
 def test_every_module_of_the_task_is_below_the_size_limit(name: str) -> None:
     source = (Path(db_sql.__file__).parent / f"{name}.py").read_text(encoding="utf-8")
     assert len(source.splitlines()) < 400
 
 
 def test_the_lexicon_modules_do_not_import_the_ddl_modules() -> None:
-    for name in ("db_sql", "db_tokens"):
+    for name in ("db_sql", "db_mask", "db_tokens"):
         source = (Path(db_sql.__file__).parent / f"{name}.py").read_text(encoding="utf-8")
         assert "from .db_ddl" not in source and "import db_ddl" not in source
+
+
+# ---------------------------------------------------------------------------
+# fix round 1
+# ---------------------------------------------------------------------------
+
+
+def test_sqlplus_commands_without_a_semicolon_between_a_unit_and_a_table_do_not_glue_to_the_next_statement() -> None:
+    text = (
+        "CREATE OR REPLACE PACKAGE BODY p AS\n  x NUMBER;\nEND p;\n/\nSHOW ERRORS\n"
+        "CREATE TABLE t (x NUMBER);\nEXIT\nCOL name FORMAT a20\nVAR v NUMBER\nPRINT v\nDESC t\nSTART other.sql\n"
+        "ACCEPT a PROMPT 'x'\nHOST dir\nCONN u/p\nCREATE TABLE u (y NUMBER);\nQUIT\n"
+    )
+    statements, problems = split_statements(text)
+    assert problems == []
+    assert [(s.keyword, s.start_line) for s in statements] == [("CREATE PACKAGE BODY", 1), ("CREATE TABLE", 6), ("CREATE TABLE", 16)]
+
+
+@pytest.mark.parametrize(
+    "command",
+    "SHOW EXIT QUIT COLUMN COL VARIABLE VAR PRINT ACCEPT CLEAR BREAK TTITLE BTITLE TIMING UNDEFINE START STORE HOST CONN "
+    "DISCONNECT PAUSE DESC DESCRIBE SET PROMPT SPOOL WHENEVER DEFINE EXEC EXECUTE CONNECT".split(),
+)
+def test_every_sqlplus_command_is_skipped_by_line(command: str) -> None:
+    assert command in db_sql.SQLPLUS_COMMANDS
+    statements = split(f"{command.lower()} something\nCREATE TABLE t (x NUMBER);\n")
+    assert [s.keyword for s in statements] == ["CREATE TABLE"]
+
+
+def test_a_statement_that_starts_with_a_literal_has_a_printable_keyword() -> None:
+    assert [s.keyword for s in split("'just text';\nq'[more]';\n$$ body $$;\n(SELECT 1);\n")] == ["LITERAL", "LITERAL", "LITERAL", "("]
+    assert all(s.keyword.strip() for s in split("'x';"))
+
+
+def test_postgresql_create_type_and_create_trigger_end_at_their_semicolon_without_a_slash() -> None:
+    text = (
+        "CREATE TYPE mood AS ENUM ('sad', 'ok; fine');\nCREATE TYPE pt AS (x int, y int);\nCREATE TYPE r AS RANGE (subtype = int);\n"
+        "CREATE TABLE after_it (x int);\n"
+        "CREATE TRIGGER trg BEFORE INSERT ON after_it FOR EACH ROW EXECUTE FUNCTION f();\n"
+        "CREATE TRIGGER trg2 AFTER UPDATE ON after_it EXECUTE PROCEDURE g();\nCREATE TABLE last_one (y int);\n"
+    )
+    statements, problems = split_statements(text)
+    assert problems == []
+    assert [s.keyword for s in statements] == [
+        "CREATE TYPE", "CREATE TYPE", "CREATE TYPE", "CREATE TABLE", "CREATE TRIGGER", "CREATE TRIGGER", "CREATE TABLE",
+    ]
+    assert not any(db_sql.is_unit_statement(s) for s in statements)
+
+
+def test_oracle_types_and_triggers_are_still_units_that_end_at_the_slash() -> None:
+    text = (
+        "CREATE TYPE t_obj AS OBJECT (a NUMBER, b NUMBER);\n/\nCREATE OR REPLACE TYPE t_tab AS TABLE OF NUMBER;\n/\n"
+        "CREATE TYPE t_sub UNDER t_obj (c NUMBER);\n/\n"
+        "CREATE TRIGGER trg BEFORE INSERT ON x FOR EACH ROW\nBEGIN\n  :new.a := 1;\nEND;\n/\nCREATE TABLE after_it (x int);\n"
+    )
+    statements, problems = split_statements(text)
+    assert problems == []
+    assert [s.keyword for s in statements] == ["CREATE TYPE", "CREATE TYPE", "CREATE TYPE", "CREATE TRIGGER", "CREATE TABLE"]
+    assert all(db_sql.is_unit_statement(s) for s in statements[:4]) and not db_sql.is_unit_statement(statements[4])
+    assert (statements[3].start_line, statements[3].end_line) == (7, 10)
+
+
+def test_begin_that_opens_no_block_is_not_a_unit_statement() -> None:
+    statements = split("BEGIN;\nSELECT 1;\nBEGIN TRANSACTION;\nBEGIN\n  NULL;\nEND;\n/\n")
+    assert [(s.keyword, db_sql.is_unit_statement(s)) for s in statements] == [
+        ("BEGIN", False), ("SELECT", False), ("BEGIN", False), ("BEGIN", True),
+    ]
+
+
+def test_two_oracle_inquiry_directives_in_two_units_do_not_make_a_dollar_body_across_them() -> None:
+    text = (
+        "CREATE OR REPLACE PACKAGE BODY a AS\n  FUNCTION f RETURN VARCHAR2 IS BEGIN RETURN $$PLSQL_UNIT; END;\nEND a;\n/\n"
+        "CREATE TABLE t_after (x NUMBER);\n"
+        "CREATE OR REPLACE PACKAGE BODY b AS\n  FUNCTION g RETURN NUMBER IS BEGIN RETURN $$PLSQL_LINE; END;\nEND b;\n/\n"
+        "CREATE TABLE t_last (y NUMBER);\n"
+    )
+    statements, problems = split_statements(text)
+    assert problems == []
+    assert [(s.keyword, s.start_line) for s in statements] == [
+        ("CREATE PACKAGE BODY", 1), ("CREATE TABLE", 5), ("CREATE PACKAGE BODY", 6), ("CREATE TABLE", 10),
+    ]
+    assert "CREATE TABLE t_after" in mask_sql(text) and "CREATE TABLE t_last" in mask_sql(text)
+
+
+def test_a_dollar_body_written_without_a_blank_after_the_opening_is_still_a_body() -> None:
+    text = "CREATE FUNCTION f() RETURNS int AS $$SELECT 1; SELECT 2$$ LANGUAGE sql;\nCREATE TABLE after_it (x int);\n"
+    statements, problems = split_statements(text)
+    assert [s.keyword for s in statements] == ["CREATE FUNCTION", "CREATE TABLE"]
+    assert problems == [Problem(1, "PL/pgSQL body not read")]
+    assert "SELECT 2" not in mask_sql(text)
+
+
+def test_raw_text_drops_comments_and_joins_the_lines() -> None:
+    text = "IN ('A', -- active\n     'B', /* blocked */\n     'C') /* tail */"
+    toks = tokenize(text)
+    assert raw_text(text, toks) == "IN ('A', 'B', 'C')"
+    assert raw_text("f(/* c */ x /* d */)", tokenize("f(/* c */ x /* d */)")) == "f(x)"
+    assert raw_text("'a -- b' /* c */ + 1", tokenize("'a -- b' /* c */ + 1")) == "'a -- b' + 1"

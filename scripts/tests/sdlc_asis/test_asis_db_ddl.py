@@ -545,3 +545,67 @@ def test_an_empty_input_is_an_empty_schema() -> None:
     result = parse_ddl([])
     assert (result.schema.tables, result.statements, result.problems, result.ignored, result.comment_blocks) == ({}, [], [], {}, {})
     assert result.schema.sequences == () and result.schema.collisions == []
+
+
+# ---------------------------------------------------------------------------
+# fix round 1
+# ---------------------------------------------------------------------------
+
+
+def test_show_errors_between_a_package_and_a_table_loses_neither() -> None:
+    result = run(
+        "CREATE OR REPLACE PACKAGE BODY p AS\n  x NUMBER;\nEND p;\n/\nSHOW ERRORS\nCREATE TABLE t (x NUMBER);\n"
+    )
+    assert list(result.schema.tables) == ["T"] and result.problems == []
+    assert [stmt.keyword for _, stmt in result.statements] == ["CREATE PACKAGE BODY"]
+    assert result.ignored == {}
+
+
+def test_comments_never_reach_the_text_of_a_check_a_default_or_an_index_expression() -> None:
+    result = run(
+        "CREATE TABLE t (\n"
+        "  status VARCHAR2(2) DEFAULT 'A' /* default note */ NOT NULL,\n"
+        "  kind VARCHAR2(5) DEFAULT 1 /* one */ + 2 -- why\n    NOT NULL,\n"
+        "  tag VARCHAR2(9) DEFAULT 'x -- not a comment',\n"
+        "  CONSTRAINT ck CHECK (status IN ('A', -- active\n"
+        "                                  'B', /* blocked */\n"
+        "                                  'C'))\n);\n"
+        "CREATE INDEX i_expr ON t (UPPER(kind /* c */), -- c2\n   LOWER(/* d */ tag), status);\n"
+    )
+    table = result.schema.tables["T"]
+    assert table.checks[0].condition == "status IN ('A', 'B', 'C')"
+    assert [c.default for c in table.columns] == ["'A'", "1 + 2", "'x -- not a comment'"]
+    assert table.indexes[0].columns == ("UPPER(kind)", "LOWER(tag)", "STATUS")
+    shown = repr(result)
+    for leak in ("active", "blocked", "default note", "why", "c2"):
+        assert leak not in shown
+
+
+def test_begin_that_opens_no_block_is_not_a_unit_of_the_result() -> None:
+    result = run("BEGIN;\nCREATE TABLE t (x int);\nCOMMIT;\nBEGIN TRANSACTION;\n")
+    assert result.statements == [] and list(result.schema.tables) == ["T"]
+    assert result.ignored == {"BEGIN": 2, "COMMIT": 1}
+
+
+def test_postgresql_types_and_triggers_keep_the_tables_after_them_and_are_not_units() -> None:
+    result = run(
+        "CREATE TYPE mood AS ENUM ('sad', 'ok');\nCREATE TABLE a (x int);\n"
+        "CREATE TRIGGER trg BEFORE INSERT ON a FOR EACH ROW EXECUTE FUNCTION f();\nCREATE TABLE b (y int);\n"
+    )
+    assert sorted(result.schema.tables) == ["A", "B"] and result.statements == [] and result.problems == []
+    assert result.ignored == {"CREATE TRIGGER": 1, "CREATE TYPE": 1}
+
+
+def test_two_oracle_directives_in_two_packages_keep_the_table_between_them() -> None:
+    result = run(
+        "CREATE OR REPLACE PACKAGE BODY a AS\n  FUNCTION f RETURN VARCHAR2 IS BEGIN RETURN $$PLSQL_UNIT; END;\nEND a;\n/\n"
+        "CREATE TABLE t_after (x NUMBER);\n"
+        "CREATE OR REPLACE PACKAGE BODY b AS\n  FUNCTION g RETURN NUMBER IS BEGIN RETURN $$PLSQL_LINE; END;\nEND b;\n/\n"
+        "CREATE TABLE t_last (y NUMBER);\n"
+    )
+    assert sorted(result.schema.tables) == ["T_AFTER", "T_LAST"] and result.problems == []
+    assert [stmt.start_line for _, stmt in result.statements] == [1, 6]
+
+
+def test_a_statement_that_starts_with_a_literal_is_counted_under_a_printable_key() -> None:
+    assert run("'stray';\nCREATE TABLE t (x int);\n").ignored == {"LITERAL": 1}

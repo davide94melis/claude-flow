@@ -30,6 +30,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
 
+from .db_mask import LONE, iter_spans, mask_sql, scan
 from .db_tokens import (
     Q_CLOSERS,
     QName,
@@ -49,36 +50,35 @@ from .egress import redact
 
 __all__ = [
     "PROBLEM_PGSQL", "PROBLEM_TSQL", "PROBLEM_UNTERMINATED", "SQLPLUS_COMMANDS", "UNIT_KEYWORDS", "Problem", "QName",
-    "Statement", "Token", "body_not_read", "free_text", "header_length", "ident_name", "is_symbol", "is_word",
+    "Statement", "Token", "body_not_read", "free_text", "header_length", "ident_name", "is_symbol", "is_unit_statement",
+    "is_word",
     "mask_sql", "match_paren", "normalize_name", "raw_text", "read_qname", "skip_if_exists", "split_statements",
     "split_top_level", "tokenize", "tokens",
 ]
 
-_NOT_A_BREAK = re.compile(r"[^\r\n]")
-# One scanner for masking, splitting and the unit-body check. Order matters: the first four are `lexing._SQL`.
-_SPAN = re.compile(
-    r"(?P<comment>--[^\n]*|/\*.*?(?:\*/|\Z))"
-    r"|(?P<q>(?<![\w$#])[nN]?[qQ]'(?P<qdelim>[^\s']))"
-    r"|(?P<string>'(?:''|[^'])*(?:'|\Z))"
-    r"|(?P<line>^[ \t]*(?:REM(?:ARK)?|PROMPT)\b[^\n]*)"
-    r"|(?P<keep>\"(?:\"\"|[^\"\n])*\"|\[[^\]\n]*\])"
-    r"|(?P<dollar>(?<![\w$#])\$(?P<tag>\w*)\$.*?\$(?P=tag)\$)",
-    re.DOTALL | re.MULTILINE | re.IGNORECASE,
-)
-_KINDS = ("comment", "q", "string", "line", "keep", "dollar")
 
 _NON_SPACE = re.compile(r"\S")
 _WORD = re.compile(r"[A-Za-z_][\w$#]*")
-_LONE = re.compile(r"^[ \t]*(?:/|GO)[ \t\r]*$", re.MULTILINE | re.IGNORECASE)
-_LONE_HERE = re.compile(r"(?:/|GO)[ \t\r]*(?=\n|\Z)", re.IGNORECASE)
+LONE_HERE = re.compile(r"(?:/|GO)[ \t\r]*(?=\n|\Z)", re.IGNORECASE)
 _TERMINATOR = re.compile(
     r"\"(?:\"\"|[^\"\n])*\"|\[[^\]\n]*\]|(?P<semi>;)|(?P<lone>^[ \t]*(?:/|GO)[ \t\r]*$)",
     re.MULTILINE | re.IGNORECASE,
 )
 _SEMICOLON = re.compile(r"\"(?:\"\"|[^\"\n])*\"|\[[^\]\n]*\]|(?P<semi>;)")
+# What tells a PostgreSQL `CREATE TYPE` / `CREATE TRIGGER` (closed by its first `;`) from an Oracle unit (closed by `/`).
+_PLSQL_MARKER = re.compile(
+    r"(?<![\w$#])(?:BEGIN|DECLARE|IS|UNDER|AS\s+(?:OBJECT|TABLE|VARRAY|VARYING|OPAQUE))(?![\w$#])", re.IGNORECASE
+)
+_POSTGRES_MARKER = re.compile(
+    r"(?<![\w$#])(?:AS\s+(?:ENUM|RANGE)|EXECUTE\s+(?:FUNCTION|PROCEDURE))(?![\w$#])|(?<![\w$#])AS\s*\(", re.IGNORECASE
+)
+_POSTGRES_ALSO = frozenset({"CREATE TYPE", "CREATE TRIGGER"})
 _BEGIN_BLOCK = re.compile(r"BEGIN\s*(?:;|(?:TRAN|TRANSACTION|WORK|ISOLATION)\b)", re.IGNORECASE)
 
-SQLPLUS_COMMANDS = frozenset("SET PROMPT SPOOL WHENEVER DEFINE REM REMARK EXEC EXECUTE CONNECT".split())
+SQLPLUS_COMMANDS = frozenset(
+    "SET PROMPT SPOOL WHENEVER DEFINE REM REMARK EXEC EXECUTE CONNECT SHOW EXIT QUIT COLUMN COL VARIABLE VAR PRINT "
+    "ACCEPT CLEAR BREAK TTITLE BTITLE TIMING UNDEFINE START STORE HOST CONN DISCONNECT PAUSE DESC DESCRIBE".split()
+)
 UNIT_KEYWORDS = frozenset(
     {
         "CREATE PACKAGE", "CREATE PACKAGE BODY", "CREATE PROCEDURE", "CREATE FUNCTION", "CREATE TRIGGER",
@@ -129,71 +129,6 @@ def free_text(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# masking
-# ---------------------------------------------------------------------------
-
-
-def _kind(found: re.Match[str]) -> str:
-    for name in _KINDS:
-        if found.group(name) is not None:
-            return name
-    raise AssertionError("a match of _SPAN always belongs to one alternative")  # pragma: no cover
-
-
-def _span_end(text: str, found: re.Match[str], endpos: int) -> int:
-    if found.group("q") is None:
-        return found.end()
-    closer = Q_CLOSERS.get(found.group("qdelim"), found.group("qdelim")) + "'"
-    end = text.find(closer, found.end(), endpos)
-    return endpos if end < 0 else end + 2
-
-
-def _iter_spans(text: str, pos: int, endpos: int) -> Iterator[tuple[int, int, str]]:
-    """``(start, end, kind)`` of every comment, literal, REM/PROMPT line, quoted identifier and ``$tag$`` body."""
-    while True:
-        found = _SPAN.search(text, pos, endpos)
-        if found is None:
-            return
-        end = _span_end(text, found, endpos)
-        yield found.start(), end, _kind(found)
-        pos = end
-
-
-def _scan(text: str, with_visible: bool) -> tuple[str, str]:
-    """``(masked, visible)``: ``masked`` blanks comments, literals and ``$tag$`` bodies; ``visible`` blanks only the
-    comments and the REM/PROMPT lines (so the last character of a statement that ends with a literal is found).
-    Both have the length of ``text``. ``visible`` is empty unless asked for."""
-    masked: list[str] = []
-    visible: list[str] = []
-    pos = 0
-    for start, end, kind in _iter_spans(text, 0, len(text)):
-        gap = text[pos:start]
-        masked.append(gap)
-        if with_visible:
-            visible.append(gap)
-        piece = text[start:end]
-        blank = _NOT_A_BREAK.sub(" ", piece)
-        masked.append(piece if kind == "keep" else blank)
-        if with_visible:
-            visible.append(blank if kind in ("comment", "line") else piece)
-        pos = end
-    masked.append(text[pos:])
-    if with_visible:
-        visible.append(text[pos:])
-    return "".join(masked), "".join(visible)
-
-
-def mask_sql(text: str) -> str:
-    """``text`` with comments, literals, ``$tag$`` bodies and ``REM``/``PROMPT`` lines blanked.
-
-    Same length, every line break kept, every other character unchanged or a space. Identifiers between double
-    quotes or square brackets stay (their content is not blanked). A literal or a comment that is not closed ends at
-    the end of the text (a quoted identifier that is not closed on its line is not one).
-    """
-    return _scan(text, False)[0]
-
-
-# ---------------------------------------------------------------------------
 # statements
 # ---------------------------------------------------------------------------
 
@@ -234,7 +169,7 @@ def _header(words: Sequence[str]) -> tuple[str, int]:
 
 def _keyword(masked: str, start: int) -> str:
     if _WORD.match(masked, start) is None:
-        return masked[start]
+        return "LITERAL" if masked[start].isspace() else masked[start]  # a literal is blank in `masked`
     words = [found.group().upper() for found in islice(_WORD.finditer(masked, start), _HEADER_WORDS)]
     return _header(words)[0]
 
@@ -253,15 +188,36 @@ def _trim_end(visible: str, start: int, stop: int) -> int:
     return end
 
 
+def _postgres_statement(masked: str, start: int) -> bool:
+    """Whether a ``CREATE TYPE`` or ``CREATE TRIGGER`` is PostgreSQL's: no PL/SQL marker and a PostgreSQL one before its first ``;``."""
+    semi = _first_semicolon(masked, start)
+    head = masked[start : semi if semi is not None else len(masked)]
+    return _PLSQL_MARKER.search(head) is None and _POSTGRES_MARKER.search(head) is not None
+
+
 def _is_unit(keyword: str, masked: str, start: int) -> bool:
     if keyword not in UNIT_KEYWORDS:
         return False
-    return not (keyword == "BEGIN" and _BEGIN_BLOCK.match(masked, start))
+    if keyword == "BEGIN":
+        return not _BEGIN_BLOCK.match(masked, start)
+    return not (keyword in _POSTGRES_ALSO and _postgres_statement(masked, start))
+
+
+def is_unit_statement(stmt: Statement) -> bool:
+    """Whether ``stmt`` is a PL/SQL unit (read until a ``/``) and not an ordinary statement of the same keyword
+    (``BEGIN;``, ``BEGIN TRANSACTION;``, a PostgreSQL ``CREATE TYPE``)."""
+    if stmt.keyword not in UNIT_KEYWORDS:
+        return False
+    if stmt.keyword == "BEGIN" and stmt.text.strip().upper() == "BEGIN":
+        return False  # `BEGIN;` (its `;` is not part of the text) opens a transaction, not a block
+    if stmt.keyword == "BEGIN" or stmt.keyword in _POSTGRES_ALSO:
+        return _is_unit(stmt.keyword, mask_sql(stmt.text), 0)
+    return True
 
 
 def _body_literal_end(text: str, masked: str, start: int, stop: int) -> int | None:
     """Where the body literal ends, if the unit is ``... AS $tag$ .. $tag$`` or ``... AS '..'`` (PostgreSQL)."""
-    for span_start, span_end, kind in _iter_spans(text, start, stop):
+    for span_start, span_end, kind in iter_spans(text, start, stop):
         if kind not in ("string", "q", "dollar"):
             continue
         before = span_start
@@ -289,7 +245,7 @@ class _LoneLines:
     """The lines of a text that hold only ``/`` or ``GO``, found once: ``(start, end, is_go)`` of each."""
 
     def __init__(self, masked: str) -> None:
-        self._found = [(m.start(), m.end(), m.group().strip().upper() == "GO") for m in _LONE.finditer(masked)]
+        self._found = [(m.start(), m.end(), m.group().strip().upper() == "GO") for m in LONE.finditer(masked)]
         self._starts = [found[0] for found in self._found]
 
     def after(self, offset: int) -> tuple[int, int, bool] | None:
@@ -346,7 +302,7 @@ def split_statements(text: str) -> tuple[list[Statement], list[Problem]]:
     at the end of the text is returned as it is. An unterminated unit is returned too, up to the end of the text,
     together with its problem, so that what can be read of it is not lost.
     """
-    masked, visible = _scan(text, True)
+    masked, visible = scan(text, True)
     lone_lines = _LoneLines(masked)
     lines = _Lines(text)
     statements: list[Statement] = []
@@ -357,7 +313,7 @@ def split_statements(text: str) -> tuple[list[Statement], list[Problem]]:
         if first is None:
             return statements, problems
         start = first.start()
-        lone = _LONE_HERE.match(masked, start)
+        lone = LONE_HERE.match(masked, start)
         if lone is not None:  # a `/` or `GO` that ends nothing
             pos = lone.end()
             continue
