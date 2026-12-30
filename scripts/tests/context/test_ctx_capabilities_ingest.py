@@ -227,3 +227,22 @@ def test_a_non_string_tree_is_rejected_without_stopping_the_ingest(named6, tmp_p
         "tree not sent to the model: []", "tree not sent to the model: {}", 'tree not sent to the model: ["x"]',
     ]
     assert outcome.created == 1 and outcome.revised == 0
+
+
+# -- final wave
+
+
+def test_a_name_with_double_spaces_is_stored_compressed(built6, tmp_path):
+    root = copy_project(built6, tmp_path)
+    bc.prepare(root, now=lambda: AT)
+    args = _args(root)
+    good = capability_of(root, "F:@of-legacy/" + VALIDATOR, 3)
+    _tree, cap = _entries(args)[good]
+    source = next(s for s in cap["sources"] if s.endswith("OrderValidator.java"))
+    result = synthetic_result(root, [_name(good, source, name="Validate  customer   orders")], [])
+    path = root / "result.json"
+    path.write_text(json.dumps(result), "utf-8")
+    bc.ingest(root, path, now=lambda: AT)
+    proposals = json.loads((root / bc.PROPOSALS_PATH).read_text("utf-8"))
+    created = [p for p in proposals["proposals"] if p["action"] == "create"]
+    assert [p["claim"]["statement"] for p in created] == [f"Validate customer orders: {SENTENCE}"]

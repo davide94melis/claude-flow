@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import yaml
 
 from sdlc_asis import render_capabilities as rc
@@ -20,6 +21,7 @@ from sdlc_asis.render_capabilities import (
     name_claims,
     provisional_labels,
     service_map_text,
+    symbol_index,
     traceability_rows,
     yaml_text,
 )
@@ -179,7 +181,7 @@ def test_traceability_points_rules_at_the_narrowest_method():
     claims = {"AS-BE-001": _claim("AS-BE-001", [], evidence=["f#00000001", "f#00000002", "f#00000003", "f#00000004"],
                                   behavior={"given": "g"})}
     claims["AS-BE-001"]["scope"] = {}
-    out = traceability_rows(rows, {"AS-BE-001": "CAP-L3-03"}, claims, _FACTS, _SYMBOLS)
+    out = traceability_rows(rows, {"AS-BE-001": "CAP-L3-03"}, claims, _FACTS, symbol_index(_SYMBOLS))
     assert out == [
         ("AS-BE-001", "CAP-L3-03", "F:@r/C.java", "@r/C.java#L110"),  # outside every symbol: the file unit
         ("AS-BE-001", "CAP-L3-03", "M:p.C#small/0", "@r/C.java#L12"),
@@ -198,7 +200,7 @@ def test_traceability_lists_declared_claims_on_a_capability():
                         "scope": {"modules": ["x"]}},
         "AS-CAP-001": _claim("AS-CAP-001", ["CAP-L3-02"]),
     }
-    out = traceability_rows(rows, {}, claims, _FACTS, _SYMBOLS)
+    out = traceability_rows(rows, {}, claims, _FACTS, symbol_index(_SYMBOLS))
     assert out == [
         ("AS-ARCH-001", "CAP-L3-02", "", ""),
         ("AS-ARCH-002", "CAP-L3-03", "M:p.C#small/0", "@r/C.java#L12"),
@@ -268,3 +270,84 @@ def test_render_outputs_drops_refuted_rules(tmp_path):
     doc = yaml.safe_load(out.yaml)
     assert doc["stale_rules"] == ["AS-BE-002"] and doc["unassigned_rules"] == ["AS-BE-003"]
     assert doc["capabilities"][0]["rules"] == 1
+
+
+# -- final wave
+
+
+@pytest.mark.parametrize("bad", ["\t", "\u2028", "\u0085", "\x0b", "\x0c", "\r\n"])
+def test_a_name_with_a_control_character_or_line_separator_stays_on_one_line_in_the_service_map(bad):
+    text = service_map_text(_chain(), {"CAP-L3-01": f"Emit{bad}invoices"}, {})
+    for ch in ("\t", "\u2028", "\u0085", "\x0b", "\x0c", "\r"):
+        assert ch not in text
+    label = next(line for line in text.splitlines() if "CAP-L3-01 \u00b7 Emit" in line)
+    assert label.rstrip().endswith('invoices"]')
+
+
+def test_yaml_children_are_in_numeric_order():
+    rows = [MapRow("CAP-L2-01", 2, "CAP-L3-100", "capability"), MapRow("CAP-L2-01", 2, "CAP-L3-99", "capability"),
+            MapRow("CAP-L3-99", 3, "F:@r/A.java", "file"), MapRow("CAP-L3-100", 3, "F:@r/B.java", "file")]
+    union = GraphUnion({}, (), ("scan", "backend"), ())
+    document = capabilities_document(rows, {}, {}, union, [], [])
+    entry = next(e for e in document["capabilities"] if e["id"] == "CAP-L2-01")
+    assert entry["children"] == ["CAP-L3-99", "CAP-L3-100"]
+    assert [e["id"] for e in document["capabilities"]] == ["CAP-L2-01", "CAP-L3-99", "CAP-L3-100"]
+
+
+def test_symbol_index_keeps_methods_and_types_by_file_and_the_narrowest_wins():
+    index = symbol_index(_SYMBOLS)
+    assert set(index) >= {("r", "C.java"), ("r", "D.java")}
+    assert rc._node_of("r", "C.java", 12, index) == "M:p.C#small/0"
+    assert rc._node_of("r", "C.java", 30, index) == "M:p.C#big/0"
+    assert rc._node_of("r", "Nowhere.java", 1, index) == "F:@r/Nowhere.java"
+
+
+def _project_with_map(tmp_path):
+    from sdlc_asis.capabilities import build_map
+    from sdlc_asis.graph import Edge, write_layer
+
+    asis = tmp_path / "as-is"
+    nodes = [Node("F:@r/A.java", "file", "A.java", "r", "A.java"), Node("F:@r/B.java", "file", "B.java", "r", "B.java")]
+    edges = [Edge("F:@r/A.java", "F:@r/B.java", "IMPORTS", "1.0", "@r/A.java#L1")]
+    write_layer(asis, "scan", nodes, edges)
+    write_layer(asis, "backend", [], [])
+    rows, union = build_map(tmp_path)
+    return rows, union
+
+
+@pytest.mark.parametrize("rel, line", [
+    ("as-is/be/symbols.jsonl", '{"id": "x"}\nbroken\n'),
+    ("as-is/inventory.jsonl", "broken\n"),
+    ("as-is/claims.jsonl", '{"id": "AS-1", "rev": 1}\n[1]\n'),
+    ("as-is/evidence.ndjson", "{oops\n"),
+])
+def test_render_outputs_refuses_a_malformed_line_in_any_file_it_reads(tmp_path, rel, line):
+    from sdlc_asis.scan import ScanRefused
+
+    rows, union = _project_with_map(tmp_path)
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / rel).write_text(line, encoding="utf-8")
+    with pytest.raises(ScanRefused) as exc:
+        rc.render_outputs(tmp_path, rows, union)
+    assert rel in str(exc.value) and "line" in str(exc.value)
+
+
+def test_render_outputs_refuses_a_map_that_the_graph_no_longer_holds(tmp_path):
+    from sdlc_asis.scan import ScanRefused
+
+    rows, union = _project_with_map(tmp_path)
+    stale = rows + [MapRow("CAP-L3-01", 3, "F:@r/Gone.java", "file")]
+    with pytest.raises(ScanRefused, match=r"graph changed after capabilities-build.*1 member\(s\).*F:@r/Gone.java"):
+        rc.render_outputs(tmp_path, stale, union)
+
+
+def test_render_capabilities_turns_a_missing_layer_into_a_refusal(tmp_path):
+    from sdlc_asis.capabilities import map_bytes
+    from sdlc_asis.scan import ScanRefused
+
+    rows, _union = _project_with_map(tmp_path)
+    (tmp_path / "as-is/capability-map.csv").write_bytes(map_bytes(rows))
+    (tmp_path / "as-is/graph/layers/scan.nodes.csv").unlink()
+    (tmp_path / "as-is/graph/layers/scan.edges.csv").unlink()
+    with pytest.raises(ScanRefused, match="scan"):
+        rc.render_capabilities(tmp_path)

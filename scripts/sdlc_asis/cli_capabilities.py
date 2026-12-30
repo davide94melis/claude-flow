@@ -12,7 +12,7 @@ the graph of the whole perimeter into capabilities on three levels and writes ``
 ``capabilities`` layer of the graph (and the merged graph), ``capabilities.yaml``, ``traceability.csv`` and
 ``service-map.mmd``. It prints one ``wrote <path>`` line per file and then a one-line summary on stdout, and each
 warning as ``warning: <text>`` on stderr. Exit status as for ``backend-extract``: 0 done; 1 refused (the project fails
-the gate, a setting is invalid, a layer or the previous map is malformed); 2 wrong arguments, a ``project_root`` that is
+the gate, a setting is invalid, a layer, the previous map or a line of the ledger is malformed); 2 wrong arguments, a ``project_root`` that is
 not a directory, or a missing ``scan`` or ``backend`` layer or checkout.
 
 ``capabilities-prepare`` builds the egress-guarded payloads of the capability trees and the arguments of the workflow
@@ -36,9 +36,17 @@ from pathlib import Path
 
 from . import bridge_capabilities, render_capabilities
 from .cli_registry import Handler, Renderer
-from .cliutil import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, add_project_arguments, not_a_directory, one_line, paths, slices_arg
+from .cliutil import EXIT_OK, EXIT_REFUSED, EXIT_USAGE, add_project_arguments, not_a_directory, one_line, paths
 from .egress import EgressBlocked, EgressRefused
 from .scan import ScanEnvironmentError, ScanRefused
+
+
+def trees_arg(value: str) -> list[str]:
+    """The ids of ``--trees``: a comma-separated list of level-1 capability ids, with no empty list."""
+    ids = [part.strip() for part in value.split(",") if part.strip()]
+    if not ids:
+        raise argparse.ArgumentTypeError("expected a comma-separated list of level-1 capability ids")
+    return ids
 
 
 def register(commands: argparse._SubParsersAction) -> dict[str, Handler]:
@@ -52,7 +60,7 @@ def register(commands: argparse._SubParsersAction) -> dict[str, Handler]:
     )
     add_project_arguments(prepare)
     prepare.add_argument(
-        "--trees", type=slices_arg, metavar="ID[,ID]", help="level-1 capability ids (default: every tree to name)"
+        "--trees", type=trees_arg, metavar="ID[,ID]", help="level-1 capability ids (default: every tree to name)"
     )
     ingest = commands.add_parser(
         "capabilities-ingest", help="phase 6: check the workflow result against the code and write the proposals"

@@ -293,3 +293,94 @@ def test_build_map_reads_files(tmp_path):
     rows, union = cap.build_map(tmp_path)
     assert any(r.member == "RULE:AS-1" for r in rows)
     assert union.missing == ("db", "frontend", "integrations")
+
+
+# -- final wave: a broken ledger is not built upon (DP04d-15), the map is read strictly, ids sort as numbers
+
+
+def _project(tmp_path):
+    _write_basic(tmp_path / "as-is")
+    return tmp_path
+
+
+def _claim_line():
+    return json.dumps({"id": "AS-1", "rev": 1, "kind": "design-recovery", "status": "inferred",
+                       "behavior": {"given": "g"}, "evidence": ["f1"]}) + "\n"
+
+
+def _fact_line():
+    return json.dumps({"fact_id": "f1", "source_file": "@r/A.java", "locator": "L2"}) + "\n"
+
+
+@pytest.mark.parametrize("rel, good", [
+    ("as-is/claims.jsonl", _claim_line), ("as-is/evidence.ndjson", _fact_line),
+])
+def test_build_map_refuses_a_malformed_line_of_the_ledger_naming_file_and_line(tmp_path, rel, good):
+    root = _project(tmp_path)
+    (root / rel).write_text(good() + "{not json\n" + good(), encoding="utf-8")
+    with pytest.raises(ScanRefused) as exc:
+        cap.build_map(root)
+    assert rel in str(exc.value) and "line 2" in str(exc.value)
+
+
+def test_a_second_malformed_line_is_counted(tmp_path):
+    root = _project(tmp_path)
+    (root / "as-is/evidence.ndjson").write_text(_fact_line() + "x\n[1]\n", encoding="utf-8")
+    with pytest.raises(ScanRefused, match=r"line 2.*2 malformed lines"):
+        cap.read_facts(root)
+
+
+def test_read_jsonl_strict_reads_objects_and_an_absent_file_is_empty(tmp_path):
+    path = tmp_path / "x.jsonl"
+    path.write_text('{"a": 1}\n\n{"b": 2}\n', encoding="utf-8")
+    assert cap.read_jsonl_strict(path, "x.jsonl") == [{"a": 1}, {"b": 2}]
+    assert cap.read_jsonl_strict(tmp_path / "none.jsonl", "none.jsonl") == []
+    path.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ScanRefused, match="x.jsonl cannot be read"):
+        cap.read_jsonl_strict(path, "x.jsonl")
+
+
+def _map_text(*lines):
+    return "\n".join(("capability,level,member,member_kind", *lines)) + "\n"
+
+
+@pytest.mark.parametrize("line, needle", [
+    ("CAP-L3-01,3,F:@r/A,widget", "unknown member_kind"),
+    ("CAP-L1-01,1,CAP-L3-01,capability", "one level below"),
+    ("CAP-L1-01,1,F:@r/A,file", "capability members only"),
+    ("CAP-L2-01,2,RULE:AS-1,rule", "capability members only"),
+    ("CAP-L3-01,3,AS-1,rule", "does not start with RULE:"),
+    ("CAP-L3-01,3,RULE:AS-1,file", "starts with RULE:"),
+])
+def test_read_map_refuses_an_incoherent_row(tmp_path, line, needle):
+    (tmp_path / "as-is").mkdir()
+    (tmp_path / "as-is/capability-map.csv").write_bytes(_map_text(line).encode())
+    with pytest.raises(ScanRefused, match="line 2") as exc:
+        read_map(tmp_path)
+    assert needle in str(exc.value)
+
+
+def test_read_map_accepts_a_rule_and_a_unit_at_level_3(tmp_path):
+    (tmp_path / "as-is").mkdir()
+    text = _map_text("CAP-L3-01,3,F:@r/A,file", "CAP-L3-01,3,RULE:AS-1,rule")
+    (tmp_path / "as-is/capability-map.csv").write_bytes(text.encode())
+    assert [r.member_kind for r in read_map(tmp_path)] == ["file", "rule"]
+
+
+def test_read_map_turns_an_os_error_into_a_refusal(tmp_path, monkeypatch):
+    (tmp_path / "as-is").mkdir()
+    (tmp_path / "as-is/capability-map.csv").write_bytes(_map_text().encode())
+
+    def boom(self):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("pathlib.Path.read_bytes", boom)
+    with pytest.raises(ScanRefused, match="capability-map.csv cannot be read"):
+        read_map(tmp_path)
+
+
+def test_a_tie_between_rule_capabilities_goes_to_the_lower_number_not_the_lower_string():
+    facts = {"f1": _fact("f1", "r", "A"), "f2": _fact("f2", "r", "B")}
+    l3 = {"F:@r/A": "CAP-L3-100", "F:@r/B": "CAP-L3-99"}  # "CAP-L3-100" < "CAP-L3-99" as strings
+    got, _ = assign_rules([{"id": "R", "evidence": ["f1", "f2"]}], facts, l3)
+    assert got == {"R": "CAP-L3-99"}

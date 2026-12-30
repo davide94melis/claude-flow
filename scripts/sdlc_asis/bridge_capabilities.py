@@ -15,6 +15,8 @@ one payload of ``doc`` sources ``as-is/claims.jsonl#<id>`` (``prompt`` ``capabil
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
@@ -30,7 +32,7 @@ from .bridge_common import (
     read_args, read_result, read_rows, utc_now,
 )
 from .capabilities import MAP_PATH, PROMPT_NAME, PROMPT_VERSION, MapRow, descendant_units, read_map, rule_claims
-from .communities import parse_cap_id
+from .communities import cap_key, parse_cap_id
 from .config import interaction_language, usd_per_mtok
 from .egress import EGRESS_LOG, PayloadSource, ValueNumbering, build_payload, redact
 from .inventory import INVENTORY_PATH
@@ -108,7 +110,7 @@ def _structure(rows: Iterable[MapRow]) -> tuple[dict[str, list[str]], dict[str, 
 def _tree_members(tree: str, children: Mapping[str, list[str]]) -> list[str]:
     found = [tree]
     for cap in found:
-        found.extend(sorted(children.get(cap, ())))
+        found.extend(sorted(children.get(cap, ()), key=cap_key))
     return found
 
 
@@ -134,7 +136,7 @@ def to_name(rows: Iterable[MapRow], bought: Mapping[str, tuple[str, str]], named
     result: dict[str, list[str]] = {}
     for tree in l1_trees(rows):
         found = [
-            cap for cap in sorted(_tree_members(tree, children), key=lambda c: (_level(c), c))
+            cap for cap in sorted(_tree_members(tree, children), key=cap_key)
             if (_level(cap) == 3 or len(children.get(cap, ())) > 1)
             and any(unit in bought for unit in units.get(cap, ()))
             and cap not in named
@@ -158,7 +160,7 @@ def tree_outline(tree: str, rows: Iterable[MapRow], to_name: set[str], rules: Ma
         level = _level(cap)
         mark = " [to name]" if cap in to_name else ""
         lines.append(f"{'  ' * (level - 1)}{cap} level {level}{mark}")
-        for kid in sorted(children.get(cap, ())):
+        for kid in sorted(children.get(cap, ()), key=cap_key):
             walk(kid)
         pad = "  " * level
         own = sorted(members.get(cap, ()), key=lambda r: (r.member_kind == "rule", r.member))
@@ -183,7 +185,8 @@ def declared_for(claims: Mapping[str, dict], trees_reach: Mapping[str, set[tuple
     """The declared claims the model may judge (DP04d-11): ``{id, statement, labels, trees}``, by claim id.
 
     Last revision, ``kind: declared``, a ``topic`` of ``DECLARED_TOPICS``, a ``status`` of ``JUDGED_STATUSES`` and a
-    non-empty ``scope.capabilities`` (its ``labels``). ``trees_reach`` is tree -> the ``(repo, module)`` of its purchased
+    non-empty ``scope.capabilities`` (its ``labels``). A claim with ``scope.interfaces`` or ``scope.jobs`` is not offered:
+    the contracts (section 7) leave the interface claims to phase 5 and the job claims to phase 3. ``trees_reach`` is tree -> the ``(repo, module)`` of its purchased
     files: a claim goes to the trees its scope reaches (``scope_intersects``), to all of them when the scope has neither
     ``repos`` nor ``modules``. A tree with no purchased file gets none.
     """
@@ -195,7 +198,7 @@ def declared_for(claims: Mapping[str, dict], trees_reach: Mapping[str, set[tuple
             continue
         scope = claim.get("scope")
         labels = _strings(scope, "capabilities") if isinstance(scope, Mapping) else []
-        if not labels:
+        if not labels or isinstance(scope, Mapping) and (_strings(scope, "interfaces") or _strings(scope, "jobs")):
             continue
         open_scope = not _strings(scope, "repos") and not _strings(scope, "modules")
         reached = [
@@ -368,7 +371,7 @@ def _write_payloads(
         target.write_bytes(payload.text.encode("utf-8"))
         files = set(code_sources[tree])
         capabilities = []
-        for cap in sorted(_tree_members(tree, children), key=lambda c: (_level(c), c)):
+        for cap in sorted(_tree_members(tree, children), key=cap_key):
             own = sorted(unit[2:] for unit in units.get(cap, ()) if unit[2:] in files)
             capabilities.append({
                 "id": cap, "level": _level(cap), "parent": parent.get(cap), "to_name": cap in todo.get(tree, ()),
@@ -409,12 +412,16 @@ def summary_lines(args: dict) -> list[str]:
 def check_name(name: Any) -> str:
     """``""`` when ``name`` is a capability name (DP04d-10), otherwise the reason it is not.
 
-    At least two words, at most ``MAX_NAME_CHARS`` characters, no colon and no line break.
+    At least two words, at most ``MAX_NAME_CHARS`` characters (spaces counted once), no colon, no line break of any kind
+    (``str.splitlines``: ``\\n``, ``\\r``, U+2028, U+0085, VT, FF...) and no control character (Unicode category ``Cc``,
+    tab included). The name is stored as ``" ".join(name.split())``.
     """
-    if (
-        not isinstance(name, str) or len(name.split()) < 2 or len(name.strip()) > MAX_NAME_CHARS
-        or ":" in name or "\n" in name or "\r" in name
-    ):
+    if not isinstance(name, str) or ":" in name or len(name.splitlines()) > 1:
+        return REASON_NAME
+    if any(unicodedata.category(ch) == "Cc" for ch in name):
+        return REASON_NAME
+    words = name.split()
+    if len(words) < 2 or len(" ".join(words)) > MAX_NAME_CHARS:
         return REASON_NAME
     return ""
 
@@ -439,8 +446,16 @@ class Judged:
     facts: tuple[dict, ...]
 
 
-def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal:
+_MARKERS_RE = re.compile(r" \[(?:conflicting verdict: [^\]]*|previously confirmed)\]")
+
+
+def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal | None:
     """One revision of a declared claim from every verdict on it (DP04d-11): ``refuted`` always wins.
+
+    ``None`` when the revision would be equal to the last one (same ``status``, ``scope``, ``evidence``, ``refuted_by``
+    and ``refutation``): a claim judged again with nothing new gets no new revision. A rationale is added to the
+    refutation only when it is not already one of its parts (the text between ``"; "``), and the conflict note is not
+    repeated for the same capabilities.
 
     The capabilities that judged it are appended to ``scope.capabilities`` after the labels. With opposite verdicts, or a
     confirmation of a claim already refuted, ``refuted_by`` holds the facts of both sides and the refutation says so.
@@ -455,10 +470,13 @@ def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal:
     if refuting or claim["status"] == "refuted":
         refuted_by = _unique(list(claim.get("refuted_by") or []) + [f["fact_id"] for f in facts])
         old = (claim.get("refutation") or "") if claim["status"] == "refuted" else ""
-        reasons = ([old] if old else []) + [r for r in _unique(j.rationale for j in refuting) if r not in old]
+        parts = _MARKERS_RE.sub("", old).split("; ") if old else []
+        reasons = ([old] if old else []) + [r for r in _unique(j.rationale for j in refuting) if r not in parts]
         text = "; ".join(reasons)
         if confirming:
-            text += f" [conflicting verdict: confirmed on {', '.join(j.capability for j in confirming)}; refuted wins]"
+            note = f" [conflicting verdict: confirmed on {', '.join(j.capability for j in confirming)}; refuted wins]"
+            if note not in old:
+                text += note
         if claim["status"] == "confirmed":
             text += " [previously confirmed]"
         revised = revise(claim, status="refuted", scope=scope, refuted_by=refuted_by, refutation=text)
@@ -466,6 +484,9 @@ def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal:
         evidence = list(claim["evidence"])
         evidence += [f["fact_id"] for f in facts if f["fact_id"] not in evidence]
         revised = revise(claim, status="confirmed", scope=scope, evidence=evidence)
+    fields = ("status", "scope", "evidence", "refuted_by", "refutation")
+    if all(revised.get(f) == claim.get(f) for f in fields):
+        return None
     summary = f"{claim['id']}: {revised['status']} by the capabilities of {', '.join(caps)}"
     return Proposal(claim["id"], "revise", revised, tuple(facts), summary)
 
@@ -529,7 +550,7 @@ class _State:
         self.ids.add(claim_id)
         self.named.add(cap)
         claim = {
-            "id": claim_id, "rev": 1, "statement": f"{name.strip()}: {description}", "kind": "design-recovery",
+            "id": claim_id, "rev": 1, "statement": f"{' '.join(name.split())}: {description}", "kind": "design-recovery",
             "status": "inferred", "evidence": [fact["fact_id"] for fact in facts], "scope": {"capabilities": [cap]},
         }
         self.created.append(Proposal(claim_id, "create", claim, tuple(facts), f"{claim_id}: name of {cap}"))
@@ -558,7 +579,8 @@ class _State:
         self.judged[claim_id].append(Judged(verdict, cap, tree["tree"], rationale, tuple(facts)))
 
     def revisions(self) -> list[Proposal]:
-        return [verdict_revision(self.claims[cid], judged) for cid, judged in sorted(self.judged.items())]
+        found = (verdict_revision(self.claims[cid], judged) for cid, judged in sorted(self.judged.items()))
+        return [proposal for proposal in found if proposal is not None]
 
 
 def ingest(

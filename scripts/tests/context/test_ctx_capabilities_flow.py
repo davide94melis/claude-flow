@@ -185,3 +185,32 @@ def test_every_file_of_the_flow_is_in_a_contract(flow6):
 
 def test_every_exit_of_capabilities_exists_after_the_flow(flow6):
     assert missing_exits(flow6[0], CONTRACTS["capabilities"]) == []
+
+
+# -- final wave
+
+
+def test_apply_after_the_scan_layer_is_removed_exits_1_without_a_traceback(built6, tmp_path):
+    root = copy_project(built6, tmp_path)
+    _prepared(root)
+    cap_id, source = _good(root)
+    ingest = run_cli("capabilities-ingest", root, "--result", _write_result(root, [_name_entry(cap_id, source)]))
+    assert ingest.returncode == 0, _out(ingest) + _err(ingest)
+    layers = root / "as-is/graph/layers"
+    (layers / "scan.nodes.csv").unlink()
+    (layers / "scan.edges.csv").unlink()
+    done = run_cli(
+        "apply", root, "--proposals", root / PROPOSALS, "--by", "tester", "--accept", "all", "--date", "2026-12-24"
+    )
+    assert done.returncode == 1, _out(done) + _err(done)
+    assert "Traceback" not in _err(done) and "error: " in _err(done) and "scan" in _err(done)
+
+
+
+
+def test_trees_with_no_id_is_a_usage_error_naming_capability_ids(built6, tmp_path):
+    root = copy_project(built6, tmp_path)
+    done = run_cli("capabilities-prepare", root, "--trees", ",")
+    assert done.returncode == 2
+    assert "expected a comma-separated list of level-1 capability ids" in _err(done)
+    assert "slice" not in _err(done)

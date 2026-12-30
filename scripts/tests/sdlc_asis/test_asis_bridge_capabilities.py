@@ -111,6 +111,9 @@ def test_bought_units_keeps_only_code_text_files_of_selected_slices_in_readable_
 @pytest.mark.parametrize("name, ok", [
     ("Emettere le fatture", True), ("Fatture", False), ("Emettere: fatture", False), ("Emettere\nfatture", False),
     ("E " * 41, False), ("", False), (3, False),
+    ("Emettere\tfatture", False), ("Emettere\u2028fatture", False), ("Emettere\u0085fatture", False),
+    ("Emettere\x0bfatture", False), ("Emettere\x0cfatture", False), ("Emettere\x00fatture", False),
+    ("Emettere  le   fatture", True), ("Emettere fatture\u2029", True), (" Emettere fatture ", True),  # a trailing separator is not a second line
 ])
 def test_check_name(name, ok):
     assert (bc.check_name(name) == "") is ok
@@ -174,11 +177,76 @@ def test_verdict_revision_refuted_then_confirmed_stays_refuted():
 def test_verdict_revision_adds_the_capability_once_after_the_labels():
     revised = bc.verdict_revision(_decl(), [_j("confirmed"), _j("confirmed", facts=("f#3",))]).claim
     assert revised["scope"]["capabilities"] == ["label", "CAP-L3-02"]
-    again = bc.verdict_revision(revised, [_j("confirmed")]).claim
-    assert again["scope"]["capabilities"] == ["label", "CAP-L3-02"]
+    assert bc.verdict_revision(revised, [_j("confirmed")]) is None  # nothing new: no revision
+    again = bc.verdict_revision(revised, [_j("confirmed", cap="CAP-L3-05")]).claim
+    assert again["scope"]["capabilities"] == ["label", "CAP-L3-02", "CAP-L3-05"]
 
 
 def test_verdict_revision_does_not_repeat_a_rationale_already_in_the_refutation():
     claim = _decl("refuted", refuted_by=["f#7"], refutation="same reason")
     revised = bc.verdict_revision(claim, [_j("refuted", rationale="same reason"), _j("refuted", rationale="new one")]).claim
     assert revised["refutation"] == "same reason; new one"
+
+
+# -- final wave
+
+
+def test_a_short_rationale_contained_in_a_longer_one_is_still_added():
+    claim = _decl("refuted", refuted_by=["f#7"], refutation="a long reason")
+    revised = bc.verdict_revision(claim, [_j("refuted", rationale="a")]).claim
+    assert revised["refutation"] == "a long reason; a"
+
+
+def test_a_rationale_equal_to_one_part_of_a_refutation_is_not_repeated():
+    claim = _decl("refuted", refuted_by=["f#7"], refutation="first; second")
+    revised = bc.verdict_revision(claim, [_j("refuted", rationale="second"), _j("refuted", rationale="third")]).claim
+    assert revised["refutation"] == "first; second; third"
+
+
+def test_the_conflict_note_is_not_appended_twice_for_the_same_capabilities():
+    claim = _decl("refuted", refuted_by=["f#7"], refutation="old reason")
+    first = bc.verdict_revision(claim, [_j("confirmed", facts=("f#1",))]).claim
+    assert first["refutation"].count("[conflicting verdict") == 1
+    again = bc.verdict_revision(first, [_j("confirmed", facts=("f#2",)), _j("refuted", rationale="old reason")])
+    assert again.claim["refutation"] == first["refutation"]  # same note, same rationale
+    assert again.claim["refuted_by"] == ["f#7", "f#1", "f#2"]
+    other = bc.verdict_revision(first, [_j("confirmed", cap="CAP-L3-04", facts=("f#1",))]).claim
+    assert other["refutation"].count("[conflicting verdict") == 2
+
+
+def test_no_revision_when_nothing_changes():
+    claim = _decl("refuted", refuted_by=["f#1"], refutation="why", scope={"capabilities": ["label", "CAP-L3-02"]})
+    assert bc.verdict_revision(claim, [_j("refuted", rationale="why", facts=("f#1",))]) is None
+    confirmed = _decl("confirmed", evidence=["f#0", "f#1"], scope={"capabilities": ["label", "CAP-L3-02"]})
+    assert bc.verdict_revision(confirmed, [_j("confirmed", facts=("f#1",))]) is None
+    assert bc.verdict_revision(confirmed, [_j("confirmed", facts=("f#2",))]) is not None
+
+
+@pytest.mark.parametrize("scope", [
+    {"capabilities": ["label"], "interfaces": ["IF:x"]},
+    {"capabilities": ["label"], "jobs": ["JOB:cron:j"]},
+])
+def test_declared_for_leaves_interface_and_job_claims_to_the_other_phases(scope):
+    claims = {"AS-A-001": _claim("AS-A-001", scope=scope), "AS-A-002": _claim("AS-A-002", scope={
+        "capabilities": ["label"], "interfaces": [], "jobs": []})}
+    assert [d["id"] for d in bc.declared_for(claims, {"CAP-L1-01": {("r", "m")}})] == ["AS-A-002"]
+
+
+def _wide_rows() -> list[MapRow]:
+    return [
+        MapRow("CAP-L1-01", 1, "CAP-L2-01", "capability"),
+        MapRow("CAP-L2-01", 2, "CAP-L3-100", "capability"),
+        MapRow("CAP-L2-01", 2, "CAP-L3-99", "capability"),
+        MapRow("CAP-L3-99", 3, A, "file"),
+        MapRow("CAP-L3-100", 3, C, "file"),
+    ]
+
+
+def test_capabilities_are_ordered_by_number_not_by_string():
+    rows = _wide_rows()
+    bought = {A: ("r", "m1"), C: ("r", "m2")}
+    assert bc.to_name(rows, bought, set()) == {"CAP-L1-01": ["CAP-L2-01", "CAP-L3-99", "CAP-L3-100"]}
+    lines = bc.tree_outline("CAP-L1-01", rows, set(), {}).splitlines()
+    assert [line.strip().split()[0] for line in lines if "level 3" in line] == ["CAP-L3-99", "CAP-L3-100"]
+    children, _parent = bc._structure(rows)
+    assert bc._tree_members("CAP-L1-01", children) == ["CAP-L1-01", "CAP-L2-01", "CAP-L3-99", "CAP-L3-100"]

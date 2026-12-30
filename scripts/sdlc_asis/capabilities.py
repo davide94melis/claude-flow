@@ -21,14 +21,15 @@ from pathlib import Path
 from .communities import (
     Weights,
     assign_ids,
+    cap_key,
     communities_of,
     louvain_passes,
     parse_cap_id,
     three_levels,
 )
 from .graph import LAYER_ORDER, NODE_KINDS, Edge, Node, _edge_rank, _fill, file_node_id, read_layer
-from .ledger import read_jsonl
-from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev
+from .ledger import Row, project_last_rev, read_jsonl
+from .scan import ScanEnvironmentError, ScanRefused
 from .spans import split_repo_source
 
 MAP_PATH = "as-is/capability-map.csv"
@@ -156,16 +157,39 @@ def unit_weights(union: GraphUnion, units: Mapping[str, str]) -> Weights:
 # -- ledger: facts and rules -------------------------------------------------------
 
 
+def _strict_rows(path: Path, rel: str) -> list[Row]:
+    """The rows of a JSON-lines file (none when it is missing); a malformed line refuses (DP04d-15)."""
+    if not path.is_file():
+        return []
+    try:
+        rows, errors = read_jsonl(path)
+    except (OSError, ValueError) as exc:
+        raise ScanRefused(f"{rel} cannot be read: {exc}") from exc
+    if errors:
+        line, why = errors[0]
+        more = f" ({len(errors)} malformed lines in all)" if len(errors) > 1 else ""
+        raise ScanRefused(f"{rel}, line {line}: {why}{more}: a broken ledger is not built upon")
+    return rows
+
+
+def read_jsonl_strict(path: Path, rel: str) -> list[dict]:
+    """The objects of the JSON-lines file ``path`` (``rel`` is the name shown in messages); empty when it is missing.
+
+    Raises:
+        ScanRefused: the file cannot be read, or a line is not a JSON object (the first one is named, with the count).
+    """
+    return [row.data for row in _strict_rows(Path(path), rel)]
+
+
+def claims_last_rev_strict(root: Path) -> dict[str, dict]:
+    """The last revision of each claim, after checking that ``claims.jsonl`` has no malformed line."""
+    return project_last_rev(_strict_rows(Path(root) / _CLAIMS_PATH, _CLAIMS_PATH))
+
+
 def read_facts(root: Path) -> dict[str, dict]:
     """``evidence.ndjson`` by ``fact_id`` (empty when the file is missing)."""
-    path = Path(root) / _EVIDENCE_PATH
-    if not path.is_file():
-        return {}
-    try:
-        rows, _errors = read_jsonl(path)
-    except (OSError, ValueError) as exc:
-        raise ScanRefused(f"{_EVIDENCE_PATH} cannot be read: {exc}") from exc
-    return {row.data["fact_id"]: row.data for row in rows if isinstance(row.data.get("fact_id"), str)}
+    rows = read_jsonl_strict(Path(root) / _EVIDENCE_PATH, _EVIDENCE_PATH)
+    return {row["fact_id"]: row for row in rows if isinstance(row.get("fact_id"), str)}
 
 
 def rule_claims(claims: Mapping[str, dict]) -> list[dict]:
@@ -183,7 +207,7 @@ def rule_claims(claims: Mapping[str, dict]) -> list[dict]:
 def assign_rules(
     rules: list[dict], facts: Mapping[str, dict], l3_of_unit: Mapping[str, str]
 ) -> tuple[dict[str, str], list[str]]:
-    """``(rule id -> L3, unassigned rule ids)``: the L3 holding most of the rule's facts, the smallest id on a tie."""
+    """``(rule id -> L3, unassigned rule ids)``: the L3 holding most of the rule's facts, the lowest capability number on a tie."""
     assigned: dict[str, str] = {}
     unassigned: list[str] = []
     for rule in rules:
@@ -197,7 +221,7 @@ def assign_rules(
             if l3 is not None:
                 counts[l3] = counts.get(l3, 0) + 1
         if counts:
-            assigned[rule["id"]] = min(counts, key=lambda c: (-counts[c], c))
+            assigned[rule["id"]] = min(counts, key=lambda c: (-counts[c], cap_key(c)))
         else:
             unassigned.append(rule["id"])
     return assigned, sorted(unassigned)
@@ -311,7 +335,7 @@ def read_map(root: Path) -> list[MapRow] | None:
 
     try:
         table = list(csv.reader(io.StringIO(path.read_bytes().decode("utf-8"), newline="")))
-    except (UnicodeDecodeError, csv.Error) as exc:
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
         raise ScanRefused(f"{MAP_PATH} cannot be read: {exc}") from exc
     if not table or tuple(table[0]) != MAP_COLUMNS:
         raise refuse(1, f"the header must be {','.join(MAP_COLUMNS)}")
@@ -331,6 +355,12 @@ def read_map(root: Path) -> list[MapRow] | None:
             child = parse_cap_id(member)
             if child is None or child[0] != parsed[0] + 1:
                 raise refuse(number, f"member {member!r} is not a capability one level below {capability}")
+        elif parsed[0] < 3:
+            raise refuse(number, f"a level-{parsed[0]} capability has capability members only, found {kind!r}")
+        if kind == "rule" and not member.startswith("RULE:"):
+            raise refuse(number, f"member {member!r} of kind rule does not start with RULE:")
+        if kind != "rule" and member.startswith("RULE:"):
+            raise refuse(number, f"member {member!r} starts with RULE: but its member_kind is {kind!r}")
         rows.append(MapRow(capability, parsed[0], member, kind))
     return rows
 
@@ -339,13 +369,8 @@ def build_map(root: Path) -> tuple[list[MapRow], GraphUnion]:
     """Read the graph, the ledger and the previous map of ``root`` and compute the rows (no write, no gate)."""
     root = Path(root)
     union = read_union(root / "as-is")
-    claims = _claims_last_rev(root)
-    revisions: list[dict] = []
-    path = root / _CLAIMS_PATH
-    if path.is_file():
-        try:
-            revisions = [row.data for row in read_jsonl(path)[0]]
-        except (OSError, ValueError) as exc:
-            raise ScanRefused(f"{_CLAIMS_PATH} cannot be read: {exc}") from exc
+    claim_rows = _strict_rows(root / _CLAIMS_PATH, _CLAIMS_PATH)
+    claims = project_last_rev(claim_rows)
+    revisions = [row.data for row in claim_rows]
     rows = compute_rows(union, claims, revisions, read_facts(root), read_map(root))
     return rows, union

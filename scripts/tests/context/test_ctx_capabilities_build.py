@@ -205,3 +205,63 @@ def test_every_file_of_the_build_is_in_a_contract(built6):
 
 def test_every_exit_of_capabilities_exists_after_the_build(built6):
     assert missing_exits(built6, CONTRACTS["capabilities"]) == []
+
+
+# -- final wave
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "as-is").rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("rel", [
+    "as-is/claims.jsonl", "as-is/evidence.ndjson", "as-is/be/symbols.jsonl", "as-is/inventory.jsonl",
+])
+def test_build_refuses_a_malformed_ledger_line_and_writes_nothing(post_phase3_project, tmp_path, rel):
+    root = copy_project(post_phase3_project, tmp_path / "broken")
+    path = root / rel
+    lines = path.read_bytes().decode("utf-8").replace("\r\n", "\n").split("\n")
+    lines.insert(1, "{this is not json")
+    path.write_bytes("\n".join(lines).encode("utf-8"))
+    before = _snapshot(root)
+    done = run_cli("capabilities-build", root)
+    err = done.stderr.decode("utf-8")
+    assert done.returncode == 1, err
+    assert "Traceback" not in err and "error: " in err
+    assert _snapshot(root) == before  # nothing written
+    assert not (root / MAP).exists()
+    if rel in ("as-is/claims.jsonl", "as-is/inventory.jsonl"):
+        assert rel in err  # the gate may name the file first; either way the build refused
+    else:
+        assert f"{rel}, line 2" in err
+
+
+def test_render_refuses_a_map_with_a_member_that_left_the_graph(built6, tmp_path):
+    root = copy_project(built6, tmp_path / "stale")
+    with (root / MAP).open("a", encoding="utf-8", newline="") as handle:
+        handle.write("CAP-L3-01,3,F:@of-legacy/be/Gone.java,file\n")
+    with pytest.raises(ScanRefused) as caught:
+        render_capabilities(root)
+    text = str(caught.value)
+    assert "the graph changed after capabilities-build: run capabilities-build again" in text
+    assert "1 member(s) of as-is/capability-map.csv are no longer in the graph, e.g. F:@of-legacy/be/Gone.java" in text
+
+
+def test_build_refreshes_the_manifest_once_with_the_extractor_version(post_phase3_project, tmp_path, monkeypatch):
+    from sdlc_asis import render_capabilities as rc
+
+    root = copy_project(post_phase3_project, tmp_path / "once")
+    real = rc.refresh_manifest
+    calls: list[dict] = []
+
+    def counting(project_root, **kwargs):
+        calls.append(kwargs)
+        return real(project_root, **kwargs)
+
+    monkeypatch.setattr(rc, "refresh_manifest", counting)
+    rc.capabilities_build(root, checkouts_dir=root.parent)
+    assert len(calls) == 1
+    assert calls[0]["extractor_versions"] == {"louvain": "1.0"}
+    manifest = json.loads((root / "as-is/manifest.json").read_bytes().decode("utf-8"))
+    assert manifest["extractor_versions"]["louvain"] == "1.0" and manifest["card_hashes"]["as-is/capabilities.yaml"]
+

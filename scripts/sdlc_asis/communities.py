@@ -5,8 +5,8 @@ so the same graph gives the same groups on every machine.
 
 - **Louvain with integer gains** (DP04d-3). Nodes are visited in id order. The gain of moving node ``i`` into
   community ``C`` is ``links(i, C) * 2m - k_i * tot(C)``: the exact form of the modularity change multiplied by
-  ``2 m^2``. On a tie ``i`` stays where it is; otherwise the community with the smallest key wins, and the key
-  of a community is its smallest unit. A pass aggregates the communities into nodes and starts again; the
+  ``2 m^2``. On a tie ``i`` stays where it is; among different communities the one opened by the node with the
+  lowest index wins (at the start of a pass the nodes are in key order). A pass aggregates the communities into nodes and starts again; the
   algorithm stops when a pass does not reduce the number of nodes. More than ``MAX_SWEEPS`` sweeps inside one
   pass raise ``RuntimeError``: a defect becomes a visible error, never an endless loop.
 - **Three levels** (DP04d-4). With the passes ``P1..Pk``: ``L3 = P1``, ``L2 = P2`` when ``k >= 3`` else ``P1``,
@@ -134,12 +134,20 @@ def communities_of(partition: Partition) -> dict[str, frozenset[str]]:
 
 
 def cap_id(level: int, number: int) -> str:
+    """The id ``CAP-L<level>-NN`` (at least two digits)."""
     return f"CAP-L{level}-{number:02d}"
 
 
 def parse_cap_id(text: str) -> tuple[int, int] | None:
+    """``(level, number)`` of a capability id, ``None`` when ``text`` is not one."""
     m = CAP_ID_RE.fullmatch(text)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def cap_key(cap: str) -> tuple[int, int, str]:
+    """Sort key of a capability id: level, then number as a number (``CAP-L3-99`` before ``CAP-L3-100``)."""
+    parsed = parse_cap_id(cap)
+    return (parsed[0], parsed[1], cap) if parsed else (9, 0, cap)
 
 
 def assign_ids(

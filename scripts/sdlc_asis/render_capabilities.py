@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,8 +28,10 @@ from .capabilities import (
     PROMPT_VERSION,
     GraphUnion,
     MapRow,
+    claims_last_rev_strict,
     descendant_units,
     read_facts,
+    read_jsonl_strict,
     read_map,
     build_map,
     map_bytes,
@@ -36,10 +39,9 @@ from .capabilities import (
     rule_claims,
     unit_map,
 )
-from .communities import parse_cap_id
+from .communities import cap_key, parse_cap_id
 from .graph import Edge, Node, file_node_id, merge_layers, write_layer
-from .ledger import read_jsonl
-from .scan import ScanRefused, _claims_last_rev, _gate, _settings
+from .scan import ScanEnvironmentError, ScanRefused, _gate, _settings
 from .spans import parse_locator, split_repo_source
 from .writer import card_hash, refresh_manifest
 
@@ -123,11 +125,7 @@ def _all_caps(rows: Iterable[MapRow]) -> list[str]:
         if row.member_kind == "capability":
             caps.add(row.member)
 
-    def order(cap: str) -> tuple:
-        parsed = parse_cap_id(cap)
-        return (parsed[0], parsed[1], cap) if parsed else (9, 0, cap)
-
-    return sorted(caps, key=order)
+    return sorted(caps, key=cap_key)
 
 
 def _split_statement(statement: str) -> tuple[str, str]:
@@ -254,7 +252,7 @@ def capabilities_document(
             "id": cap,
             "level": parsed[0] if parsed else None,
             "parent": parent.get(cap),
-            "children": sorted(children.get(cap, [])),
+            "children": sorted(children.get(cap, []), key=cap_key),
             "name": info.name if info else None,
             "description": (info.description or None) if info else None,
             "claim": info.claim if info else None,
@@ -288,7 +286,10 @@ def _mermaid_id(cap: str) -> str:
 
 
 def _mermaid_label(cap: str, display: Mapping[str, str]) -> str:
-    text = f"{cap} · {display.get(cap, cap)}".replace("\r", " ").replace("\n", " ")
+    """The label of a node on one line: every control character and line separator becomes a space."""
+    text = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in f"{cap} · {display.get(cap, cap)}"
+    )
     return text.replace('"', "#quot;")
 
 
@@ -302,7 +303,7 @@ def service_map_text(rows: Sequence[MapRow], display: Mapping[str, str], l3_edge
         pad = "  " * depth
         if children.get(cap):
             lines.append(f'{pad}subgraph {_mermaid_id(cap)} ["{_mermaid_label(cap, display)}"]')
-            for kid in sorted(children[cap], key=_all_caps_key):
+            for kid in sorted(children[cap], key=cap_key):
                 emit(kid, depth + 1)
             lines.append(f"{pad}end")
         else:
@@ -314,11 +315,6 @@ def service_map_text(rows: Sequence[MapRow], display: Mapping[str, str], l3_edge
         if src != dst and count > 0:
             lines.append(f"  {_mermaid_id(src)} -->|{count}| {_mermaid_id(dst)}")
     return "\n".join(lines) + "\n"
-
-
-def _all_caps_key(cap: str) -> tuple:
-    parsed = parse_cap_id(cap)
-    return (parsed[0], parsed[1], cap) if parsed else (9, 0, cap)
 
 
 # -- traceability ------------------------------------------------------------------
@@ -335,22 +331,31 @@ def _code_anchor(fact: Mapping | None) -> tuple[str, str, int] | None:
     return split[0], split[1], line
 
 
-def _node_of(repo: str, path: str, line: int, symbols: Sequence[Mapping]) -> str:
-    """The narrowest method holding ``line``, else the narrowest type, else the file unit."""
-    best: dict[str, tuple] = {}
+SymbolIndex = dict[tuple[str, str], dict[str, list[tuple[int, int, str]]]]
+
+
+def symbol_index(symbols: Iterable[Mapping]) -> SymbolIndex:
+    """``(repo, path) -> {"method": [...], "type": [...]}`` of ``(line_start, line_end, id)``, built once per render."""
+    index: SymbolIndex = {}
     for sym in symbols:
         kind = sym.get("kind")
-        if kind not in ("method", "type") or sym.get("repo") != repo or sym.get("path") != path:
-            continue
         start, end = sym.get("line_start"), sym.get("line_end")
-        if not isinstance(start, int) or not isinstance(end, int) or not start <= line <= end:
+        repo, path = sym.get("repo"), sym.get("path")
+        if kind not in ("method", "type") or not isinstance(repo, str) or not isinstance(path, str):
             continue
-        key = (end - start, str(sym.get("id")))
-        if kind not in best or key < best[kind]:
-            best[kind] = key
+        if not isinstance(start, int) or not isinstance(end, int):
+            continue
+        index.setdefault((repo, path), {}).setdefault(kind, []).append((start, end, str(sym.get("id"))))
+    return index
+
+
+def _node_of(repo: str, path: str, line: int, index: SymbolIndex) -> str:
+    """The narrowest method holding ``line``, else the narrowest type, else the file unit."""
+    kinds = index.get((repo, path), {})
     for kind in ("method", "type"):
-        if kind in best:
-            return best[kind][1]
+        holding = [(end - start, sid) for start, end, sid in kinds.get(kind, ()) if start <= line <= end]
+        if holding:
+            return min(holding)[1]
     return file_node_id(repo, path)
 
 
@@ -359,9 +364,12 @@ def traceability_rows(
     rule_l3: Mapping[str, str],
     claims: Mapping[str, dict],
     facts: Mapping[str, dict],
-    symbols: Sequence[Mapping],
+    symbols: SymbolIndex,
 ) -> list[tuple[str, str, str, str]]:
-    """``(claim, capability, node, evidence)``: rules to the code they stand on, claims to the capabilities they name."""
+    """``(claim, capability, node, evidence)``: rules to the code they stand on, claims to the capabilities they name.
+
+    ``symbols`` is the :func:`symbol_index` of ``be/symbols.jsonl``.
+    """
     out: set[tuple[str, str, str, str]] = set()
 
     def code_rows(claim_id: str, cap: str, fact_ids: Iterable[str]) -> int:
@@ -405,19 +413,14 @@ def _trace_bytes(rows: Iterable[tuple[str, str, str, str]]) -> bytes:
 # -- the render --------------------------------------------------------------------
 
 
-def _read_dicts(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
-    try:
-        parsed, _errors = read_jsonl(path)
-    except (OSError, ValueError) as exc:
-        raise ScanRefused(f"{path.name} cannot be read: {exc}") from exc
-    return [row.data for row in parsed if isinstance(row.data, dict)]
+def _read_dicts(root: Path, rel: str) -> list[dict]:
+    """The objects of a JSON-lines file of the ledger; a malformed line refuses (DP04d-15)."""
+    return read_jsonl_strict(root / rel, rel)
 
 
 def _modules(root: Path) -> dict[str, str]:
     modules: dict[str, str] = {}
-    for item in _read_dicts(root / _INVENTORY_PATH):
+    for item in _read_dicts(root, _INVENTORY_PATH):
         repo, path, module = item.get("repo"), item.get("path"), item.get("module")
         if isinstance(repo, str) and isinstance(path, str) and isinstance(module, str) and module:
             modules[file_node_id(repo, path)] = module
@@ -448,9 +451,17 @@ def _rule_anchors(
 def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderOutputs:
     """Every output of the render, computed in memory (no write)."""
     root = Path(root)
-    claims = _claims_last_rev(root)
+    gone = sorted(
+        {row.member for row in rows if row.member_kind not in ("capability", "rule")} - set(union.nodes)
+    )
+    if gone:
+        raise ScanRefused(
+            f"the graph changed after capabilities-build: run capabilities-build again ({len(gone)} member(s) of "
+            f"{MAP_PATH} are no longer in the graph, e.g. {gone[0]})"
+        )
+    claims = claims_last_rev_strict(root)
     facts = read_facts(root)
-    symbols = _read_dicts(root / _SYMBOLS_PATH)
+    symbols = symbol_index(_read_dicts(root, _SYMBOLS_PATH))
     own = name_claims(claims)
     names = display_names(rows, own)
     labels = provisional_labels(rows, _modules(root))
@@ -492,8 +503,12 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
     )
 
 
-def write_outputs(root: Path, outputs: RenderOutputs) -> list[str]:
-    """Write the layer, the frontier and the three files; merge the layers; refresh the manifest.
+def write_outputs(
+    root: Path, outputs: RenderOutputs, extractor_versions: Mapping[str, str] | None = None
+) -> list[str]:
+    """Write the layer, the frontier and the three files; merge the layers; refresh the manifest (once).
+
+    ``extractor_versions`` goes to that one refresh of the manifest.
 
     Returns the written paths (relative to ``root``): the layer (``nodes``, ``edges``), the frontier,
     ``graph/nodes.csv``, ``graph/edges.csv``, ``capabilities.yaml``, ``service-map.mmd``, ``traceability.csv``.
@@ -519,6 +534,7 @@ def write_outputs(root: Path, outputs: RenderOutputs) -> list[str]:
     try:
         refresh_manifest(
             root,
+            extractor_versions=extractor_versions,
             prompt_versions=prompts,
             card_hashes={CAPABILITIES_YAML: card_hash(list(outputs.name_claims), PROMPT_VERSION)},
         )
@@ -533,11 +549,16 @@ def write_outputs(root: Path, outputs: RenderOutputs) -> list[str]:
 def render_capabilities(root: Path | str) -> list[str]:
     """Render phase 6 from ``capability-map.csv`` and the ledger: the one write path of the build and of ``apply``."""
     root = Path(root)
-    rows = read_map(root)
-    if rows is None:
-        raise ScanRefused(f"{MAP_PATH} not found: run `capabilities-build` first")
-    union = read_union(root / "as-is")
-    return write_outputs(root, render_outputs(root, rows, union))
+    try:
+        rows = read_map(root)
+        if rows is None:
+            raise ScanRefused(f"{MAP_PATH} not found: run `capabilities-build` first")
+        union = read_union(root / "as-is")
+        return write_outputs(root, render_outputs(root, rows, union))
+    except ScanEnvironmentError as exc:
+        raise ScanRefused(str(exc)) from exc
+    except OSError as exc:
+        raise ScanRefused(f"the render cannot read or write a file: {exc}") from exc
 
 
 @dataclass
@@ -569,7 +590,13 @@ def capabilities_build(
     """Run the deterministic half of phase 6: group the graph into capabilities and write the map and the render.
 
     Gate and settings as for ``scan``. Everything is computed in memory first: nothing is written if the gate, a
-    layer, the previous map or the render fails.
+    setting, a layer, the previous map, the ledger or the render fails.
+
+    From the write of ``capability-map.csv`` on, a failure (a file that cannot be written, layers that cannot be
+    merged, a manifest that cannot be refreshed) leaves the new map and the outputs written so far, in this order:
+    the ``capabilities`` layer, the frontier, ``capabilities.yaml``, ``service-map.mmd``, ``traceability.csv``, the
+    merged graph and last the manifest, which is refreshed once, with the extractor version. Nothing is rolled back;
+    running ``capabilities-build`` again rewrites everything and gives the same bytes.
 
     Raises:
         ScanRefused: the project fails the gate, a setting is invalid, a layer or the previous map is malformed,
@@ -587,9 +614,5 @@ def capabilities_build(
     ]
     (root / MAP_PATH).parent.mkdir(parents=True, exist_ok=True)
     (root / MAP_PATH).write_bytes(map_bytes(rows))
-    written = [MAP_PATH, *write_outputs(root, outputs)]
-    try:
-        refresh_manifest(root, extractor_versions={EXTRACTOR: EXTRACTOR_VERSION})
-    except ValueError as exc:
-        raise ScanRefused(f"the manifest cannot be refreshed: {exc}") from exc
+    written = [MAP_PATH, *write_outputs(root, outputs, {EXTRACTOR: EXTRACTOR_VERSION})]
     return BuildRun(written, warnings, _summary(outputs, union))

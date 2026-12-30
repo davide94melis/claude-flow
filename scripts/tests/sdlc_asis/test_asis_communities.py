@@ -182,3 +182,10 @@ def test_cap_id_formats_and_parses():
     assert parse_cap_id("CAP-L2-05x") is None
     assert parse_cap_id("CAP-L2-5") is None
     assert CAP_ID_RE.fullmatch("CAP-L1-01")
+
+
+def test_cap_key_orders_numbers_as_numbers():
+    from sdlc_asis.communities import cap_key
+
+    ids = ["CAP-L3-100", "CAP-L3-99", "CAP-L2-01", "CAP-L1-02", "odd"]
+    assert sorted(ids, key=cap_key) == ["CAP-L1-02", "CAP-L2-01", "CAP-L3-99", "CAP-L3-100", "odd"]
