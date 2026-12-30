@@ -15,15 +15,20 @@ one payload of ``doc`` sources ``as-is/claims.jsonl#<id>`` (``prompt`` ``capabil
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
 
 from .bridge import _selected_slices
-from .bridge_common import PhaseBridge, read_rows, utc_now
+from .bridge_common import (
+    VERDICT_CONFIDENCE, CitedSources, IngestResult, PhaseBridge, _confidence, _list_of, _text, _valid_facts, log_cost,
+    read_args, read_result, read_rows, utc_now,
+)
 from .capabilities import MAP_PATH, PROMPT_NAME, PROMPT_VERSION, MapRow, descendant_units, read_map, rule_claims
 from .communities import parse_cap_id
 from .config import interaction_language, usd_per_mtok
@@ -36,6 +41,7 @@ from .rules import CLAIMS_PATH
 from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _open, _settings, _targets
 from .slices import estimate_cost, scope_intersects, slice_id, tokens_with_agent_context
 from .spans import file_sha256, repo_source
+from .writer import Proposal, ledger_sha256, next_claim_id, revise, write_proposals
 
 WORK_DIR = "as-is/.work/capabilities"
 ARGS_PATH = f"{WORK_DIR}/args.json"
@@ -44,6 +50,13 @@ DECLARED_PROMPT = f"{PROMPT_NAME}:declared"  # the egress-log name of the declar
 DECLARED_TOPICS = frozenset({"architecture", "risk", "history"})
 JUDGED_STATUSES = frozenset({"declared", "confirmed", "refuted"})
 AREA = "CAP"
+MAX_NAME_CHARS = 80
+MAX_DESCRIPTION_CHARS = 300
+VERDICTS = ("confirmed", "refuted")
+REASON_NAME = "malformed name: a verb and an object, at most 80 characters, no colon or line break"
+REASON_NAME_ENTRY = "malformed name entry: capability, name, description and a numeric confidence are required"
+REASON_DESCRIPTION = "malformed description: one sentence of at most 300 characters"
+REASON_VERDICT = "malformed verdict: claim_id, capability and verdict (confirmed or refuted) are required"
 AGENTS_PER_TREE = 1
 USD_PLACES = 4
 REASON_NOT_L1 = "not a level-1 capability of the map"
@@ -386,3 +399,208 @@ def summary_lines(args: dict) -> list[str]:
     ]
     lines += [f"skipped {item['tree']}: {item['reason']}" for item in args.get("skipped", [])]
     return lines
+
+
+# ---------------------------------------------------------------------------
+# ingest
+# ---------------------------------------------------------------------------
+
+
+def check_name(name: Any) -> str:
+    """``""`` when ``name`` is a capability name (DP04d-10), otherwise the reason it is not.
+
+    At least two words, at most ``MAX_NAME_CHARS`` characters, no colon and no line break.
+    """
+    if (
+        not isinstance(name, str) or len(name.split()) < 2 or len(name.strip()) > MAX_NAME_CHARS
+        or ":" in name or "\n" in name or "\r" in name
+    ):
+        return REASON_NAME
+    return ""
+
+
+def _unique(items: Iterable[Any]) -> list[Any]:
+    return list(dict.fromkeys(items))
+
+
+@dataclass(frozen=True)
+class Judged:
+    """One valid verdict of the model on a declared claim, from the capability ``capability`` of the tree ``tree``."""
+
+    verdict: str
+    capability: str
+    tree: str
+    rationale: str
+    facts: tuple[dict, ...]
+
+
+def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal:
+    """One revision of a declared claim from every verdict on it (DP04d-11): ``refuted`` always wins.
+
+    The capabilities that judged it are appended to ``scope.capabilities`` after the labels. With opposite verdicts, or a
+    confirmation of a claim already refuted, ``refuted_by`` holds the facts of both sides and the refutation says so.
+    """
+    refuting = [j for j in judged if j.verdict == "refuted"]
+    confirming = [j for j in judged if j.verdict == "confirmed"]
+    facts = list({f["fact_id"]: f for j in refuting + confirming for f in j.facts}.values())
+    scope = dict(claim.get("scope") or {})
+    labels = list(scope.get("capabilities") or [])
+    caps = sorted({j.capability for j in judged}, key=lambda cap: parse_cap_id(cap) or (0, 0))
+    scope["capabilities"] = labels + [c for c in caps if c not in labels]
+    if refuting or claim["status"] == "refuted":
+        refuted_by = _unique(list(claim.get("refuted_by") or []) + [f["fact_id"] for f in facts])
+        old = (claim.get("refutation") or "") if claim["status"] == "refuted" else ""
+        reasons = ([old] if old else []) + [r for r in _unique(j.rationale for j in refuting) if r not in old]
+        text = "; ".join(reasons)
+        if confirming:
+            text += f" [conflicting verdict: confirmed on {', '.join(j.capability for j in confirming)}; refuted wins]"
+        if claim["status"] == "confirmed":
+            text += " [previously confirmed]"
+        revised = revise(claim, status="refuted", scope=scope, refuted_by=refuted_by, refutation=text)
+    else:
+        evidence = list(claim["evidence"])
+        evidence += [f["fact_id"] for f in facts if f["fact_id"] not in evidence]
+        revised = revise(claim, status="confirmed", scope=scope, evidence=evidence)
+    summary = f"{claim['id']}: {revised['status']} by the capabilities of {', '.join(caps)}"
+    return Proposal(claim["id"], "revise", revised, tuple(facts), summary)
+
+
+class _State:
+    """State of one ingest: the trees sent, the ids in use, the proposals made, what was rejected."""
+
+    def __init__(self, args: dict, claims: dict[str, dict], sources: CitedSources) -> None:
+        self.trees = {item["tree"]: item for item in args.get("trees", [])}
+        self.declared = {item["id"]: item for item in args.get("declared", [])}
+        self.claims, self.sources, self.ids = claims, sources, set(claims)
+        self.rejected: list[tuple[str, str]] = []
+        self.created: list[Proposal] = []
+        self.named: set[str] = set()
+        self.judged: dict[str, list[Judged]] = defaultdict(list)
+
+    def reject(self, description: str, reason: str) -> None:
+        self.rejected.append((description, reason))
+
+    def facts(self, label: str, citations: Any, sent: set[str], confidence: float) -> list[dict] | None:
+        """The valid facts, or ``None`` after rejecting ``label`` (the dropped citations are logged either way)."""
+        facts, reasons = _valid_facts(CAPABILITIES, citations, sent, self.sources, confidence)
+        if not facts:
+            self.reject(label, "no valid citation" + (f" ({'; '.join(reasons)})" if reasons else ""))
+            return None
+        for number, reason in enumerate(reasons, start=1):
+            self.reject(f"{label} (dropped citation {number})", reason)
+        return facts
+
+    def name(self, entry: Any) -> None:
+        entry = entry if isinstance(entry, dict) else {}
+        cap, name, description = entry.get("capability"), entry.get("name"), entry.get("description")
+        confidence = _confidence(entry.get("confidence"))
+        label = f"name of {cap}" if isinstance(cap, str) else "<malformed name entry>"
+        if not isinstance(cap, str) or confidence is None or not isinstance(description, str):
+            return self.reject(label, REASON_NAME_ENTRY)
+        tree = self.trees.get(entry.get("tree"))
+        if tree is None:
+            return self.reject(label, f"tree not sent to the model: {entry.get('tree')}")
+        capability = next((c for c in tree["capabilities"] if c["id"] == cap and c["to_name"]), None)
+        if capability is None:
+            return self.reject(label, f"capability not offered for naming in this tree: {cap}")
+        if cap in self.named:
+            return self.reject(label, f"capability already named in this result: {cap}")
+        if check_name(name):
+            return self.reject(label, REASON_NAME)
+        description = " ".join(description.split())
+        if not description or len(description) > MAX_DESCRIPTION_CHARS:
+            return self.reject(label, REASON_DESCRIPTION)
+        facts = self.facts(label, entry.get("citations"), set(capability["sources"]), confidence)
+        if facts is None:
+            return
+        try:
+            claim_id = next_claim_id(self.ids, AREA)
+        except ValueError as exc:
+            return self.reject(label, str(exc))
+        self.ids.add(claim_id)
+        self.named.add(cap)
+        claim = {
+            "id": claim_id, "rev": 1, "statement": f"{name.strip()}: {description}", "kind": "design-recovery",
+            "status": "inferred", "evidence": [fact["fact_id"] for fact in facts], "scope": {"capabilities": [cap]},
+        }
+        self.created.append(Proposal(claim_id, "create", claim, tuple(facts), f"{claim_id}: name of {cap}"))
+
+    def verdict(self, item: Any) -> None:
+        item = item if isinstance(item, dict) else {}
+        claim_id, cap, verdict = item.get("claim_id"), item.get("capability"), item.get("verdict")
+        label = f"verdict {verdict} on {claim_id} ({cap})"
+        if verdict not in VERDICTS or not isinstance(claim_id, str) or not isinstance(cap, str):
+            return self.reject(label, REASON_VERDICT)
+        tree = self.trees.get(item.get("tree"))
+        if tree is None:
+            return self.reject(label, f"tree not sent to the model: {item.get('tree')}")
+        offered = self.declared.get(claim_id)
+        if offered is None or tree["tree"] not in offered["trees"]:
+            return self.reject(label, "claim not sent to the model for this tree")
+        if cap not in {c["id"] for c in tree["capabilities"]}:
+            return self.reject(label, f"capability not in this tree: {cap}")
+        status = self.claims.get(claim_id, {}).get("status")
+        if status not in JUDGED_STATUSES:
+            return self.reject(label, f"the claim can no longer be judged (status {status})")
+        facts = self.facts(label, item.get("citations"), set(tree["sources"]), VERDICT_CONFIDENCE)
+        if facts is None:
+            return
+        rationale = _text(item.get("rationale")) or "see the cited code"
+        self.judged[claim_id].append(Judged(verdict, cap, tree["tree"], rationale, tuple(facts)))
+
+    def revisions(self) -> list[Proposal]:
+        return [verdict_revision(self.claims[cid], judged) for cid, judged in sorted(self.judged.items())]
+
+
+def ingest(
+    project_root: Path | str,
+    result_path: Path | str,
+    *,
+    sdlc_local: Path | None = None,
+    checkouts_dir: Path | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> IngestResult:
+    """Check the result of the workflow ``sdlc-asis-capabilities-names`` against the code at the pin; write the proposals.
+
+    A name becomes the creation of an ``AS-CAP-NNN`` claim (DP04d-10, built here, never by ``ingest_document``) when it
+    is well formed and cites the code of its own capability; a verdict on a declared claim becomes a revision
+    (DP04d-11). Nothing in the result is trusted. The ledger is not touched (``apply`` does that); one line goes to
+    ``as-is/cost-log.jsonl``. ``rules_seen`` is the number of names of the result.
+
+    Raises:
+        ScanRefused: a setting is invalid, or the map changed after ``prepare`` (nothing is written).
+        ScanEnvironmentError: the result or ``args.json`` cannot be read, the inventory is missing, a checkout is missing.
+    """
+    root = Path(project_root)
+    clock = now or utc_now
+    document = read_result(result_path)
+    args = read_args(root, CAPABILITIES)
+    map_file = root / MAP_PATH
+    if not map_file.is_file() or file_sha256(map_file) != args.get("capability_map_sha256"):
+        raise ScanRefused(f"{MAP_PATH} changed after capabilities-prepare: run capabilities-prepare again")
+    cfg = _settings(root, sdlc_local, checkouts_dir)
+    targets = {target.id: target for target in _targets(root)[0]}
+    languages = {
+        (row["repo"], row["path"]): row["language"] for row in read_rows(root, INVENTORY_PATH, "run `scan` first")
+    }
+    names = _list_of(document, "names")
+    with ExitStack() as stack:
+        state = _State(args, _claims_last_rev(root), CitedSources(stack, root, cfg, targets, languages))
+        for entry in names:
+            state.name(entry)
+        for item in _list_of(document, "verdicts"):
+            state.verdict(item)
+    revisions = state.revisions()
+    path = root / PROPOSALS_PATH
+    write_proposals(
+        path, phase=CAPABILITIES.phase, proposals=state.created + revisions, claims_sha256=ledger_sha256(root),
+        extra={
+            "prompt_version": PROMPT_VERSION, "capability_map_sha256": args["capability_map_sha256"],
+            "rejected": [list(item) for item in state.rejected],
+        },
+    )
+    cost_args = {
+        "slices": [{"slice": item["tree"]} for item in args.get("trees", [])], "estimates": args.get("estimates", {}),
+    }
+    log_cost(root, CAPABILITIES, cost_args, document, clock)
+    return IngestResult(path, len(state.created), len(revisions), state.rejected, len(names))

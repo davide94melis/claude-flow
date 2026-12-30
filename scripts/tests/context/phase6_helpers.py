@@ -6,6 +6,7 @@ copia (`copy_project`). `asis_checkouts_dir` e' `..`, quindi si copia la cartell
 from __future__ import annotations
 
 import csv
+import json
 import shutil
 import subprocess
 import sys
@@ -63,3 +64,31 @@ def code_line(path_in_repo: str, number: int) -> str:
     """La riga `number` (da 1) di un file sotto `examples/.../code/`, il contenuto del repo al pin."""
     text = (DATASET / "code" / path_in_repo).read_bytes().decode("utf-8").replace("\r\n", "\n")
     return text.split("\n")[number - 1]
+
+
+def citation(path_in_repo: str, start: int, end: int | None = None) -> dict:
+    """Una citazione valida sul codice del repo `of-legacy`: la `quote` e' la prima riga dello span, senza spazi ai bordi."""
+    locator = f"L{start}" if end is None else f"L{start}-L{end}"
+    return {
+        "source_file": f"@of-legacy/{path_in_repo}", "locator": locator,
+        "quote": code_line(path_in_repo, start).strip(),
+    }
+
+
+def synthetic_result(of_specs: Path, names: list[dict], verdicts: list[dict]) -> dict:
+    """Un risultato del workflow dei nomi: aggiunge `tree` a ogni voce (l'albero che contiene la sua `capability`, letto da
+    `args.json`; il primo albero se nessuno la contiene), e `partial`, `prompt_version` e `meta_run`."""
+    args = json.loads((of_specs / "as-is/.work/capabilities/args.json").read_text("utf-8"))
+    trees = {t["tree"]: {c["id"] for c in t["capabilities"]} for t in args["trees"]}
+
+    def with_tree(entry: dict) -> dict:
+        if "tree" in entry:
+            return dict(entry)
+        tree = next((name for name, caps in trees.items() if entry.get("capability") in caps), next(iter(trees)))
+        return {"tree": tree, **entry}
+
+    return {
+        "partial": True, "prompt_version": args["prompt_version"],
+        "names": [with_tree(e) for e in names], "verdicts": [with_tree(e) for e in verdicts],
+        "meta_run": {"trees": len(trees), "failed": [], "named": len(names), "output_tokens": 1234},
+    }

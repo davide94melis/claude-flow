@@ -1,6 +1,8 @@
 """Task 6 (plan 04d) - the pure functions of the prepare of phase 6: what to name, the outline, the declared claims."""
 from __future__ import annotations
 
+import pytest
+
 from sdlc_asis import bridge_capabilities as bc
 from sdlc_asis.capabilities import MapRow
 
@@ -99,3 +101,84 @@ def test_bought_units_keeps_only_code_text_files_of_selected_slices_in_readable_
         row("other", "m1", "e.java"),                  # repo not readable: dropped
     ]
     assert bc.bought_units(inventory, ["r:m1", "other:m1"], {"r"}) == {"F:@r/a.java": ("r", "m1")}
+
+
+# ---------------------------------------------------------------------------
+# Task 7 - check_name and verdict_revision
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, ok", [
+    ("Emettere le fatture", True), ("Fatture", False), ("Emettere: fatture", False), ("Emettere\nfatture", False),
+    ("E " * 41, False), ("", False), (3, False),
+])
+def test_check_name(name, ok):
+    assert (bc.check_name(name) == "") is ok
+    if not ok:
+        assert bc.check_name(name) == (
+            "malformed name: a verb and an object, at most 80 characters, no colon or line break"
+        )
+
+
+def _fact(fid: str) -> dict:
+    return {"fact_id": fid}
+
+
+def _decl(status="declared", **more) -> dict:
+    claim = {
+        "id": "AS-X-001", "rev": 2, "statement": "s", "kind": "declared", "status": status, "evidence": ["f#0"],
+        "scope": {"capabilities": ["label"]}, "topic": "risk",
+    }
+    claim.update(more)
+    return claim
+
+
+def _j(verdict, cap="CAP-L3-02", rationale="why", facts=("f#1",), tree="CAP-L1-01"):
+    return bc.Judged(verdict, cap, tree, rationale, tuple(_fact(f) for f in facts))
+
+
+def test_verdict_revision_declared_confirmed_extends_the_evidence():
+    proposal = bc.verdict_revision(_decl(), [_j("confirmed", facts=("f#1", "f#0"))])
+    revised = proposal.claim
+    assert proposal.action == "revise" and proposal.id == "AS-X-001" and revised["rev"] == 3
+    assert revised["status"] == "confirmed" and revised["evidence"] == ["f#0", "f#1"]
+    assert proposal.summary == "AS-X-001: confirmed by the capabilities of CAP-L3-02"
+    assert [f["fact_id"] for f in proposal.facts] == ["f#1", "f#0"]
+
+
+def test_verdict_revision_refuted_wins_over_confirmed():
+    proposal = bc.verdict_revision(
+        _decl(), [_j("confirmed", "CAP-L3-03", facts=("f#2",)), _j("refuted", "CAP-L3-01", "no", ("f#1",))]
+    )
+    revised = proposal.claim
+    assert revised["status"] == "refuted" and revised["refuted_by"] == ["f#1", "f#2"]
+    assert revised["refutation"] == "no [conflicting verdict: confirmed on CAP-L3-03; refuted wins]"
+    assert revised["scope"]["capabilities"] == ["label", "CAP-L3-01", "CAP-L3-03"]
+    assert proposal.summary == "AS-X-001: refuted by the capabilities of CAP-L3-01, CAP-L3-03"
+
+
+def test_verdict_revision_confirmed_then_refuted():
+    claim = _decl("confirmed", evidence=["f#0", "f#9"])
+    revised = bc.verdict_revision(claim, [_j("refuted", rationale="it is not so")]).claim
+    assert revised["status"] == "refuted" and revised["refutation"] == "it is not so [previously confirmed]"
+    assert revised["refuted_by"] == ["f#1"] and revised["evidence"] == ["f#0", "f#9"]
+
+
+def test_verdict_revision_refuted_then_confirmed_stays_refuted():
+    claim = _decl("refuted", refuted_by=["f#7"], refutation="old reason")
+    revised = bc.verdict_revision(claim, [_j("confirmed", facts=("f#1",))]).claim
+    assert revised["status"] == "refuted" and revised["refuted_by"] == ["f#7", "f#1"]
+    assert revised["refutation"] == "old reason [conflicting verdict: confirmed on CAP-L3-02; refuted wins]"
+
+
+def test_verdict_revision_adds_the_capability_once_after_the_labels():
+    revised = bc.verdict_revision(_decl(), [_j("confirmed"), _j("confirmed", facts=("f#3",))]).claim
+    assert revised["scope"]["capabilities"] == ["label", "CAP-L3-02"]
+    again = bc.verdict_revision(revised, [_j("confirmed")]).claim
+    assert again["scope"]["capabilities"] == ["label", "CAP-L3-02"]
+
+
+def test_verdict_revision_does_not_repeat_a_rationale_already_in_the_refutation():
+    claim = _decl("refuted", refuted_by=["f#7"], refutation="same reason")
+    revised = bc.verdict_revision(claim, [_j("refuted", rationale="same reason"), _j("refuted", rationale="new one")]).claim
+    assert revised["refutation"] == "same reason; new one"
