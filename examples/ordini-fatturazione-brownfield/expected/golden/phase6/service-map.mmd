@@ -1,0 +1,59 @@
+flowchart LR
+  subgraph CAP_L1_01 ["CAP-L1-01 · it.demo.of.ordini +2"]
+    subgraph CAP_L2_01 ["CAP-L2-01 · it.demo.of.ordini +2"]
+      CAP_L3_01["CAP-L3-01 · it.demo.of.ordini +2"]
+    end
+    subgraph CAP_L2_08 ["CAP-L2-08 · fe/webapp"]
+      CAP_L3_08["CAP-L3-08 · fe/webapp"]
+    end
+  end
+  subgraph CAP_L1_02 ["CAP-L1-02 · it.demo.of.common +6"]
+    subgraph CAP_L2_03 ["CAP-L2-03 · it.demo.of.common +3"]
+      CAP_L3_03["CAP-L3-03 · it.demo.of.common +3"]
+    end
+    subgraph CAP_L2_05 ["CAP-L2-05 · batch +1"]
+      CAP_L3_05["CAP-L3-05 · batch +1"]
+    end
+    subgraph CAP_L2_07 ["CAP-L2-07 · it.demo.of.common +1"]
+      CAP_L3_07["CAP-L3-07 · it.demo.of.common +1"]
+    end
+  end
+  subgraph CAP_L1_03 ["CAP-L1-03 · it.demo.of.fatturazione +2"]
+    subgraph CAP_L2_02 ["CAP-L2-02 · it.demo.of.fatturazione +2"]
+      CAP_L3_02["CAP-L3-02 · it.demo.of.fatturazione +2"]
+    end
+  end
+  subgraph CAP_L1_04 ["CAP-L1-04 · it.demo.of.clienti +3"]
+    subgraph CAP_L2_04 ["CAP-L2-04 · it.demo.of.clienti +1"]
+      CAP_L3_04["CAP-L3-04 · it.demo.of.clienti +1"]
+    end
+    subgraph CAP_L2_06 ["CAP-L2-06 · it.demo.of.common +1"]
+      CAP_L3_06["CAP-L3-06 · it.demo.of.common +1"]
+    end
+  end
+  CAP_L3_01 -->|1| CAP_L3_02
+  CAP_L3_01 -->|7| CAP_L3_03
+  CAP_L3_01 -->|15| CAP_L3_04
+  CAP_L3_01 -->|19| CAP_L3_06
+  CAP_L3_01 -->|6| CAP_L3_07
+  CAP_L3_01 -->|2| CAP_L3_08
+  CAP_L3_02 -->|41| CAP_L3_01
+  CAP_L3_02 -->|5| CAP_L3_03
+  CAP_L3_02 -->|11| CAP_L3_04
+  CAP_L3_02 -->|17| CAP_L3_06
+  CAP_L3_02 -->|8| CAP_L3_07
+  CAP_L3_03 -->|2| CAP_L3_01
+  CAP_L3_03 -->|19| CAP_L3_02
+  CAP_L3_03 -->|11| CAP_L3_04
+  CAP_L3_03 -->|7| CAP_L3_06
+  CAP_L3_03 -->|5| CAP_L3_07
+  CAP_L3_04 -->|15| CAP_L3_01
+  CAP_L3_04 -->|1| CAP_L3_02
+  CAP_L3_04 -->|3| CAP_L3_03
+  CAP_L3_04 -->|12| CAP_L3_06
+  CAP_L3_04 -->|1| CAP_L3_08
+  CAP_L3_05 -->|2| CAP_L3_03
+  CAP_L3_06 -->|1| CAP_L3_02
+  CAP_L3_07 -->|2| CAP_L3_01
+  CAP_L3_08 -->|2| CAP_L3_01
+  CAP_L3_08 -->|2| CAP_L3_02

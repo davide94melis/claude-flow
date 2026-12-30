@@ -37,3 +37,12 @@ recorded rows are kept, so re-review by hand any file whose content changed.
 | phase0/evidence.ndjson | pending-human-review |  |  |  |
 | phase0/manifest.json | pending-human-review |  |  |  |
 | phase0/proposals.json | pending-human-review |  |  |  |
+| phase6/capabilities.yaml | pending-human-review |  |  |  |
+| phase6/capability-map.csv | pending-human-review |  |  |  |
+| phase6/graph/edges.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.edges.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.frontier.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.nodes.csv | pending-human-review |  |  |  |
+| phase6/graph/nodes.csv | pending-human-review |  |  |  |
+| phase6/service-map.mmd | pending-human-review |  |  |  |
+| phase6/traceability.csv | pending-human-review |  |  |  |

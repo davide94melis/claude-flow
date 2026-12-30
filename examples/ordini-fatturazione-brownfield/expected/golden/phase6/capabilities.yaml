@@ -1,0 +1,277 @@
+schema_version: 1
+layers:
+- scan
+- backend
+missing_layers:
+- db
+- frontend
+- integrations
+not_read:
+- as-is/db/relations.accepted.yaml
+- as-is/int/file-interfaces.csv
+capabilities:
+- id: CAP-L1-01
+  level: 1
+  parent: null
+  children:
+  - CAP-L2-01
+  - CAP-L2-08
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.ordini +2
+  units: 16
+  rules: 33
+- id: CAP-L1-02
+  level: 1
+  parent: null
+  children:
+  - CAP-L2-03
+  - CAP-L2-05
+  - CAP-L2-07
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +6
+  units: 15
+  rules: 26
+- id: CAP-L1-03
+  level: 1
+  parent: null
+  children:
+  - CAP-L2-02
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.fatturazione +2
+  units: 12
+  rules: 39
+- id: CAP-L1-04
+  level: 1
+  parent: null
+  children:
+  - CAP-L2-04
+  - CAP-L2-06
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.clienti +3
+  units: 8
+  rules: 2
+- id: CAP-L2-01
+  level: 2
+  parent: CAP-L1-01
+  children:
+  - CAP-L3-01
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.ordini +2
+  units: 14
+  rules: 33
+- id: CAP-L2-02
+  level: 2
+  parent: CAP-L1-03
+  children:
+  - CAP-L3-02
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.fatturazione +2
+  units: 12
+  rules: 39
+- id: CAP-L2-03
+  level: 2
+  parent: CAP-L1-02
+  children:
+  - CAP-L3-03
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +3
+  units: 9
+  rules: 13
+- id: CAP-L2-04
+  level: 2
+  parent: CAP-L1-04
+  children:
+  - CAP-L3-04
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.clienti +1
+  units: 5
+  rules: 0
+- id: CAP-L2-05
+  level: 2
+  parent: CAP-L1-02
+  children:
+  - CAP-L3-05
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: batch +1
+  units: 4
+  rules: 7
+- id: CAP-L2-06
+  level: 2
+  parent: CAP-L1-04
+  children:
+  - CAP-L3-06
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +1
+  units: 3
+  rules: 2
+- id: CAP-L2-07
+  level: 2
+  parent: CAP-L1-02
+  children:
+  - CAP-L3-07
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +1
+  units: 2
+  rules: 6
+- id: CAP-L2-08
+  level: 2
+  parent: CAP-L1-01
+  children:
+  - CAP-L3-08
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: fe/webapp
+  units: 2
+  rules: 0
+- id: CAP-L3-01
+  level: 3
+  parent: CAP-L2-01
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.ordini +2
+  units: 14
+  rules: 33
+- id: CAP-L3-02
+  level: 3
+  parent: CAP-L2-02
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.fatturazione +2
+  units: 12
+  rules: 39
+- id: CAP-L3-03
+  level: 3
+  parent: CAP-L2-03
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +3
+  units: 9
+  rules: 13
+- id: CAP-L3-04
+  level: 3
+  parent: CAP-L2-04
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.clienti +1
+  units: 5
+  rules: 0
+- id: CAP-L3-05
+  level: 3
+  parent: CAP-L2-05
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: batch +1
+  units: 4
+  rules: 7
+- id: CAP-L3-06
+  level: 3
+  parent: CAP-L2-06
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +1
+  units: 3
+  rules: 2
+- id: CAP-L3-07
+  level: 3
+  parent: CAP-L2-07
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: it.demo.of.common +1
+  units: 2
+  rules: 6
+- id: CAP-L3-08
+  level: 3
+  parent: CAP-L2-08
+  children: []
+  name: null
+  description: null
+  claim: null
+  claim_status: null
+  name_from: null
+  label: fe/webapp
+  units: 2
+  rules: 0
+unassigned_units:
+- F:@of-legacy/be/pom.xml
+- F:@of-legacy/db/ddl/01_tabelle.sql
+- F:@of-legacy/db/plsql/pkg_fatturazione.sql
+- F:@of-legacy/db/seed/01_stati_ordine.sql
+- F:@of-legacy/db/seed/02_clienti.sql
+- F:@of-legacy/fe/webapp/menu.jsp
+unassigned_rules: []
+stale_rules: []
