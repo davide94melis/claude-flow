@@ -11,11 +11,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+from ctx_helpers import DATASET
 from phase6_helpers import MAP, built_copy, capability_of, copy_project, map_rows, run_cli
 from sdlc_asis.capabilities import READ_LAYERS
+from sdlc_asis.db_relations import RELATIONS_PATH, render_relations
 from sdlc_asis.graph import dangling_targets, read_layer
 from sdlc_asis.render_capabilities import render_capabilities
 from sdlc_asis.scan import ScanRefused
+from sdlc_asis.spans import span_sha256
+from sdlc_asis.writer import CLAIM_KEY_ORDER, FACT_KEY_ORDER, append_lines, dumps_line, make_fact
 from test_ctx_phase_outputs import CONTRACTS, missing_exits, undeclared_files
 
 WRITTEN = (
@@ -277,3 +281,57 @@ def test_the_rules_of_the_map_are_the_rules_bridge_writes(built6, tmp_path):
         for line in (root / "as-is/be/rules.jsonl").read_text("utf-8").splitlines() if line.strip()
     }
     assert written and {c["id"] for c in rule_claims(claims_last_rev_strict(root))} == written
+
+
+# -- 04d follow-up: an accepted foreign key on the demo (DP04d-16..19)
+
+_DDL_SOURCE = "@of-legacy/db/ddl/01_tabelle.sql"
+_DDL_FILE = DATASET / "code" / "db" / "ddl" / "01_tabelle.sql"  # the repo at the pin: the span is the one of the blob
+_FK_STATEMENT = "ORDINI.COD_CLI references CLIENTI.ID_CLIENTE; the schema does not declare this foreign key."
+
+
+def _add_demo_relation(root: Path, *, parent_columns: list[str], render: bool) -> None:
+    """Append to the ledger of `root` the claim AS-DBORDINI-001 (ORDINI.COD_CLI to CLIENTI) and its fact, line 82 of
+    the DDL (the column COD_CLI of ORDINI). With `render`, also write as-is/db/relations.accepted.yaml, so that
+    `validate` does not report RELATIONS_STALE."""
+    fact = make_fact(
+        _DDL_SOURCE, "L82", span_sha256(_DDL_FILE, "L82"),
+        extractor="ddl+llm", extractor_version="1", method="static-read", confidence=1.0,
+    )
+    claim = {
+        "id": "AS-DBORDINI-001", "rev": 1, "statement": _FK_STATEMENT, "kind": "design-recovery",
+        "status": "inferred", "evidence": [fact["fact_id"]], "scope": {"tables": ["ORDINI", "CLIENTI"]},
+        "relation": {
+            "table": "ORDINI", "columns": ["COD_CLI"], "parent_table": "CLIENTI", "parent_columns": parent_columns,
+        },
+    }
+    append_lines(root / "as-is/claims.jsonl", [dumps_line(claim, CLAIM_KEY_ORDER)])
+    append_lines(root / "as-is/evidence.ndjson", [dumps_line(fact, FACT_KEY_ORDER)])
+    if render:
+        accepted = root / RELATIONS_PATH
+        accepted.parent.mkdir(parents=True)
+        accepted.write_bytes(render_relations([claim], {fact["fact_id"]: fact}).encode("utf-8"))
+
+
+def test_accepted_foreign_key_is_used_on_the_demo(post_phase3_project, tmp_path):
+    root = copy_project(post_phase3_project, tmp_path / "fk")
+    _add_demo_relation(root, parent_columns=["ID_CLIENTE"], render=True)
+    done = run_cli("capabilities-build", root)
+    assert done.returncode == 0, done.stderr.decode("utf-8")
+    document = yaml.safe_load(_text(root / "as-is/capabilities.yaml"))
+    assert (document["relations_used"], document["relations_skipped"]) == (1, 0)
+    checked = run_cli("validate", root)
+    assert checked.returncode == 0, checked.stdout.decode("utf-8") + checked.stderr.decode("utf-8")
+    assert "OK" in checked.stdout.decode("utf-8")
+
+
+def test_build_refuses_a_malformed_relation_claim_and_writes_nothing(post_phase3_project, tmp_path):
+    root = copy_project(post_phase3_project, tmp_path / "badfk")
+    _add_demo_relation(root, parent_columns=["ID_CLIENTE", "ID_ALTRO"], render=False)  # two parent columns, one column
+    before = _snapshot(root)
+    done = run_cli("capabilities-build", root)
+    err = done.stderr.decode("utf-8")
+    assert done.returncode == 1, err
+    assert "Traceback" not in err and "AS-DBORDINI-001" in err
+    assert not (root / MAP).exists()
+    assert _snapshot(root) == before  # nothing written
