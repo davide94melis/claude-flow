@@ -180,3 +180,44 @@ def test_nested_openings_and_unclosed_scans_are_read_in_linear_time(name):
         assert out.count("\n") == text.count("\n")
         if language == "sql":  # every tuple of an INSERT is shaped in sql
             assert "VALUES (" not in out, (name, language)
+
+
+# Fix round 2: the budget counts the characters the scans read (a memo entry is not the work: a balanced nesting
+# closes every scan and records nothing), and once it is spent the rest of the text is shaped, in EVERY language.
+_STORM_SIZES = (4000, 16000)
+_BUDGET_STORMS = {
+    "openings inside a closed string": lambda n: "INSERT INTO t VALUES ('" + "VALUES (" * n + "Zq1x');",
+    "openings inside an unclosed string": lambda n: "INSERT INTO t VALUES ('" + "VALUES (" * n + "Zq1x",
+    "openings of a tuple that never closes": lambda n: "INSERT INTO t VALUES (" + "VALUES (" * n + "'Zq1x'",
+    "balanced nesting": lambda n: "VALUES (" * n + "'Zq1x'" + ")" * n,
+    "balanced nesting in an INSERT": lambda n: "INSERT INTO t VALUES (" + "VALUES (" * n + "'Zq1x'" + ")" * (n + 1) + ";",
+}
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize("name", list(_BUDGET_STORMS))
+@pytest.mark.parametrize("size", _STORM_SIZES)
+def test_a_storm_of_openings_is_read_in_linear_time_in_every_language(size, name, language):
+    text = _BUDGET_STORMS[name](size)
+    started = time.perf_counter()
+    out = redact(text, language=language).text
+    assert time.perf_counter() - started < 2, (name, size, language)
+    assert "Zq1x" not in out, (name, size, language)
+
+
+# The budget spent in the middle of a text must not leave the tail in clear: the old rule shaped a tuple of a
+# language other than sql only up to the next `"`, so a value with an inner double quote lost its tail to the reader.
+_SPENT_BUDGET = "INSERT INTO t VALUES ('" + "VALUES (" * 16_000 + "');\n"
+_AFTER_THE_BUDGET = (
+    "INSERT INTO t VALUES ('Marco \"Il Rosso\" Bianchi');\n",
+    "INSERT INTO t VALUES (\"Marco\", 'Il Rosso Bianchi');\n",
+    "INSERT INTO t (a, b) VALUES ('Anna', 'Marco \"Il Rosso\" Bianchi'), ('Zq1x \"', 'Marco Bianchi');\n",
+)
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize("tail", _AFTER_THE_BUDGET)
+def test_a_value_after_a_spent_budget_is_shaped_whole_in_every_language(tail, language):
+    out = redact(_SPENT_BUDGET + tail, language=language).text
+    assert not re.search(r"Marco|Rosso|Bianchi|Anna|Zq1x", out), (tail, language)
+    assert out.count("\n") == (_SPENT_BUDGET + tail).count("\n")

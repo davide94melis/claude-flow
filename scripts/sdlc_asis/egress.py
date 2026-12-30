@@ -501,18 +501,20 @@ class _Unresolved:
     carries (and only accepts) an open outcome: a wrong match can then only turn a reading into an
     unresolved one, which is shaped to the end, the safe direction.
 
-    Scans that differ only in depth (the openings inside a string, a statement that opens a string per row) share
-    nothing, so the tables have a budget: past ``limit`` entries no scan starts, the tuple is read as unclosed.
+    Scans that differ only in depth (the openings inside a string, a statement that opens a string per row, a
+    balanced nesting that closes every scan and records nothing) share nothing, so the reads have a budget:
+    ``spent`` counts the characters they read, and past ``limit`` no scan starts (see :func:`_tuple_end`).
     """
 
     standard: dict[int, tuple[str, int]]
     escaped: dict[int, tuple[str, int]]
     limit: int
+    spent: int = 0
 
     @classmethod
     def empty(cls, size: int) -> _Unresolved:
-        """The tables for a text of ``size`` characters: one entry per two characters is far above any real text."""
-        return cls({}, {}, size // 2 + _MIN_SCAN_BUDGET)
+        """The tables for a text of ``size`` characters: four readings of every character is far above any real text."""
+        return cls({}, {}, 4 * size + _MIN_SCAN_BUDGET)
 
 
 _MAX_DEPTH = 1023
@@ -520,7 +522,7 @@ _MIN_SCAN_BUDGET = 10_000
 
 
 def _scan_tuple(
-    text: str, start: int, tokens: re.Pattern[str], outcomes: dict[int, tuple[str, int]], stop_at_semicolon: bool
+    text: str, start: int, tokens: re.Pattern[str], unresolved: _Unresolved, stop_at_semicolon: bool
 ) -> tuple[str, int]:
     """Read the tuple that opens at ``start`` with one quoting convention: ``(kind, offset)``.
 
@@ -529,7 +531,9 @@ def _scan_tuple(
     The outcome is recorded in ``outcomes`` for every point the scan went through; a closed or semicolon
     outcome only when ``stop_at_semicolon`` (the escaped reading, whose scans run on to a far ``;``): the
     standard reading closes each tuple where it is read, so those outcomes are never asked for again.
+    The characters read are added to ``unresolved.spent``.
     """
+    outcomes = unresolved.escaped if stop_at_semicolon else unresolved.standard
     depth = 0
     position = start
     trail: list[tuple[int, bool]] = []
@@ -556,6 +560,7 @@ def _scan_tuple(
             result = known
             break
         trail.append((point, deep))
+    unresolved.spent += (len(text) if token is None else position) - start
     if result is None:
         result = "open", len(text)
     if result[0] == "open" or stop_at_semicolon:
@@ -565,10 +570,12 @@ def _scan_tuple(
     return result
 
 
-def _literal_end(text: str, start: int) -> int:
+def _literal_end(text: str, start: int, unresolved: _Unresolved) -> int:
     """The end of the string literal of the code that holds ``start``: the next ``"`` not preceded by a backslash."""
     found = _UNESCAPED_DQUOTE.search(text, start)
-    return len(text) if found is None else found.start()
+    end = len(text) if found is None else found.start()
+    unresolved.spent += end - start
+    return end
 
 
 def _standard_chain_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tuple[int, bool]:
@@ -579,9 +586,9 @@ def _standard_chain_end(text: str, start: int, sql: bool, unresolved: _Unresolve
     """
     position = start
     while True:
-        kind, end = _scan_tuple(text, position, _SQL_TOKENS[0], unresolved.standard, False)
+        kind, end = _scan_tuple(text, position, _SQL_TOKENS[0], unresolved, False)
         if kind != "closed":
-            return (len(text) if sql else _literal_end(text, position)), False
+            return (len(text) if sql else _literal_end(text, position, unresolved)), False
         following = _NEXT_TUPLE.match(text, end)
         if following is None:
             return end, True
@@ -607,14 +614,16 @@ def _tuple_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tup
       string literal (the next ``"`` not preceded by a backslash) in any other language, and the chain stops.
 
     A scan that finds no end is not repeated from the next tuple (see :class:`_Unresolved`), and one that
-    finds it is consumed, because the whole statement is shaped: the work stays linear.
+    finds it is consumed, because the whole statement is shaped: the work stays linear. Once the budget of
+    characters read is spent, every tuple that is still to be read is shaped to the end of the text, in every
+    language: a literal that ends at the next ``"`` would leave the tail of a value that holds one in clear.
     """
-    if len(unresolved.standard) + len(unresolved.escaped) > unresolved.limit:
-        return (len(text) if sql else _literal_end(text, start)), False, None  # budget spent: shaped to the end
-    kind, standard = _scan_tuple(text, start, _SQL_TOKENS[0], unresolved.standard, False)
+    if unresolved.spent > unresolved.limit:
+        return len(text), False, None  # budget spent: shaped to the end of the text, in every language
+    kind, standard = _scan_tuple(text, start, _SQL_TOKENS[0], unresolved, False)
     if kind == "closed" and "\\'" not in text[start:standard]:
         return standard, True, None
-    escaped_kind, escaped = _scan_tuple(text, start, _SQL_TOKENS[1], unresolved.escaped, True)
+    escaped_kind, escaped = _scan_tuple(text, start, _SQL_TOKENS[1], unresolved, True)
     if escaped_kind == "closed":
         if kind != "closed":
             return escaped, True, None
