@@ -10,6 +10,7 @@ Delimiters are blanked with their content: ``"a//b"`` becomes six spaces.
 The text is scanned once, left to right, by one regular expression per language whose
 alternatives are the openers of a comment or a literal; a match is blanked and the scan goes on
 after it, so a comment marker inside a string, or a quote inside a comment, is never an opener.
+``literal_spans(text, language)`` gives the spans of the literals alone, from the same scan.
 
 Languages and rules (every other language, ``None`` included, comes back unchanged):
 
@@ -180,3 +181,31 @@ def mask(text: str, language: str | None) -> str:
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
+
+
+# The characters a string or character literal opens with, by language: a comment opens with none of them.
+_LITERAL_OPENERS = {
+    "java": "\"'",
+    "jsp": "\"'",
+    "csharp": "\"'",
+    "javascript": "\"'`",
+    "typescript": "\"'`",
+    "sql": "'nNqQ",
+    "shell": "\"'",
+    "crontab": "\"'",
+}
+
+
+def literal_spans(text: str, language: str | None) -> list[tuple[int, int]]:
+    """The ``(start, end)`` of every string or character literal of ``text``, delimiters included.
+
+    The spans come from the scanner of :func:`mask`, so they agree with it to the character: a quote inside a
+    comment opens nothing and a comment marker inside a literal is part of it. Comments are left out, in
+    order and disjoint. A language with no string syntax (``properties``, where quotes are literal), an unknown
+    one and ``None`` give ``[]``.
+    """
+    scanner = _SCANNERS.get(language) if language is not None else None
+    openers = _LITERAL_OPENERS.get(language) if language is not None else None
+    if scanner is None or openers is None:
+        return []
+    return [(start, end) for start, end in _spans(text, *scanner) if text[start] in openers]

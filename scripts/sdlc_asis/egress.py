@@ -67,6 +67,9 @@ other can is discarded (so the statements after a string that ends with a backsl
 may end inside the NEXT statement, past that statement's own ``VALUES (``: every ``VALUES (`` that opens inside the
 span of a closed tuple is read as a tuple start too (R62). Over-shaping is the accepted cost; the scans that find
 no end are never repeated from the next tuple.
+Data written in code that is not an ``INSERT`` enters as shape too (limit (a), ``egress_embedded``): a table of literals
+(``new String[][]{{"Mario","Rossi"},...}``), a flat list of 5 strings or more, a CSV in a literal or a text block, in
+``java``, ``jsp``, ``javascript``, ``typescript``, ``csharp`` and ``json``. Each is one ``VALUES`` span.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
 in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
@@ -80,10 +83,11 @@ a naive ``datetime`` from ``now`` is taken as UTC. Standard library only; it rea
 A data file (extension ``.csv``, ``.tsv``, ``.dat`` or ``.dsv``, R60) never enters a payload body, whatever its
 role: it becomes ``‹VALUES›`` on its first line and empty lines after it (same line count), counted as one
 ``VALUES`` redaction. Behind the shaper there is a second layer: :func:`build_payload` reads every redacted source again
-with the data rule of ``VALUES`` and blocks the payload if a tuple still holds a data literal.
+with the data rule of ``VALUES`` and blocks the payload if a tuple or an embedded block still holds a data literal.
 
-Known limits, on purpose: embedded seed data that is not an ``INSERT ... VALUES`` (a CSV in a text block, an array
-of arrays of names) is not shaped, only the PII and secret detectors apply to it (plan 04). The names in a payload
+Known limits, on purpose: a flat list of single words (``{"Mario","Rossi",...}``) and a table whose rows are calls
+(``List.of("Mario","Rossi")``, ``new String[]{...}``) are not shaped, since nothing tells them from keywords and from
+an ``enum`` with arguments: only the PII and secret detectors apply to them. The names in a payload
 header (``=== <source_file> ===``) are not redacted (the citations map back through them) but are checked,
 ``EMAIL`` excluded since a path may hold ``@``
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
@@ -110,6 +114,13 @@ from datetime import datetime, timezone
 from heapq import heappop, heappush
 from pathlib import Path
 
+from .egress_embedded import (
+    MIN_DATA_DIGITS as _MIN_DATA_DIGITS,
+    MIN_DATA_STRING as _MIN_DATA_STRING,
+    NUMBER as _NUMBER,
+    embedded_spans,
+)
+
 TYPES = ("EMAIL", "IBAN", "CF", "CARD", "PHONE", "SECRET", "VALUES")
 EGRESS_LOG = "as-is/egress-log.jsonl"
 
@@ -122,8 +133,6 @@ _VALUES_PLACEHOLDER = "‹VALUES›"
 _MIN_CARD_DIGITS = 13
 _MAX_CARD_DIGITS = 19
 _MIN_SECRET_LENGTH = 4
-_MIN_DATA_STRING = 4
-_MIN_DATA_DIGITS = 5
 _MAX_PASSES = 5
 
 # `EMAIL` is the DP16 regex behind a lookbehind: a match then always starts where its run of local-part
@@ -225,7 +234,6 @@ _Q_CLOSERS = {"[": "]", "(": ")", "{": "}", "<": ">"}
 _UNESCAPED_DQUOTE = re.compile(r'(?<!\\)"')
 _STRING_LITERAL = re.compile(r"'((?:''|\\.|[^'\\])*)'", re.DOTALL)
 _STRING_LITERAL_STANDARD = re.compile(r"'((?:''|[^'])*)'", re.DOTALL)
-_NUMBER = re.compile(r"(?<![\w.])[0-9][0-9.]*")
 
 
 class EgressBlocked(Exception):
@@ -826,6 +834,7 @@ def _detect(text: str, language: str | None, *, values: bool, skip: frozenset[st
     hits = list(_regex_hits(text, unquoted_allowed, skip))
     if values:
         hits.extend(_values_hits(text, sql=name == "sql"))
+        hits.extend(_Hit(start, end, "VALUES", "") for start, end in embedded_spans(text, name))
     placeholders = [(found.start(), found.end()) for found in _PLACEHOLDER.finditer(text)]
     return _resolve(hits, placeholders)
 
@@ -990,6 +999,7 @@ def build_payload(
         redacted.update(redaction.counts)
         left.update(findings(redaction.text, language=source.language))
         left["VALUES"] += _residual_values(redaction.text, source.language)
+        left["VALUES"] += len(embedded_spans(redaction.text, source.language))
         left.update(hit.kind for hit in _name_hits(source.source_file))
     text = "".join(blocks)
     sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
