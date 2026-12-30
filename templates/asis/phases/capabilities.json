@@ -1,0 +1,15 @@
+{
+  "phase": "capabilities",
+  "number": 6,
+  "skill": "sdlc-asis-capabilities",
+  "slash": "/sdlc-asis-capabilities",
+  "label": "fase 6 as-is",
+  "commands": [
+    "validate"
+  ],
+  "work_dir": "as-is/.work/capabilities/",
+  "entry": [],
+  "exit": [],
+  "gate": false,
+  "graph_layer": "capabilities"
+}
