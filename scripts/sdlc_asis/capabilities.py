@@ -15,7 +15,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from .communities import (
@@ -26,7 +26,7 @@ from .communities import (
     parse_cap_id,
     three_levels,
 )
-from .graph import LAYER_ORDER, NODE_KINDS, Edge, Node, file_node_id, read_layer
+from .graph import LAYER_ORDER, NODE_KINDS, Edge, Node, _edge_rank, _fill, file_node_id, read_layer
 from .ledger import read_jsonl
 from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev
 from .spans import split_repo_source
@@ -59,7 +59,11 @@ class MapRow:
 
 @dataclass(frozen=True)
 class GraphUnion:
-    """What ``graph.merge_layers`` would write with the ``READ_LAYERS`` only."""
+    """What ``graph.merge_layers`` would write with the ``READ_LAYERS`` only.
+
+    The fusion uses the private helpers of ``graph.py`` (``_fill``, ``_edge_rank``), so it stays equal to
+    ``merge_layers`` if that rule changes.
+    """
 
     nodes: dict[str, Node]
     edges: tuple[Edge, ...]
@@ -68,23 +72,6 @@ class GraphUnion:
 
 
 # -- the union of the layers ----------------------------------------------------
-
-
-def _empty(value: object) -> bool:
-    return value is None or value == ""
-
-
-def _fill(winner: Node, other: Node) -> Node:
-    changes = {
-        field: getattr(other, field)
-        for field in ("kind", "name", "repo", "path", "line", "loc")
-        if _empty(getattr(winner, field)) and not _empty(getattr(other, field))
-    }
-    return replace(winner, **changes) if changes else winner
-
-
-def _edge_rank(edge: Edge) -> tuple:
-    return (-float(edge.confidence), edge.evidence)
 
 
 def read_union(asis_dir: Path) -> GraphUnion:
