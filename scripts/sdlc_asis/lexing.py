@@ -155,6 +155,25 @@ def _spans(text: str, pattern: re.Pattern[str], end_of: _EndOf | None) -> list[t
         pos = end
 
 
+def _scan(text: str, language: str | None) -> list[tuple[int, int]] | None:
+    """The comment and literal spans of ``text``, or ``None`` for a language with no scanner."""
+    scanner = _SCANNERS.get(language) if language is not None else None
+    return None if scanner is None else _spans(text, *scanner)
+
+
+def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+    """``text`` with each span replaced by spaces, line breaks kept."""
+    parts: list[str] = []
+    pos = 0
+    for start, end in spans:
+        parts.append(text[pos:start])
+        piece = text[start:end]
+        parts.append(_NOT_A_BREAK.sub(" ", piece) if "\n" in piece or "\r" in piece else " " * (end - start))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def mask(text: str, language: str | None) -> str:
     """``text`` with comments and string/character literals replaced by spaces.
 
@@ -167,33 +186,17 @@ def mask(text: str, language: str | None) -> str:
         language: ``java``, ``csharp``, ``javascript``, ``typescript``, ``jsp``, ``sql``, ``shell``,
             ``crontab`` or ``properties``; anything else, ``None`` included, returns ``text`` unchanged.
     """
-    scanner = _SCANNERS.get(language) if language is not None else None
-    if scanner is None:
-        return text
-    spans = _spans(text, *scanner)
-    if not spans:
-        return text
-    parts: list[str] = []
-    pos = 0
-    for start, end in spans:
-        parts.append(text[pos:start])
-        parts.append(_NOT_A_BREAK.sub(" ", text[start:end]))
-        pos = end
-    parts.append(text[pos:])
-    return "".join(parts)
+    spans = _scan(text, language)
+    return _blank(text, spans) if spans else text
 
 
-# The characters a string or character literal opens with, by language: a comment opens with none of them.
-_LITERAL_OPENERS = {
-    "java": "\"'",
-    "jsp": "\"'",
-    "csharp": "\"'",
-    "javascript": "\"'`",
-    "typescript": "\"'`",
-    "sql": "'nNqQ",
-    "shell": "\"'",
-    "crontab": "\"'",
-}
+# A comment opens with one of these, and a string or character literal (`"`, `'`, a backtick, SQL `q'`) with none of
+# them: the spans of a scan that do not start so are the literals, in every language.
+_COMMENT_START = re.compile(r"//|/\*|--|#|!|<%--|<!--")
+
+
+def _literals(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    return [span for span in spans if _COMMENT_START.match(text, span[0]) is None]
 
 
 def literal_spans(text: str, language: str | None) -> list[tuple[int, int]]:
@@ -204,8 +207,13 @@ def literal_spans(text: str, language: str | None) -> list[tuple[int, int]]:
     order and disjoint. A language with no string syntax (``properties``, where quotes are literal), an unknown
     one and ``None`` give ``[]``.
     """
-    scanner = _SCANNERS.get(language) if language is not None else None
-    openers = _LITERAL_OPENERS.get(language) if language is not None else None
-    if scanner is None or openers is None:
-        return []
-    return [(start, end) for start, end in _spans(text, *scanner) if text[start] in openers]
+    spans = _scan(text, language)
+    return _literals(text, spans) if spans else []
+
+
+def mask_with_literals(text: str, language: str | None) -> tuple[str, list[tuple[int, int]]]:
+    """``(mask(text, language), literal_spans(text, language))`` from ONE scan of ``text``."""
+    spans = _scan(text, language)
+    if not spans:
+        return text, []
+    return _blank(text, spans), _literals(text, spans)

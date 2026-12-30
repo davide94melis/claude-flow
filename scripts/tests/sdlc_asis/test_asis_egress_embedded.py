@@ -95,6 +95,45 @@ def test_literal_spans_of_an_unknown_language_or_one_with_no_string_syntax_are_e
     assert literal_spans('a = "b" # "c"\n', language) == []
 
 
+_LEXED = {
+    "java": 'String a = "x"; // "no"\n/* \'no\' */ char c = \'y\'; String t = """\n  z "q" \n  """;\n',
+    "jsp": '<%-- "x" --%><% String a = "y"; %><!-- "z" --> \'e',
+    "javascript": "const t = `a ${b + `c`} d`; // `no`\nlet s = 'x';\n",
+    "typescript": 'let a: string = "x"; /* "no" */\n',
+    "csharp": 'var a = "x"; // "no"\n',
+    "sql": "select 'a', q'[it's]' from t -- 'b'\n",
+    "shell": "echo 'a' # 'no'\necho \"b\"\n",
+    "crontab": "0 * * * * echo 'a' # 'no'\n",
+    "properties": "a=\"b\" # c\n! d\n",
+}
+
+
+@pytest.mark.parametrize("language", list(_LEXED))
+def test_the_masked_text_and_the_literals_come_from_one_pass_and_agree_with_the_two_functions(language):
+    from sdlc_asis.lexing import mask, mask_with_literals
+
+    text = _LEXED[language]
+    assert mask_with_literals(text, language) == (mask(text, language), literal_spans(text, language))
+
+
+@pytest.mark.parametrize("language", [None, "cobol", "json", ""])
+def test_the_one_pass_helper_leaves_an_unknown_language_alone(language):
+    from sdlc_asis.lexing import mask_with_literals
+
+    assert mask_with_literals('a = "b"\n', language) == ('a = "b"\n', [])
+
+
+def test_embedded_spans_lexes_the_text_once(monkeypatch):
+    from sdlc_asis import lexing
+
+    calls = []
+    real = lexing._spans
+    monkeypatch.setattr(lexing, "_spans", lambda *args: calls.append(1) or real(*args))
+    text = 'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna","Verdi"}};\n'
+    assert len(embedded_spans(text, "java")) == 1
+    assert len(calls) == 1
+
+
 # ---------------------------------------------------------------------------
 # what is shaped: tables, flat lists, CSV
 # ---------------------------------------------------------------------------
@@ -260,7 +299,6 @@ def test_code_that_looks_a_little_like_data_is_kept(text):
     "text",
     [
         'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"}};\n',  # two rows
-        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi","Roma"},{"Anna","Verdi"}};\n',  # rows of different size
         'String[][] T = {{"Mario"},{"Luigi"},{"Anna"}};\n',  # rows of one element
         'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna",x}};\n',  # a row that is not all literals
         'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},"Anna"};\n',  # a child that is not a group
@@ -340,6 +378,157 @@ def test_a_literal_with_csv_rows_inside_a_table_is_shaped_with_it():
 def test_the_language_is_read_in_any_case():
     text = 'String[] T = {"Mario Rossi","Luigi Bianchi","Anna Verdi","Carla Neri","Ugo Bassi"};\n'
     assert embedded_spans(text, "JAVA") == embedded_spans(text, "java") != []
+
+
+# ---------------------------------------------------------------------------
+# fix round 1 (R04a-105): rows that are irregular or nested, maps of names, paths and versions are code
+# ---------------------------------------------------------------------------
+
+_PEOPLE_JSON = (
+    '[{"name": "Mario Rossi", "address": {"city": "Roma", "zip": "00100"}, "tags": ["a", "b"]},\n'
+    ' {"name": "Luigi Bianchi", "address": {"city": "Milano", "zip": "20100"}, "tags": []},\n'
+    ' {"name": "Anna Verdi", "address": {"city": "Torino", "zip": "10100"}, "tags": ["c"]}]\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("java", 'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna","Verdi"},{"Carla","Neri","x"}};\n'),
+        ("java", 'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna","Verdi"},{"Carla"}};\n'),  # 3 rows of 4
+        ("java", 'String[][] T = {{"Mario","Rossi","Roma"},{"Luigi","Bianchi"},{"Anna","Verdi"}};\n'),  # sizes 3, 2, 2
+        ("java", 'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna","Verdi"},{"Carla","Neri"},"x","y"};\n'),  # 4 of 6
+        ("java", 'String[][] T = {{"Mario",{"a","b"}},{"Luigi",{"c","d"}},{"Anna",{"e","f"}}};\n'),  # a group inside a row
+        ("json", _PEOPLE_JSON),
+        (
+            "javascript",
+            "const p = [{name: 'Mario Rossi', address: {city: 'Roma'}, tags: ['a', 'b']}, "
+            "{name: 'Luigi Bianchi', address: {city: 'Milano'}, tags: []}, "
+            "{name: 'Anna Verdi', address: {city: 'Torino'}, tags: ['c']}];\n",
+        ),
+    ],
+)
+def test_rows_that_differ_in_size_or_hold_nested_literals_leave_as_shape(language, text):
+    _assert_shaped(text, language)
+
+
+def test_a_nested_record_array_keeps_its_line_count_and_is_one_span():
+    spans = embedded_spans(_PEOPLE_JSON, "json")
+    assert len(spans) == 1 and _PEOPLE_JSON[spans[0][0]] == "[" and _PEOPLE_JSON[spans[0][1] - 1] == "]"
+    _assert_shaped(_PEOPLE_JSON, "json", "‹VALUES›" + "\n" * 2 + "\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna","Verdi"},"x","y"};\n',  # 3 rows of 5: under 2/3
+        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna",f()}};\n',  # a leaf that is a call
+        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"},{"Anna",{"b",f()}}};\n',  # ... one level down
+        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"],{"Anna","Verdi"}};\n',  # a `]` closes a `{` in one row
+        'String[][] T = {{"Mario","Rossi",{"a",{"b",{"c",{"d",{"e","x"}}}}}},{"Luigi","Bianchi"},{"Anna","Verdi"}};\n',  # too deep
+        '[{"n": "Mario Rossi", "a": {"c": f()}}, {"n": "Luigi Bianchi", "a": {"c": 1}}, {"n": "Anna Verdi", "a": {"c": 2}}]\n',
+    ],
+)
+def test_irregular_rows_that_are_not_literals_all_the_way_down_are_kept(text):
+    _assert_intact(text, "java")
+
+
+_OWNERS = (
+    'const owners = {"c1": "Mario Rossi", "c2": "Luigi Bianchi", "c3": "Anna Verdi", "c4": "Carla Neri", "c5": "Ugo Bassi"};\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("javascript", _OWNERS),
+        ("json", '{"c1": "Mario Rossi", "c2": "Luigi Bianchi", "c3": "Anna Verdi", "c4": "Carla Neri", "c5": "Ugo Bassi"}\n'),
+        ("javascript", "const o = {c1: 'Mario Rossi', c2: 'Luigi Bianchi', c3: 'Anna Verdi', c4: 'Carla Neri', c5: 'Ugo Bassi'};\n"),
+        ("typescript", 'const o: Record<string, string> = {a: "Mario Rossi", b: "x", c: "Luigi Bianchi", d: "y", e: "Anna Verdi"};\n'),
+    ],
+)
+def test_an_object_that_maps_keys_to_names_leaves_as_shape(language, text):
+    _assert_shaped(text, language)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"c1": "Mario Rossi", "c2": "Luigi Bianchi", "c3": "Anna Verdi", "c4": "Carla Neri"}\n',  # four pairs
+        '{"c1": "Mario Rossi", "c2": "Luigi Bianchi", "c3": 12, "c4": "Anna Verdi", "c5": "Carla Neri"}\n',  # a number
+        '{"c1": "Mario Rossi", "c2": "Luigi Bianchi", "c3": "Anna", "c4": "Carla", "c5": "Ugo"}\n',  # two with a space
+        '{"it": "Italiano", "en": "Inglese", "fr": "Francese", "de": "Tedesco", "es": "Spagnolo"}\n',  # single words
+        '{"a": "CUSTOMER_ID", "b": "FIRST_NAME", "c": "dtInserimento", "d": "customer.id", "e": "LAST_NAME"}\n',
+    ],
+)
+def test_an_object_of_strings_that_does_not_meet_the_rule_is_kept(text):
+    _assert_intact(text, "json")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'http.antMatchers("/api/v1/public/**", "/api/v1/auth/**", "/swagger-ui/**", "/v3/api-docs/**", "/actuator/health");\n',
+        '@RequestMapping({"/api/v1/customers", "/api/v1/customers/{id}", "/api/v1/orders", "/api/v1/orders/{id}", "/x/y"})\n',
+        'List<String> C = List.of("UTF-8", "ISO-8859-1", "US-ASCII", "UTF-16", "windows-1252");\n',
+        'String[] M = {"image/png", "image/jpeg", "application/pdf", "text/plain", "application/vnd.ms-excel"};\n',
+        '{"compilerOptions": {"lib": ["es2015", "es2017", "dom", "dom.iterable", "esnext"]}}\n',
+        'String[] M = {"COL_1","COL_2","COL_3","COL_4","COL_5"};\n',
+        'String[] M = {"01","02","03","04","05","06"};\n',
+        'String[] M = {"v1.0","v2.0","v3.0","v4.0","v5.0"};\n',
+        'String[] M = {"Mario1","Rossi2","Luigi3","Bianchi4","Anna5"};\n',  # a digit is not a space
+        'String[][] T = {{"/customers","v1.0"},{"/orders","v2.0"},{"/items","v3.0"}};\n',
+        'String[][] T = {{"UTF-8","en-US"},{"ISO-8859-1","it-IT"},{"windows-1252","fr-FR"}};\n',
+        'String[][] T = {{"es2015","8.5"},{"es2017","9.1"},{"RCP8.5","RCP2.6"}};\n',
+        'String[][] T = {{"http://a.it","12:30"},{"https://b.it","13:30"},{"ftp://c.it","14:30"}};\n',
+    ],
+)
+def test_paths_charsets_mime_types_and_versions_are_code(text):
+    _assert_intact(text, "java")
+
+
+def test_a_name_with_a_slash_but_also_a_space_is_still_data():
+    text = 'String[] N = {"Mario Rossi / Roma","Luigi Bianchi / Milano","Anna Verdi / Torino","Carla Neri","Ugo Bassi"};\n'
+    _assert_shaped(text, "java")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'String c = "Mario,Rossi\\n" + "Luigi,Bianchi\\n" + "Anna,Verdi\\n" + "Carla,Neri\\n";\n',  # concatenated literals
+        'sb.append("Mario,Rossi\\n"); sb.append("Luigi,Bianchi\\n"); sb.append("Anna,Verdi\\n");\n',
+        '@CsvSource({"Mario,Rossi,Roma","Luigi,Bianchi,Milano","Anna,Verdi,Torino","Carla,Neri,Pisa","Ugo,Bassi,Bari"})\n',
+        'String[] N = {"Mario Rossi","Luigi Bianchi","Anna Verdi","Carla Neri"};\n',  # fewer than 5
+        'String[][] T = {{"Mario","Rossi"},{"Luigi","Bianchi"}};\n',  # two rows
+        'Object[][] T = {new Object[]{"Mario","Rossi"}, new Object[]{"Luigi","Bianchi"}, new Object[]{"Anna","Verdi"}};\n',
+    ],
+)
+def test_the_limits_listed_in_the_docstring_stay_as_they_are(text):
+    _assert_intact(text, "java")
+
+
+@pytest.mark.parametrize("language", ["python", "kotlin", "go", "php"])
+def test_the_languages_that_are_not_read_leave_their_tables_alone(language):
+    text = '[["Mario", "Rossi"], ["Luigi", "Bianchi"], ["Anna", "Verdi"]]\n'
+    assert embedded_spans(text, language) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'String h = """\n    Usage: run, then wait\n    Options: a, b\n    Notes: see, below\n    """;\n',
+        'String q = "SELECT c.id, c.name\\nFROM customer c, orders o\\nORDER BY c.name, c.id";\n',
+    ],
+)
+def test_three_lines_of_prose_or_sql_with_one_comma_each_are_reduced_as_a_known_cost(text):
+    assert len(embedded_spans(text, "java")) == 1
+
+
+def test_the_known_limits_are_in_the_docstring():
+    doc = egress.__doc__ or ""
+    for phrase in ("Known limits", "@CsvSource", "sb.append", "concatenated", "Python", "Kotlin", "fewer than 5", "two rows"):
+        assert phrase in doc, phrase
+    assert "rule C" in (egress_embedded.__doc__ or "")
 
 
 # ---------------------------------------------------------------------------
@@ -451,3 +640,35 @@ def test_a_long_table_is_read_once():
     spans = embedded_spans(text, "java")
     assert time.perf_counter() - started < 2
     assert spans == [(len("String[][] T = "), len(text) - 2)]
+
+
+def _best_of(function, text: str, rounds: int = 3) -> float:
+    best = float("inf")
+    for _ in range(rounds):
+        started = time.perf_counter()
+        function(text)
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+_RATIO_SHAPES = {
+    "open braces": lambda n: "{" * n,
+    "string pairs": lambda n: '","' * n,
+    "nested groups of csv literals": lambda n: '{"a,b\nMario,Rossi\nc,d\n",' * (n // 8),
+    "table rows without end": lambda n: '{{"Mario","Rossi"},' * (n // 6),
+    "nested records without end": lambda n: '[{"n": "Mario Rossi", "a": {"c": ["x"]}},' * (n // 20),
+}
+
+
+@pytest.mark.parametrize("name", list(_RATIO_SHAPES))
+@pytest.mark.parametrize("language", ["java", "javascript"])
+def test_four_times_the_hostile_input_costs_less_than_eight_times(name, language):
+    # R04a-105: a ratio, not an absolute bound; a quadratic reading would give about 16
+    shape = _RATIO_SHAPES[name]
+
+    def read(text: str) -> None:
+        embedded_spans(text, language)
+
+    small = _best_of(read, shape(100_000))
+    large = _best_of(read, shape(400_000))
+    assert large < 8 * max(small, 0.01), (name, language, small, large)

@@ -67,9 +67,10 @@ other can is discarded (so the statements after a string that ends with a backsl
 may end inside the NEXT statement, past that statement's own ``VALUES (``: every ``VALUES (`` that opens inside the
 span of a closed tuple is read as a tuple start too (R62). Over-shaping is the accepted cost; the scans that find
 no end are never repeated from the next tuple.
-Data written in code that is not an ``INSERT`` enters as shape too (limit (a), ``egress_embedded``): a table of literals
-(``new String[][]{{"Mario","Rossi"},...}``), a flat list of 5 strings or more, a CSV in a literal or a text block, in
-``java``, ``jsp``, ``javascript``, ``typescript``, ``csharp`` and ``json``. Each is one ``VALUES`` span.
+Data written in code that is not an ``INSERT`` enters as shape too (limit (a), ``egress_embedded``, in ``java``, ``jsp``,
+``javascript``, ``typescript``, ``csharp`` and ``json``), each as one ``VALUES`` span: a table of 3 rows of literals or more,
+nested or of different lengths (``new String[][]{{"Mario","Rossi"},...}``, an array of JSON records); a list of 5 strings or
+more, or an object of 5 ``key: string`` pairs, 3 of them with a space and not code; a CSV of 3 rows in a literal or a text block.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
 in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
@@ -85,9 +86,12 @@ role: it becomes ``‹VALUES›`` on its first line and empty lines after it (sa
 ``VALUES`` redaction. Behind the shaper there is a second layer: :func:`build_payload` reads every redacted source again
 with the data rule of ``VALUES`` and blocks the payload if a tuple or an embedded block still holds a data literal.
 
-Known limits, on purpose: a flat list of single words (``{"Mario","Rossi",...}``) and a table whose rows are calls
-(``List.of("Mario","Rossi")``, ``new String[]{...}``) are not shaped, since nothing tells them from keywords and from
-an ``enum`` with arguments: only the PII and secret detectors apply to them. The names in a payload
+Known limits, on purpose: a flat list of single words (``{"Mario","Rossi",...}``, an ``@CsvSource`` of single-word rows), a
+list of fewer than 5 items, a table of two rows and a table whose rows are calls (``List.of("Mario","Rossi")``,
+``new String[]{...}``: an ``enum`` with arguments looks the same) are not shaped; nor is a CSV built from concatenated literals
+(one row each) or from one ``sb.append`` per row, nor a source in a language that is not read (Python, Kotlin, Go, PHP):
+only the PII and secret detectors apply to them. A string that looks like code (an identifier, a path, kebab-case, a version)
+is no datum; a CSV rule (C) also reduces 3 lines of prose or SQL with one comma each, an accepted cost. The names in a payload
 header (``=== <source_file> ===``) are not redacted (the citations map back through them) but are checked,
 ``EMAIL`` excluded since a path may hold ``@``
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
@@ -187,7 +191,8 @@ _GET_CONNECTION = re.compile(rf"getConnection\s*\({_CALL_ARGUMENT},{_CALL_ARGUME
 # `jdbc:oracle:thin:scott/tiger@host`: the part between `/` and `@` is the password.
 _JDBC_CREDENTIAL = re.compile(r"""jdbc:\w+:\w+:[^/@\s"'\\:]+/(?P<v>[^@\s"'\\]+)@""", re.IGNORECASE)
 # `${db.password:changeme}`: a Spring placeholder with a default; the key is checked for a keyword in code.
-_PLACEHOLDER_DEFAULT = re.compile(r"""\$\{(?P<k>[^}:\s]*):(?!\$\{)(?P<v>[^}\s]+)\}""")
+_KEY_END = re.compile(r"[}:\s]")
+_VALUE_END = re.compile(r"[}\s]")
 _PASSWORD_AUTHENTICATION_NAME = "passwordauthentication"
 _QUOTED_VALUE = re.compile(r"""(?P<q>["'])(?P<v>(?:\\.|(?!(?P=q))[^\\\n])*)(?P=q)""")
 _ESCAPED_VALUE = re.compile(r"""\\(?P<q>["'])(?P<v>(?:(?!\\(?P=q))[^\n])*)\\(?P=q)""")
@@ -441,6 +446,38 @@ def _is_password_authentication(text: str, start: int, end: int) -> bool:
     return text[start:end].lower() == _PASSWORD_AUTHENTICATION_NAME
 
 
+def _next_match(pattern: re.Pattern[str], text: str) -> Callable[[int], int]:
+    """A function: where ``pattern`` first matches from a position (``len(text)``: nowhere); an answer holds up to itself."""
+    memo = [0, -1]  # [asked from, found at]
+
+    def first(position: int) -> int:
+        if not memo[0] <= position <= memo[1]:
+            found = pattern.search(text, position)
+            memo[:] = position, found.start() if found else len(text)
+        return memo[1]
+
+    return first
+
+
+def _placeholder_defaults(text: str) -> Iterator[tuple[str, int, int]]:
+    r"""``(key, start, end)`` of the default of each ``${key:default}``, in linear time.
+
+    It finds what ``\$\{(?P<k>[^}:\s]*):(?!\$\{)(?P<v>[^}\s]+)\}`` finds, but that regex reads the key of every ``${`` of a
+    run of them to its end. The key ends at the first ``}``, ``:`` or space, and so does that of every ``${`` before it.
+    """
+    key_end, value_end = _next_match(_KEY_END, text), _next_match(_VALUE_END, text)
+    position = 0
+    while (start := text.find("${", position)) >= 0:
+        stop = key_end(start + 2)
+        if stop < len(text) and text[stop] == ":" and not text.startswith("${", stop + 1):
+            end = value_end(stop + 1)
+            if stop + 1 < end < len(text) and text[end] == "}":
+                yield text[start + 2:stop], stop + 1, end
+                position = end + 1
+                continue
+        position = stop  # the other `${` before `stop` end their key there too, so they match as little
+
+
 def _call_hits(text: str) -> Iterator[_Hit]:
     """The credentials that sit at a known argument position of a call, or inside a JDBC URL or a ``${key:default}``.
 
@@ -454,9 +491,9 @@ def _call_hits(text: str) -> Iterator[_Hit]:
                 yield _Hit(found.start("v"), found.end("v"), "SECRET", found.group("v"))
     for found in _JDBC_CREDENTIAL.finditer(text):
         yield _Hit(found.start("v"), found.end("v"), "SECRET", found.group("v"))
-    for found in _PLACEHOLDER_DEFAULT.finditer(text):
-        if len(found.group("v")) >= _MIN_SECRET_LENGTH and _SECRET_KEYWORD.search(found.group("k")):
-            yield _Hit(found.start("v"), found.end("v"), "SECRET", found.group("v"))
+    for key, begin, end in _placeholder_defaults(text):
+        if end - begin >= _MIN_SECRET_LENGTH and _SECRET_KEYWORD.search(key):
+            yield _Hit(begin, end, "SECRET", text[begin:end])
 
 
 def _secret_hits(text: str, unquoted_allowed: bool) -> Iterator[_Hit]:

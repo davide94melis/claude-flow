@@ -1334,3 +1334,60 @@ def test_a_data_extension_file_keeps_its_line_count_without_a_final_newline_and_
 def test_a_name_that_only_looks_like_a_data_extension_is_read_as_code(tmp_path):
     payload, _ = _build(tmp_path, [PayloadSource("@a/Csv.java", "class Csv {}\n", "code", "java")])
     assert "class Csv" in payload.text
+
+
+# ---------------------------------------------------------------------------
+# `${key:default}` is read in linear time (R04a-105, item 7)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_BEFORE = re.compile(r"""\$\{(?P<k>[^}:\s]*):(?!\$\{)(?P<v>[^}\s]+)\}""")  # the regex the reader replaced
+
+
+def test_the_placeholder_defaults_read_are_those_of_the_regex_they_replaced():
+    rng = random.Random(105)
+    pieces = ["${", "${", "}", ":", ":", " ", "a", "password", "x", "pw12", "\n", "$", "{", "token", "${db.password:"]
+    for _ in range(4000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 26)))
+        before = [(found.group("k"), *found.span("v")) for found in _DEFAULT_BEFORE.finditer(text)]
+        assert list(egress._placeholder_defaults(text)) == before, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["x = ${db.password:changeme}\n", "a=${a${db.password:pw12}\n", "${:abcd} ${db.token:zzzz} ${x:y}", "${a:${b:c}}"],
+)
+def test_the_secret_defaults_of_normal_text_are_found_as_before(text):
+    assert list(egress._placeholder_defaults(text)) == [
+        (found.group("k"), *found.span("v")) for found in _DEFAULT_BEFORE.finditer(text)
+    ]
+    assert ("changeme" in text or "pw12" in text or "zzzz" in text) == ("SECRET" in redact(text).counts)
+
+
+_OPENINGS = {
+    "backtick and opening": lambda n: "`${" * (n // 3),
+    "key and colon": lambda n: "${a:b" * (n // 5),
+    "keys only": lambda n: "${a" * (n // 3),
+    "colons": lambda n: "${a:" * (n // 4),
+}
+
+
+def test_a_long_run_of_template_openings_is_redacted_in_linear_time():
+    text = "`${" * 40_000  # 120 KB, 37 s before
+    for language in (None, "javascript", "java"):
+        started = time.perf_counter()
+        redact(text, language=language)
+        assert time.perf_counter() - started < 2, language
+
+
+@pytest.mark.parametrize("name", list(_OPENINGS))
+def test_four_times_the_template_openings_costs_less_than_eight_times(name):
+    def best(size: int) -> float:
+        text = _OPENINGS[name](size)
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            list(egress._call_hits(text))
+            times.append(time.perf_counter() - started)
+        return min(times)
+
+    assert best(400_000) < 8 * max(best(100_000), 0.01), name
