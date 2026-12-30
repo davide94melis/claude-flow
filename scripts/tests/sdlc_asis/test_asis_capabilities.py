@@ -164,6 +164,8 @@ def test_rules_are_live_design_recovery_claims_with_given():
         "AS-3": {"id": "AS-3", "kind": "design-recovery", "status": "refuted", "behavior": {"given": "g"}},
         "AS-CAP-001": {"id": "AS-CAP-001", "kind": "design-recovery", "status": "inferred"},
         "AS-4": {"id": "AS-4", "kind": "declared", "status": "declared", "behavior": {"given": "g"}},
+        "AS-5": {"id": "AS-5", "kind": "design-recovery", "status": "inferred", "behavior": {}},
+        "AS-6": {"id": "AS-6", "kind": "design-recovery", "status": "inferred", "behavior": {"given": 3}},
     }
     assert [c["id"] for c in rule_claims(claims)] == ["AS-1", "AS-2"]
 

@@ -265,3 +265,15 @@ def test_build_refreshes_the_manifest_once_with_the_extractor_version(post_phase
     manifest = json.loads((root / "as-is/manifest.json").read_bytes().decode("utf-8"))
     assert manifest["extractor_versions"]["louvain"] == "1.0" and manifest["card_hashes"]["as-is/capabilities.yaml"]
 
+
+def test_the_rules_of_the_map_are_the_rules_bridge_writes(built6, tmp_path):
+    from sdlc_asis import bridge
+    from sdlc_asis.capabilities import claims_last_rev_strict, rule_claims
+
+    root = copy_project(built6, tmp_path / "rules")
+    bridge.render_rules(root)
+    written = {
+        json.loads(line)["id"]
+        for line in (root / "as-is/be/rules.jsonl").read_text("utf-8").splitlines() if line.strip()
+    }
+    assert written and {c["id"] for c in rule_claims(claims_last_rev_strict(root))} == written

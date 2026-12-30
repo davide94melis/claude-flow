@@ -189,3 +189,43 @@ def test_guarded_declared_copy_redacts_like_the_phase_3_original(tmp_path):
     assert "example.com" not in "".join(out["phase6"])
     assert out["phase3-log"]["prompt"] == "backend-rules:declared"
     assert out["phase6-log"]["prompt"] == bc.DECLARED_PROMPT
+
+
+# -- final wave
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess
+
+    done = subprocess.run(
+        ["git", "-c", "user.email=t@example.org", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
+        cwd=repo, capture_output=True, check=True,
+    )
+    return done.stdout.decode("utf-8").strip()
+
+
+def test_a_personal_datum_in_a_purchased_file_never_reaches_the_payload(built6, tmp_path):
+    """Invariant 3 end to end: a new commit in the copy of the code repo with an e-mail address in a selected file, the
+    pin of the copy moved to it, then ``prepare``: the address is in no payload and no ``args.json``, and the egress
+    log records an EMAIL redaction."""
+    root = copy_project(built6, tmp_path)
+    repo = root.parent / "of-legacy"
+    target = repo / "be/src/main/java/it/demo/of/ordini/OrderValidator.java"
+    old_pin = _git(repo, "rev-parse", "HEAD")
+    target.write_bytes(target.read_bytes() + b"\n// contact: mario.rossi@example.com\n")
+    _git(repo, "add", "--", target.relative_to(repo).as_posix())
+    _git(repo, "commit", "-q", "-m", "contact line", "--", target.relative_to(repo).as_posix())
+    new_pin = _git(repo, "rev-parse", "HEAD")
+    assert new_pin != old_pin
+    for rel in ("as-is/discovery/landscape.yaml", "as-is/manifest.json"):
+        path = root / rel
+        path.write_bytes(path.read_bytes().replace(old_pin.encode(), new_pin.encode()))
+    before = (root / EGRESS_LOG).read_text("utf-8").splitlines()
+    bc.prepare(root, now=lambda: AT)
+    work = root / "as-is/.work/capabilities"
+    payloads = list(work.glob("*.payload.md"))
+    assert payloads and any("OrderValidator.java" in p.read_text("utf-8") for p in payloads)
+    for path in [*payloads, work / "args.json"]:
+        assert "mario.rossi@example.com" not in path.read_text("utf-8"), path.name
+    added = [json.loads(line) for line in (root / EGRESS_LOG).read_text("utf-8").splitlines()[len(before):]]
+    assert sum(line["redactions"].get("EMAIL", 0) for line in added if line["prompt"] == bc.PROMPT_NAME) >= 1

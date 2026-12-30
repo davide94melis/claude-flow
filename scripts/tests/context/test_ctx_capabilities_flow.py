@@ -206,6 +206,17 @@ def test_apply_after_the_scan_layer_is_removed_exits_1_without_a_traceback(built
     assert "Traceback" not in _err(done) and "error: " in _err(done) and "scan" in _err(done)
 
 
+def test_a_second_build_after_a_name_keeps_the_map_and_the_name(flow6, tmp_path):
+    root, cap_id, _outputs = flow6
+    again = copy_project(root, tmp_path)
+    done = run_cli("capabilities-build", again)
+    assert done.returncode == 0, _out(done) + _err(done)
+    assert (again / "as-is/capability-map.csv").read_bytes() == (root / "as-is/capability-map.csv").read_bytes()
+    document = yaml.safe_load((again / "as-is/capabilities.yaml").read_text("utf-8"))
+    cap = next(c for c in document["capabilities"] if c["id"] == cap_id)
+    assert cap["name"] == NAME and cap["claim"] == "AS-CAP-001"
+    nodes, _ = read_layer(again / "as-is", "capabilities")
+    assert next(n for n in nodes if n.id == cap_id).name == NAME
 
 
 def test_trees_with_no_id_is_a_usage_error_naming_capability_ids(built6, tmp_path):
