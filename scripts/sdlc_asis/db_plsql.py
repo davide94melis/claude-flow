@@ -26,10 +26,10 @@
   rules; ``NULL;``, ``RAISE;``, ``RETURN;``, ``COMMIT;``, ``ROLLBACK;``, ``EXIT;``, ``CONTINUE;``, ``END;`` and the
   other keywords never are. A function without arguments inside an expression (``x := GET_N;``, ``RETURN GET_N;``)
   is not found: a documented limit. The ``(+)`` of an outer join (``a.b (+)``) is no call. ``PKG.R(`` that finds no
-  routine is *unresolved*, unless ``PKG`` is a variable or parameter declared in the routine or the package, a
-  declaration or parameter of a subprogram nested in it, the variable of a ``FOR``/``FORALL`` loop, has a system
-  prefix (``SYS``, ``DBMS_``, ``UTL_``, ``APEX_``, ``OWA_``, ``HTP``, ``HTF``) or ``R`` is a collection method
-  (``l_tab.EXTEND(1)``). A call written twice is two calls.
+  routine is *unresolved*, unless ``PKG`` is a variable or parameter declared in the routine (or in a ``DECLARE``
+  block of its body) or the package, a declaration or parameter of a subprogram nested in it, the variable of a
+  ``FOR``/``FORALL`` loop, has a system prefix (``SYS``, ``DBMS_``, ``UTL_``, ``APEX_``, ``OWA_``, ``HTP``, ``HTF``) or
+  ``R`` is a collection method (``l_tab.EXTEND(1)``). A call written twice is two calls.
 * ``EXECUTE IMMEDIATE``, ``DBMS_SQL.`` and ``OPEN c FOR <not a SELECT>`` are dynamic SQL: ``(routine id, line)``.
 """
 from __future__ import annotations

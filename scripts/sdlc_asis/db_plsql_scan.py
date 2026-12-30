@@ -11,8 +11,11 @@ PL/SQL, it counts blocks over the tokens (comments and literals are never tokens
 * the preferred anchor of the end of a routine is ``END <its name>;``; the depth reaching zero is the fallback.
 * a subprogram declared inside a routine opens its own block, so its ``END`` does not end the routine that holds it; the
   routine owns everything up to its own end (the nested bodies belong to it, they are no node of their own).
-* a header whose tokens end before an ``IS``/``AS`` or a ``;`` (an unclosed parenthesis) is a problem of the unit and the
-  scan of the package body stops there: the routines after it cannot be told apart.
+* a header whose tokens end before an ``IS``/``AS`` or a ``;`` (an unclosed parenthesis), or that meets a ``BEGIN`` or an
+  ``END`` before them (``PROCEDURE B (p NUMBER) BEGIN ..``: the ``IS`` is missing; a forward declaration holds neither word),
+  is a problem of the unit and the scan of the package body stops there: the routines after it cannot be told apart.
+* a ``DECLARE .. BEGIN .. END;`` block in a body is one block with a declaration part of its own: its variables are
+  declared names of the routine that holds it.
 * Oracle inquiry directives (``$$PLSQL_UNIT``) are blanked first: two of them in one unit would otherwise look like the
   two ends of a ``$$`` literal, and the code between them would disappear.
 """
@@ -49,8 +52,8 @@ _UNTERMINATED = -2  # the tokens end inside a header
 class Span:
     """One routine: ``first`` is the index of its ``PROCEDURE|FUNCTION`` token, ``body`` of the first token after the
     ``IS``/``AS`` of its header, ``last`` of the ``;`` that closes it (the last token when ``closed`` is false).
-    ``declared`` are its parameters, its declarations, the subprograms declared in it with their parameters and
-    declarations, and the variables of its ``FOR``/``FORALL`` loops, upper case."""
+    ``declared`` are its parameters, its declarations, those of the ``DECLARE`` blocks of its body, the subprograms
+    declared in it with their parameters and declarations, and the variables of its ``FOR``/``FORALL`` loops, upper case."""
 
     kind: str
     name: str
@@ -97,8 +100,9 @@ def _read_header(toks: list[Token], words: list[str], i: int) -> tuple[str, set[
     """Read ``PROCEDURE|FUNCTION [schema.]name [(params)] .. IS|AS`` at ``i``.
 
     Returns ``(name, parameters, index of the IS/AS, next index)``; the index of the IS/AS is ``_NO_BODY`` for a
-    declaration without body (it ends at a ``;``) and ``_UNTERMINATED`` when the tokens end inside the header (an unclosed
-    parenthesis, no ``IS``/``AS``, no ``;``).
+    declaration without body (it ends at a ``;``) and ``_UNTERMINATED`` when the header cannot be read to its end: the
+    tokens end inside it (an unclosed parenthesis, no ``IS``/``AS``, no ``;``) or a ``BEGIN``/``END`` comes before any
+    ``IS``/``AS`` or ``;`` (the ``IS`` is missing, the text after it is a body, not another declaration).
     """
     n = len(toks)
     j = i + 1
@@ -123,6 +127,8 @@ def _read_header(toks: list[Token], words: list[str], i: int) -> tuple[str, set[
             return name, params, _NO_BODY, j + 1
         elif depth <= 0 and word in ("IS", "AS"):
             return name, params, j, j + 1
+        elif depth <= 0 and word in ("BEGIN", "END"):  # a forward declaration holds neither: the `IS` is missing
+            return name, params, _UNTERMINATED, j
         j += 1
     return name, params, _UNTERMINATED, n
 
@@ -177,6 +183,9 @@ def _walk_body(toks: list[Token], words: list[str], name: str, start: int) -> tu
             i = _enter_subprogram(toks, words, i, stack, declared)
             item_start = stack[-1] == "decl"
             continue
+        elif word == "DECLARE":  # `DECLARE .. BEGIN .. END;` in a body: a declaration part of its own, one block
+            stack.append("decl")
+            item_start = True
         elif word == "BEGIN":
             if top == "decl":
                 stack[-1] = "body"
