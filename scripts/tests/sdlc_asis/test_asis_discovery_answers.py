@@ -1180,3 +1180,14 @@ def test_the_modules_stay_under_the_size_limit_and_the_helper_is_not_duplicated(
 
     assert len(source.splitlines()) < 800
     assert len(re.findall(r"^def item_key\(", source, flags=re.MULTILINE)) == 1
+
+
+def test_a_vendor_token_typed_as_an_id_is_refused_without_repeating_it():
+    token = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"  # no space: by grammar it is a valid id
+
+    with pytest.raises(AnswersError) as caught:
+        parse_form(fill(empty_form(), repo_with(id=token)))
+
+    message = str(caught.value)
+    assert "'id'" in message and "SECRET=1" in message and "not repeated" in message
+    assert "ghp_" not in message and ", id " not in message, message

@@ -37,6 +37,11 @@ false negative costs a leak. The regexes of the plan are verbatim, except for th
   not a secret;
   A key glued to an unquoted value (``password=abc&token="xyz"``) is read too: a keyword inside a value
   already taken is not skipped;
+* a vendor token (``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_``, ``github_pat_``, ``glpat-``, ``xoxb-`` and the other
+  Slack prefixes) of the length of the real thing, never one glued to a longer identifier (``my_ghp_...``);
+* the value of ``IDENTIFIED BY`` (``VALUES '<hash>'``, a quoted password with spaces and an unquoted one), only in a
+  statement that is a ``CREATE`` or ``ALTER`` of a ``USER``, ``ROLE`` or ``DATABASE LINK`` or that holds a ``CONNECT TO``:
+  the prose ``a customer identified by code`` is not a secret;
 * ``"<key>", "<value>"`` and ``"<key>": "<value>"``: ``setProperty("db.password", "x")``, JSON;
 * ``"<key>=" + "<value>"``: the key ends its own literal and the next literal is the value;
 * ``<tag-with-keyword>value</tag-with-keyword>`` and ``<... name="<key>" value="<value>"/>`` (XML);
@@ -58,8 +63,10 @@ when the escaped reading cannot close it, the list of the standard reading is sh
 the first ``;`` outside a string under the escaped reading if that is later; when no reading gives an end,
 the shaping runs to the end of the text (``sql``) or to the end of the enclosing string literal (the next
 ``"`` not preceded by a backslash, any other language). A reading that cannot close the tuple while the
-other can is discarded (so the statements after a string that ends with a backslash are kept). Over-shaping
-is the accepted cost; the scans that find no end are never repeated from the next tuple.
+other can is discarded (so the statements after a string that ends with a backslash are kept). A closed tuple
+may end inside the NEXT statement, past that statement's own ``VALUES (``: every ``VALUES (`` that opens inside the
+span of a closed tuple is read as a tuple start too (R62). Over-shaping is the accepted cost; the scans that find
+no end are never repeated from the next tuple.
 
 When two detectors match overlapping text, the match is ONE span, the union, of the type that comes first
 in ``VALUES, SECRET, EMAIL, IBAN, CF, CARD, PHONE`` (the digits of a card inside an IBAN are an IBAN, the
@@ -76,12 +83,7 @@ role: it becomes ``‹VALUES›`` on its first line and empty lines after it (sa
 with the data rule of ``VALUES`` and blocks the payload if a tuple still holds a data literal.
 
 Known limits, on purpose: embedded seed data that is not an ``INSERT ... VALUES`` (a CSV in a text block, an array
-of arrays of names) is not shaped, only the PII and secret detectors apply to it (plan 04). In a backslash-dialect
-text with several statements, a tuple of one statement that the standard reading closes inside the next
-statement leaves the rest of the next statement in clear, and the residual check does not see it either:
-``INSERT INTO t VALUES ('(\\'a');`` followed by ``INSERT INTO t VALUES (1), ('a)Luigi Bianchi');`` lets
-``Luigi Bianchi');`` through (about 6% of an adversarial quote fuzz, none on mysqldump-style or
-Windows-path corpora; plan 04, ruling R62). The names in a payload
+of arrays of names) is not shaped, only the PII and secret detectors apply to it (plan 04). The names in a payload
 header (``=== <source_file> ===``) are not redacted (the citations map back through them) but are checked,
 ``EMAIL`` excluded since a path may hold ``@``
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``
@@ -105,6 +107,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from heapq import heappop, heappush
 from pathlib import Path
 
 TYPES = ("EMAIL", "IBAN", "CF", "CARD", "PHONE", "SECRET", "VALUES")
@@ -140,6 +143,21 @@ _PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 _JWT_START = re.compile(r"eyJ")
 _JWT = re.compile(r"eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+")
+# The lookbehind keeps `my_ghp_...` out; the lengths are those of the real tokens.
+_VENDOR_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255}"
+    r"|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})"
+)
+# `IDENTIFIED BY <password>` is a secret only where a credential is set (R04a-3): a user, a role or a database link is
+# created or altered, or a link connects. The value is the inside of a quoted literal, or a run of 4+ characters.
+_IDENTIFIED_BY = re.compile(
+    r"""\bIDENTIFIED\s+BY\s+(?:VALUES\s+)?(?:(?P<q>["'])(?P<v>(?:(?P=q){2}|(?!(?P=q))[^\n])+)(?P=q)|(?P<u>[^\s;]{4,}))""",
+    re.IGNORECASE,
+)
+_CREDENTIAL_CONTEXT = re.compile(
+    r"\b(?:CREATE|ALTER)\s+(?:(?:SHARED|PUBLIC)\s+)*(?:USER|ROLE|DATABASE\s+LINK)\b|\bCONNECT\s+TO\b", re.IGNORECASE
+)
+_CREDENTIAL_WINDOW = 300
 _WORD_RUN = re.compile(r"[\w-]*")
 _KEYWORDS = r"password|passwd|pwd|secret|token|api[_-]?key"
 _SECRET_KEYWORD = re.compile(_KEYWORDS, re.IGNORECASE)
@@ -382,9 +400,17 @@ def _secret_value_span(
 
 
 def _token_hits(text: str) -> Iterator[_Hit]:
-    """AWS access keys, private key blocks and JWTs: the matches of the DP16 regexes, in linear time."""
+    """AWS keys, vendor tokens, private key blocks, JWTs and the ``IDENTIFIED BY`` password, in linear time."""
     for found in _AWS_KEY.finditer(text):
         yield _Hit(found.start(), found.end(), "SECRET", found.group())
+    for found in _VENDOR_TOKEN.finditer(text):
+        yield _Hit(found.start(), found.end(), "SECRET", found.group())
+    for found in _IDENTIFIED_BY.finditer(text):
+        window = max(0, found.start() - _CREDENTIAL_WINDOW)  # the statement, or the part of it inside the window
+        statement = max(window, text.rfind(";", window, found.start()) + 1)
+        if _CREDENTIAL_CONTEXT.search(text, statement, found.start()):
+            begin, end = found.span("v" if found.group("q") else "u")
+            yield _Hit(begin, end, "SECRET", text[begin:end])
     position = 0
     for begin in _PEM_BEGIN.finditer(text):
         if begin.start() < position:
@@ -629,18 +655,24 @@ def _has_data(tuple_text: str) -> bool:
     return False
 
 
-def _tuples(text: str, start: int, shape_all: bool, sql: bool, unresolved: _Unresolved) -> Iterator[_Hit]:
+def _tuples(
+    text: str, start: int, shape_all: bool, sql: bool, unresolved: _Unresolved, openings: list[int]
+) -> Iterator[_Hit]:
     """The tuples to shape of the list that opens at ``start``; returns the offset where the list ends.
 
     When the two quoting readings close a tuple in different places the list is followed from both ends
     (each start is read once), so the rows of the reading that is right are all found, and the stretch
-    the other one reads is shaped too.
+    the other one reads is shaped too. A closed tuple can end inside the NEXT statement, past its ``VALUES (``
+    (R04a-1): every ``(`` of ``openings`` (that of each ``VALUES (`` of the text, in order) inside the span of a
+    closed tuple is a start to read. Starts are taken in order of position, so the openings an earlier span
+    queued are exactly those before the furthest end seen: each opening is queued once (R04a-2).
     """
     pending = [start]
     read: set[int] = set()
     furthest = start
+    queued_to = 0
     while pending:
-        start = pending.pop()
+        start = heappop(pending)
         if start in read:
             continue
         read.add(start)
@@ -653,7 +685,10 @@ def _tuples(text: str, start: int, shape_all: bool, sql: bool, unresolved: _Unre
         for list_end in (end, other_end):
             following = None if list_end is None else _NEXT_TUPLE.match(text, list_end)
             if following is not None:
-                pending.append(following.end())
+                heappush(pending, following.end())
+        for opening in openings[bisect_left(openings, max(start + 1, queued_to)):bisect_left(openings, end)]:
+            heappush(pending, opening)
+        queued_to = max(queued_to, end)
     return furthest
 
 
@@ -670,6 +705,7 @@ def _values_hits(text: str, sql: bool, shape_all: bool | None = None) -> Iterato
     """
     opens = list(_VALUES_OPEN.finditer(text))  # found once: a search from every INSERT would be quadratic
     open_starts = [found.start() for found in opens]
+    open_parens = [found.end() - 1 for found in opens]
     semicolon = -1  # the next `;` at or after the position being read, len(text) when there is none
     unresolved = _Unresolved.empty()
     read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
@@ -686,7 +722,7 @@ def _values_hits(text: str, sql: bool, shape_all: bool | None = None) -> Iterato
             index = bisect_left(open_starts, position)
             if index == len(opens) or opens[index].end() > semicolon:
                 break
-            position = yield from _tuples(text, opens[index].end() - 1, insert_all, sql, unresolved)
+            position = yield from _tuples(text, open_parens[index], insert_all, sql, unresolved, open_parens)
         resume = position
         read.append((insert.start(), position))
     starts = [start for start, _ in read]
@@ -695,7 +731,7 @@ def _values_hits(text: str, sql: bool, shape_all: bool | None = None) -> Iterato
         index = bisect_right(starts, values.start()) - 1
         inside_insert = index >= 0 and read[index][1] > values.start()
         if values.start() >= resume and not inside_insert:
-            resume = yield from _tuples(text, values.end() - 1, False, sql, unresolved)
+            resume = yield from _tuples(text, values.end() - 1, False, sql, unresolved, open_parens)
 
 
 def _resolve(hits: list[_Hit], placeholders: list[tuple[int, int]]) -> list[_Hit]:
