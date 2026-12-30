@@ -86,12 +86,7 @@ role: it becomes ``‹VALUES›`` on its first line and empty lines after it (sa
 ``VALUES`` redaction. Behind the shaper there is a second layer: :func:`build_payload` reads every redacted source again
 with the data rule of ``VALUES`` and blocks the payload if a tuple or an embedded block still holds a data literal.
 
-Known limits, on purpose: a flat list of single words (``{"Mario","Rossi",...}``, an ``@CsvSource`` of single-word rows), a
-list of fewer than 5 items, a table of two rows and a table whose rows are calls (``List.of("Mario","Rossi")``,
-``new String[]{...}``: an ``enum`` with arguments looks the same) are not shaped; nor is a CSV built from concatenated literals
-(one row each) or from one ``sb.append`` per row, nor a source in a language that is not read (Python, Kotlin, Go, PHP):
-only the PII and secret detectors apply to them. A string that looks like code (an identifier, a path, kebab-case, a version)
-is no datum; a CSV rule (C) also reduces 3 lines of prose or SQL with one comma each, an accepted cost. The names in a payload
+Known limits of the data written in code (what stays in clear, and the accepted costs) are listed in ``egress_embedded``, the single source. The names in a payload
 header (``=== <source_file> ===``) are not redacted (the citations map back through them) but are checked,
 ``EMAIL`` excluded since a path may hold ``@``
 (``img@2x.png``); in the log a name that matches is written redacted. A ``-----BEGIN ... PRIVATE KEY-----``

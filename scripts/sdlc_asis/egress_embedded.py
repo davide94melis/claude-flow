@@ -12,17 +12,23 @@ digits (the measure of an ``INSERT`` tuple). Languages: ``java``, ``jsp``, ``jav
 Go and PHP are not read). Every rule reads the text with comments and literals masked, so a bracket inside a string or a
 comment counts for nothing, and a stack of ``{``, ``[`` and ``(`` gives the groups, in ONE lexical pass and ONE reading
 (linear time: each character is read a bounded number of times, and no group deeper than ``_MAX_DEPTH`` is ever data).
+A text is lexed and read ONCE: the answer for the last few ``(text, language)`` pairs is remembered (``redact`` reads a text
+and then its redacted form, and the second layer of ``build_payload`` reads the redacted form again), and a quick look at the
+masked text, in C, skips the reading of a text that cannot hold a span (most of them).
 
 * **A, a table of rows:** a *literal group* is a group whose leaves are only literals (strings, numbers, ``null``,
   ``true``, ``false``), alone, as ``key: literal`` pairs (a JSON object or a JavaScript one) or inside groups that are
   literal groups themselves, at most ``_MAX_ROW_HEIGHT`` levels deep (``{"name": "Mario", "address": {"city": "Roma"},
-  "tags": ["a", "b"]}``). A *row* is a literal group of at least 2 elements; rows may differ in length. A group is a table
-  when it has at least 3 rows, the rows are at least 2/3 of its children, and a datum sits in one of them. The whole outer
-  group is reduced; a child that is not a row (a stray string, a call) is reduced with it.
-* **B, a flat list:** a group of at least 5 elements, all strings, or all ``key: string`` pairs (an object that maps keys
-  to names), at least 3 of the strings data that contain a SPACE (``{"Mario Rossi", ...}``): a digit is not enough, the
-  numbers are the business of the personal-data detectors. A flat list of single words is NOT reduced
-  (``{"Mario","Rossi","Luigi","Bianchi","Anna"}``): nothing tells it from a list of keywords.
+  "tags": ["a", "b"]}``). A *row* is a literal group of at least 2 elements, as a child or as the value of a key (a map from
+  an id or a name to a record or a list: ``{101: {name: 'Mario Rossi', city: 'Roma'}, ...}``); rows may differ in length. A group
+  is a table when it has at least 3 rows, the rows are at least 2/3 of its children, and a datum sits in one of them. Rows of ONE
+  ``key: value`` pair (``[{"name": "Mario Rossi"}, ...]``) are rows too, as the strings of a flat list are: the group needs at
+  least 5 of them, 3 with a space in the value (and the rows still 2/3 of its children). The whole outer group is reduced; a child
+  that is not a row (a stray string, a call) is reduced with it.
+* **B, a flat list:** a group of at least 5 elements, all strings, or all ``key: string`` pairs (an object that maps keys,
+  words or numbers, to names: ``{101: 'Mario Rossi', ...}``), at least 3 of the strings data that contain a SPACE
+  (``{"Mario Rossi", ...}``): a digit is not enough, the numbers are the business of the personal-data detectors. A flat list
+  of single words is NOT reduced (``{"Mario","Rossi","Luigi","Bianchi","Anna"}``): nothing tells it from a list of keywords.
 * **C, a CSV inside a literal or a text block:** at least 3 consecutive lines of the content (``\\n`` escapes split a
   one-line literal too) with the same number, at least 1, of the same delimiter among ``,``, ``;``, tab and ``|``;
   every cell of every line of the run is non-empty (a trailing delimiter, as in the column list of a ``SELECT`` written
@@ -38,21 +44,25 @@ whitespace that holds a ``/``, a ``*`` or a ``:`` (a path, a URL, ``/api/v1/**``
 ``Mario Rossi`` stay data. The cost is on purpose: a list of words in capitals with no underscore is reduced (a placeholder
 too many); an identifier that is also a name is not (``mario.rossi``); a hyphenated surname is code.
 
-Known limits of this module (the list is repeated in ``egress``): a table whose rows are calls or ``new`` expressions
-(``List.of("Mario", "Rossi")``, ``new String[]{"Mario", "Rossi"}``, ``Arguments.of(...)``) is kept: the same shape is an
-``enum`` with constructor arguments, which the model must read. A CSV written as adjacent literals
-(``"Mario,Rossi\\n" + "Luigi,Bianchi\\n"``) or one ``sb.append`` per row has no literal with 3 rows, an ``@CsvSource`` of
-single-word rows is a flat list of single words, a flat list under 5 items and a table of two rows are under the
-thresholds. An object keyed by id whose values are records is not a table (its children are pairs). An accepted cost: rule C
-also reduces 3 lines of prose or SQL with one comma each (``FROM customer c, orders o``). Rules A and B also reduce
-non-personal fixtures with the same shape (an array of 3 route objects, an i18n object of 5 sentences), and a group beyond
-``_MAX_DEPTH`` levels of nesting and a closer that does not match its opener are never data.
+Known limits (the single list: ``egress`` points here). Not reduced, on purpose or for want of a rule: a leaf that is an
+identifier or an enum constant (``{{Type.A, "Mario"}, ...}``) or a call, so a table whose rows are calls or ``new`` expressions
+(``List.of("Mario", "Rossi")``, ``new String[]{"Mario", "Rossi"}``, ``Arguments.of(...)``: the same shape is an ``enum`` with
+constructor arguments, which the model must read); rows nested deeper than 4 levels, groups beyond 32 levels and a closer that
+does not match its opener; JSON written inside a string literal; a TypeScript cast on each row (``as T``, ``<T>{...}``), a C#
+jagged ``new[] {...}`` and ``Object.freeze({...})`` rows; a row of one element with no key (``{{"Mario Rossi"}, ...}``); a table of
+two rows, a flat list of fewer than 5 items and rows that are less than 2/3 of their group; a source in a language that is not
+read (Python, Kotlin, Go, PHP: only the PII and secret detectors apply to it); a CSV built from concatenated literals
+(``"Mario,Rossi\\n" + "Luigi,Bianchi\\n"``) or with one ``sb.append`` per row; an ``@CsvSource`` of single-word rows, which is a
+flat list of single words. Accepted costs, all in the safe direction: rule C also reduces 3 lines of prose or SQL with one comma
+each (``FROM customer c, orders o``); rules A and B also reduce non-personal fixtures with the same shape (an array of 3 route
+objects, the ``scripts`` of a ``package.json``, a flat i18n object of 5 sentences, an environment map whose values have spaces).
 """
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
-from .lexing import mask_with_literals
+from .lexing import literals_of, mask_and_spans
 
 EMBEDDED_LANGUAGES: frozenset[str] = frozenset({"java", "jsp", "javascript", "typescript", "csharp", "json"})
 MIN_DATA_STRING = 4
@@ -63,15 +73,24 @@ _MAX_DEPTH = 32
 _MAX_ROW_HEIGHT = 4  # levels of literal groups inside a row, the row itself included
 _MIN_ROWS = 3
 _MIN_ELEMENTS = 2
+_MIN_THIN_ROWS = 5  # rows of ONE `key: value` pair: as many as a flat list needs
+_CACHE_SIZE = 4  # texts whose reading is remembered: the text and its redacted form, one payload source at a time
 _MIN_LIST = 5
 _MIN_SPACED = 3
 _MIN_CSV_LINES = 3
 _MEMO_LIMIT = 4096  # distinct short strings whose measure is remembered during one reading
 _MEMO_LENGTH = 64
 
+# The quick look at the masked text (see `_may_hold_data`): each one is a NECESSARY condition of a span.
+_HOLDS_A_GROUP = re.compile(r"[\[{(][^\[\]{}()]*[\[{(]")  # an opener, then the first bracket is an opener: a group in a group
+_HOLDS_FIVE_ITEMS = re.compile(r"[\[{(](?:[^\[\]{}(),]*,){4}")  # four commas, no bracket between: 5 items in a group of no group
+_MULTILINE_LITERALS = ('"""', "`")  # a text block or a template: the only literals that hold real line breaks
+
 _PUNCTUATION = re.compile(r"[\[\]{}(),:]")
 _OPENER_OF = {"}": "{", "]": "[", ")": "("}
-_BARE_LITERAL = re.compile(r"[+-]?[0-9][0-9._]*[A-Za-z]?|null|true|false|undefined")
+_BARE_LITERAL = re.compile(
+    r"[+-]?(?:0[xX][0-9A-Fa-f_]+|\.?[0-9][0-9._]*(?:[eE][+-]?[0-9]+)?)[A-Za-z]?|null|true|false|undefined"
+)
 _KEY = re.compile(r"[A-Za-z_$][\w$]*")
 _WHITESPACE = re.compile(r"\s")
 _NON_DIGIT = re.compile(r"[^0-9]")
@@ -91,7 +110,7 @@ _LINE_BREAK = re.compile(r"(?:\\r)?\\n|\r?\n")
 _QUOTED_CELL = re.compile(r'"[^"\n]*"')
 _NOT_IN_A_ROW = re.compile(r"[(){}=]")
 
-_Group = tuple[int, bool, int]  # a literal group: (elements, a datum inside, height)
+_Group = tuple[int, bool, int, int]  # a literal group: (elements, a datum inside, height, 1 if it is ONE `key: value`, 2 if spaced)
 
 
 def _digits(word: str) -> int:
@@ -129,7 +148,7 @@ class _Frame:
 
     __slots__ = (
         "opener", "start", "state", "datum", "spaced", "is_string", "group", "items", "bad", "lit_ok", "lit_datum",
-        "height", "rows", "rows_datum", "strings", "pairs", "spaced_count",
+        "height", "rows", "rows_datum", "strings", "pairs", "spaced_count", "literal_pairs", "thin", "thin_spaced",
     )
 
     def __init__(self, opener: str, start: int) -> None:
@@ -150,6 +169,9 @@ class _Frame:
         self.strings = 0  # items that are strings
         self.pairs = 0  # items that are `key: string` pairs
         self.spaced_count = 0
+        self.literal_pairs = 0  # items that are `key: literal` pairs, of any kind of literal
+        self.thin = 0  # items that are a group of ONE `key: literal` pair (a row of one column)
+        self.thin_spaced = 0  # ... whose value is a string with a space
 
     def atom(self, kind: int, datum: bool = False, spaced: bool = False, group: _Group | None = None) -> None:
         state = self.state
@@ -161,7 +183,7 @@ class _Frame:
             self.state = _OTHER
 
     def colon(self) -> None:
-        if self.state in (_STRING, _KEY_WORD):
+        if self.state in (_STRING, _KEY_WORD, _BARE):  # a number is a key too: `{101: 'Mario Rossi'}`
             self.state, self.datum = _AWAITING, False
         else:
             self.state = _OTHER
@@ -184,26 +206,37 @@ class _Frame:
                     self.lit_ok = False
                     return
                 self.lit_datum = self.lit_datum or self.datum
+                self.literal_pairs += 1
                 if self.is_string:
                     self.pairs += 1
                     self.spaced_count += self.spaced
                 return
             self.lit_datum = self.lit_datum or group[1]
             self.height = max(self.height, group[2])
-            if state == _GROUP and group[0] >= _MIN_ELEMENTS:
+            if group[0] >= _MIN_ELEMENTS:  # a child group, or the group a key points to: a row of a table or a map
                 self.rows += 1
                 self.rows_datum = self.rows_datum or group[1]
+            elif group[3]:
+                self.thin += 1
+                self.thin_spaced += group[3] == 2
         else:
             self.lit_ok = False
 
     def literal_group(self) -> _Group | None:
         """``(elements, has a datum, height)`` if the group holds literals only, alone or in literal groups."""
         if self.lit_ok and not self.bad and self.height < _MAX_ROW_HEIGHT:
-            return self.items, self.lit_datum, self.height + 1
+            one_pair = self.items == 1 and self.literal_pairs == 1
+            return self.items, self.lit_datum, self.height + 1, 0 if not one_pair else 2 if self.spaced_count else 1
         return None
 
     def is_table(self) -> bool:
-        return self.rows >= _MIN_ROWS and self.rows * 3 >= self.items * 2 and self.rows_datum and not self.bad
+        if self.bad:
+            return False
+        rows = self.rows
+        if rows >= _MIN_ROWS and rows * 3 >= self.items * 2 and self.rows_datum:
+            return True
+        rows += self.thin  # rows of one pair count, as the strings of a flat list do: 5 of them, 3 spaced
+        return rows >= _MIN_THIN_ROWS and self.thin_spaced >= _MIN_SPACED and rows * 3 >= self.items * 2
 
     def is_list(self) -> bool:
         return (
@@ -372,13 +405,38 @@ def _is_csv(content: str) -> bool:
     return False
 
 
+def _may_hold_data(text: str, masked: str) -> bool:
+    """Whether ``text`` can hold a span at all: a look in C at the masked text, so a source with none is never read in Python.
+
+    Every test below is NECESSARY for a span, so a ``False`` costs nothing (a test fixes it against the full reading): a
+    table or a row of one pair needs a group that holds a group; a flat list needs 4 commas in a group with no bracket in
+    it; a CSV needs 2 line breaks in one literal, and the ``\\n`` escapes inside literals and comments are the difference of
+    the counts in the text and in the masked text (a literal holds real line breaks only if it is a text block or a template).
+    """
+    if _HOLDS_A_GROUP.search(masked) or _HOLDS_FIVE_ITEMS.search(masked):
+        return True
+    if any(opener in text for opener in _MULTILINE_LITERALS):
+        return True
+    return text.count("\\n") - masked.count("\\n") >= _MIN_CSV_LINES - 1
+
+
+@lru_cache(maxsize=_CACHE_SIZE)
+def _read(text: str, name: str) -> tuple[tuple[int, int], ...]:
+    """The reading of ``text`` in the language ``name`` (one of :data:`EMBEDDED_LANGUAGES`), made once per text."""
+    masked, spans = mask_and_spans(text, "javascript" if name == "json" else name)
+    if not _may_hold_data(text, masked):
+        return ()
+    return tuple(_Reader(text).read(masked, literals_of(text, spans)))
+
+
 def embedded_spans(text: str, language: str | None) -> list[tuple[int, int]]:
     """The spans of ``text`` to reduce to shape: sorted, disjoint, each a table, a flat list or a CSV literal.
 
     ``language`` is read in any case; one outside :data:`EMBEDDED_LANGUAGES` (``None`` included) gives ``[]``.
+    A text is lexed and read ONCE: the answer for the last few ``(text, language)`` pairs is remembered (``redact`` reads
+    a text and then its redacted form, and the second layer of ``build_payload`` reads the redacted form again).
     """
     name = language.lower() if language else None
     if name not in EMBEDDED_LANGUAGES:
         return []
-    masked, literals = mask_with_literals(text, "javascript" if name == "json" else name)
-    return _Reader(text).read(masked, literals)
+    return list(_read(text, name))

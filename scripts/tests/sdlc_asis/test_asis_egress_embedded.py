@@ -53,6 +53,13 @@ def _assert_intact(text: str, language: str | None) -> None:
     assert redact(text, language=language).text == text
 
 
+@pytest.fixture(autouse=True)
+def _fresh_reading():
+    egress_embedded._read.cache_clear()
+    yield
+    egress_embedded._read.cache_clear()
+
+
 # ---------------------------------------------------------------------------
 # the measure of a datum is one source (R04a-9)
 # ---------------------------------------------------------------------------
@@ -522,13 +529,6 @@ def test_the_languages_that_are_not_read_leave_their_tables_alone(language):
 )
 def test_three_lines_of_prose_or_sql_with_one_comma_each_are_reduced_as_a_known_cost(text):
     assert len(embedded_spans(text, "java")) == 1
-
-
-def test_the_known_limits_are_in_the_docstring():
-    doc = egress.__doc__ or ""
-    for phrase in ("Known limits", "@CsvSource", "sb.append", "concatenated", "Python", "Kotlin", "fewer than 5", "two rows"):
-        assert phrase in doc, phrase
-    assert "rule C" in (egress_embedded.__doc__ or "")
 
 
 # ---------------------------------------------------------------------------

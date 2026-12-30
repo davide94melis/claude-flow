@@ -10,7 +10,9 @@ Delimiters are blanked with their content: ``"a//b"`` becomes six spaces.
 The text is scanned once, left to right, by one regular expression per language whose
 alternatives are the openers of a comment or a literal; a match is blanked and the scan goes on
 after it, so a comment marker inside a string, or a quote inside a comment, is never an opener.
-``literal_spans(text, language)`` gives the spans of the literals alone, from the same scan.
+``literal_spans(text, language)`` gives the spans of the literals alone, from the same scan; ``mask_and_spans`` gives the
+masked text and every span, and ``literals_of`` keeps the literals among them, for a caller that looks at the masked text
+first and needs the literals only if it goes on (``egress_embedded``).
 
 Languages and rules (every other language, ``None`` included, comes back unchanged):
 
@@ -192,10 +194,11 @@ def mask(text: str, language: str | None) -> str:
 
 # A comment opens with one of these, and a string or character literal (`"`, `'`, a backtick, SQL `q'`) with none of
 # them: the spans of a scan that do not start so are the literals, in every language.
-_COMMENT_START = re.compile(r"//|/\*|--|#|!|<%--|<!--")
+_COMMENT_START = re.compile(r"//|/\*|--|#|[ \t]*!|<%--|<!--")  # `properties`: the `!` may be indented
 
 
-def _literals(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def literals_of(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The string and character literals among ``spans`` (as :func:`mask_and_spans` gives them), comments left out."""
     return [span for span in spans if _COMMENT_START.match(text, span[0]) is None]
 
 
@@ -208,12 +211,22 @@ def literal_spans(text: str, language: str | None) -> list[tuple[int, int]]:
     one and ``None`` give ``[]``.
     """
     spans = _scan(text, language)
-    return _literals(text, spans) if spans else []
+    return literals_of(text, spans) if spans else []
+
+
+def mask_and_spans(text: str, language: str | None) -> tuple[str, list[tuple[int, int]]]:
+    """``(mask(text, language), every comment and literal span)`` from ONE scan of ``text``.
+
+    The spans are in order and disjoint; :func:`literals_of` keeps the literals among them, for a caller that
+    needs them only after a look at the masked text.
+    """
+    spans = _scan(text, language)
+    if not spans:
+        return text, []
+    return _blank(text, spans), spans
 
 
 def mask_with_literals(text: str, language: str | None) -> tuple[str, list[tuple[int, int]]]:
     """``(mask(text, language), literal_spans(text, language))`` from ONE scan of ``text``."""
-    spans = _scan(text, language)
-    if not spans:
-        return text, []
-    return _blank(text, spans), _literals(text, spans)
+    masked, spans = mask_and_spans(text, language)
+    return masked, literals_of(text, spans)
