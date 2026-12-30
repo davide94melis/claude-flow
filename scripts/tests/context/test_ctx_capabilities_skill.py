@@ -40,10 +40,22 @@ def test_skill_says_the_build_covers_the_whole_perimeter(skill_text_6):
     assert "avviso" in build and "db" in build and "frontend" in build and "integrations" in build
 
 
+def _prerequisites(text: str) -> str:
+    """La sezione `## Prerequisiti`, fino alla `## ` successiva (esclusa)."""
+    lines = text.split("\n")
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("## Prerequisiti")), None)
+    assert start is not None, "no '## Prerequisiti' section"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), None)
+    assert end is not None, "no '## ' heading after '## Prerequisiti'"
+    return "\n".join(lines[start:end])
+
+
 def test_skill_states_the_limit_of_r04d_1(skill_text_6):
-    text = skill_text_6
-    assert "as-is/db/relations.accepted.yaml" in text and "as-is/int/file-interfaces.csv" in text
-    assert "non legge" in text
+    # R04d-1 emendato (DP04d-20): le chiavi esterne accettate si usano e si contano; solo le interfacce a file restano non lette
+    prerequisites = _prerequisites(skill_text_6)
+    for needle in ("relations_used", "relations_skipped", "as-is/int/file-interfaces.csv", "non letto"):
+        assert needle in prerequisites, needle
+    assert "relations.accepted.yaml" not in prerequisites
 
 
 def test_skill_names_the_workflow_and_the_reduced_coverage_banner(skill_text_6):
