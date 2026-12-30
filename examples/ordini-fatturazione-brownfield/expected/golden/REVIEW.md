@@ -26,6 +26,15 @@ recorded rows are kept, so re-review by hand any file whose content changed.
 | phase3-llm/compare-report.md | reviewed | Davide Melis | 2026-12-22 | ok dell'utente, revisione globale in sessione; LLM phase 3 (sonnet, prompt 1.1): recall 6/8, focus T-BE-03..08 6/6 (2/2 span-level, 4/6 file-level = upper bound), 47 unlisted need a human verdict; cost estimated 0.26 USD (47,252 tokens) vs actual 858,996 tokens — see Run notes |
 | phase3-llm/rules.candidate.jsonl | reviewed | Davide Melis | 2026-12-22 | ok dell'utente, revisione globale in sessione; 100 candidate rules from the LLM run (not deterministic: a rerun differs; not compared byte for byte) |
 | phase3-llm/workflow-result.json | reviewed | Davide Melis | 2026-12-22 | ok dell'utente, revisione globale in sessione; raw workflow result of the run behind rules.candidate.jsonl (prompt 1.1: 100 rules, 2 verdicts); input of the replay of post_phase3.build (not deterministic: not regenerated, not compared byte for byte) |
+| phase6/capabilities.yaml | pending-human-review |  |  |  |
+| phase6/capability-map.csv | pending-human-review |  |  |  |
+| phase6/graph/edges.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.edges.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.frontier.csv | pending-human-review |  |  |  |
+| phase6/graph/layers/capabilities.nodes.csv | pending-human-review |  |  |  |
+| phase6/graph/nodes.csv | pending-human-review |  |  |  |
+| phase6/service-map.mmd | pending-human-review |  |  |  |
+| phase6/traceability.csv | pending-human-review |  |  |  |
 | phase0/claims.jsonl | pending-human-review |  |  |  |
 | phase0/decisions.md | pending-human-review |  |  |  |
 | phase0/discovery/answers-P01.md | pending-human-review |  |  |  |
@@ -37,12 +46,3 @@ recorded rows are kept, so re-review by hand any file whose content changed.
 | phase0/evidence.ndjson | pending-human-review |  |  |  |
 | phase0/manifest.json | pending-human-review |  |  |  |
 | phase0/proposals.json | pending-human-review |  |  |  |
-| phase6/capabilities.yaml | pending-human-review |  |  |  |
-| phase6/capability-map.csv | pending-human-review |  |  |  |
-| phase6/graph/edges.csv | pending-human-review |  |  |  |
-| phase6/graph/layers/capabilities.edges.csv | pending-human-review |  |  |  |
-| phase6/graph/layers/capabilities.frontier.csv | pending-human-review |  |  |  |
-| phase6/graph/layers/capabilities.nodes.csv | pending-human-review |  |  |  |
-| phase6/graph/nodes.csv | pending-human-review |  |  |  |
-| phase6/service-map.mmd | pending-human-review |  |  |  |
-| phase6/traceability.csv | pending-human-review |  |  |  |
