@@ -4,6 +4,8 @@ Pure and in memory (the file level is exercised on the demo by the build tests o
 """
 from __future__ import annotations
 
+import json
+
 import yaml
 
 from sdlc_asis import render_capabilities as rc
@@ -113,7 +115,7 @@ def test_yaml_document_has_the_keys_in_order_and_is_stable():
     union = GraphUnion({}, (), ("scan", "backend"), ("db", "frontend", "integrations"))
     doc = capabilities_document(rows, names, labels, union, ["TBL:Z"], ["AS-BE-002"])
     assert list(doc) == ["schema_version", "layers", "missing_layers", "not_read", "capabilities",
-                         "unassigned_units", "unassigned_rules"]
+                         "unassigned_units", "unassigned_rules", "stale_rules"]
     assert doc["schema_version"] == 1 and doc["layers"] == ["scan", "backend"]
     assert doc["not_read"] == list(rc.NOT_READ)
     entries = doc["capabilities"]
@@ -123,11 +125,18 @@ def test_yaml_document_has_the_keys_in_order_and_is_stable():
                                 "claim_status", "name_from", "label", "units", "rules"]
     top, l3 = entries[0], entries[4]
     assert top["parent"] is None and top["children"] == ["CAP-L2-01"] and top["name_from"] == "CAP-L3-01"
-    assert l3["parent"] == "CAP-L2-01" and l3["units"] == ["F:@r/A.java"] and l3["claim"] == "AS-CAP-001"
-    assert l3["name_from"] is None and l3["claim_status"] == "inferred"
+    assert l3["parent"] == "CAP-L2-01" and l3["units"] == 1 and l3["claim"] == "AS-CAP-001"
+    assert l3["name_from"] == "CAP-L3-01" and l3["claim_status"] == "inferred"  # its own claim: itself
     unnamed = entries[6]
-    assert unnamed["name"] is None and unnamed["claim"] is None and unnamed["rules"] == ["AS-BE-001"]
+    assert unnamed["name"] is None and unnamed["claim"] is None and unnamed["name_from"] is None
+    assert unnamed["rules"] == 1 and unnamed["units"] == 1
+    # counts of the parents are those of their descendants
+    by_id = {e["id"]: e for e in entries}
+    assert (by_id["CAP-L1-02"]["units"], by_id["CAP-L1-02"]["rules"]) == (3, 1)
+    assert (by_id["CAP-L2-02"]["units"], by_id["CAP-L2-02"]["rules"]) == (3, 1)
+    assert (by_id["CAP-L1-01"]["units"], by_id["CAP-L1-01"]["rules"]) == (1, 0)
     assert doc["unassigned_units"] == ["TBL:Z"] and doc["unassigned_rules"] == ["AS-BE-002"]
+    assert doc["stale_rules"] == []
     text = yaml_text(doc)
     assert text == yaml_text(doc) and text.endswith("\n") and "\r" not in text and "!!" not in text
     assert yaml.safe_load(text) == doc
@@ -199,3 +208,63 @@ def test_traceability_lists_declared_claims_on_a_capability():
 def test_frontier_is_header_only():
     assert FRONTIER_HEADER == "node,reason,evidence\n"
     assert rc.FRONTIER_PATH == "as-is/graph/layers/capabilities.frontier.csv"
+
+
+def test_rule_anchor_is_in_the_l3_that_holds_the_rule():
+    rows = [
+        MapRow("CAP-L3-01", 3, "F:@r/A.java", "file"),
+        MapRow("CAP-L3-02", 3, "F:@r/B.java", "file"),
+        MapRow("CAP-L3-02", 3, "RULE:R1", "rule"),
+    ]
+    claims = {"R1": {"id": "R1", "evidence": ["f#a", "f#b", "f#c"]}}
+    facts = {
+        "f#a": {"source_file": "@r/A.java", "locator": "L1"},
+        "f#b": {"source_file": "@r/B.java", "locator": "L2"},
+        "f#c": {"source_file": "@r/B.java", "locator": "L3"},
+    }
+    assert rc._rule_anchors(rows, claims, facts) == {"R1": ("r", "B.java", 2)}
+
+
+def _write_claims(root, claims):
+    path = root / "as-is" / "claims.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps(c) + chr(10) for c in claims), encoding="utf-8")
+
+
+def test_stale_rules_are_left_out_of_the_render_and_listed():
+    rows = [
+        MapRow("CAP-L3-01", 3, "F:@r/A.java", "file"),
+        MapRow("CAP-L3-01", 3, "RULE:R1", "rule"),
+        MapRow("CAP-L3-01", 3, "RULE:R2", "rule"),
+    ]
+    nodes, edges = layer_rows(rows, {"CAP-L3-01": "x"}, {}, ["R1"])
+    assert sorted(n.id for n in nodes) == ["CAP-L3-01", "RULE:R2"]
+    assert [(e.dst, e.evidence) for e in edges] == [
+        ("F:@r/A.java", "as-is/capability-map.csv#L2"), ("RULE:R2", "as-is/capability-map.csv#L4"),
+    ]
+    doc = capabilities_document(
+        [r for r in rows if r.member != "RULE:R1"], {}, {"CAP-L3-01": "l"},
+        GraphUnion({}, (), ("scan",), ()), [], [], ["R1"],
+    )
+    assert doc["stale_rules"] == ["R1"] and doc["capabilities"][0]["rules"] == 1
+    assert list(doc)[-2:] == ["unassigned_rules", "stale_rules"]
+
+
+def test_render_outputs_drops_refuted_rules(tmp_path):
+    def rule(cid, status):
+        return {"id": cid, "rev": 1, "statement": "s", "kind": "design-recovery", "status": status,
+                "evidence": ["f#00000001"], "behavior": {"given": "g"}}
+
+    _write_claims(tmp_path, [rule("AS-BE-001", "inferred"), rule("AS-BE-002", "refuted"), rule("AS-BE-003", "inferred")])
+    rows = [
+        MapRow("CAP-L3-01", 3, "F:@r/A.java", "file"),
+        MapRow("CAP-L3-01", 3, "RULE:AS-BE-001", "rule"),
+        MapRow("CAP-L3-01", 3, "RULE:AS-BE-002", "rule"),
+    ]
+    union = GraphUnion({"F:@r/A.java": Node("F:@r/A.java", "file", "A.java", "r", "A.java")}, (), ("scan", "backend"), ())
+    out = rc.render_outputs(tmp_path, rows, union)
+    assert sorted(n.id for n in out.nodes) == ["CAP-L3-01", "RULE:AS-BE-001"]
+    assert len(out.edges) == 2
+    doc = yaml.safe_load(out.yaml)
+    assert doc["stale_rules"] == ["AS-BE-002"] and doc["unassigned_rules"] == ["AS-BE-003"]
+    assert doc["capabilities"][0]["rules"] == 1

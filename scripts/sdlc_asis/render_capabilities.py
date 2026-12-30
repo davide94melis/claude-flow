@@ -184,9 +184,17 @@ def provisional_labels(rows: Sequence[MapRow], module_of_unit: Mapping[str, str]
 
 
 def layer_rows(
-    rows: Sequence[MapRow], display: Mapping[str, str], rule_anchor: Mapping[str, tuple[str, str, int]]
+    rows: Sequence[MapRow],
+    display: Mapping[str, str],
+    rule_anchor: Mapping[str, tuple[str, str, int]],
+    stale_rules: Iterable[str] = (),
 ) -> tuple[list[Node], list[Edge]]:
-    """The nodes (``capability``, ``rule``) and one ``CONTAINS`` edge ``0.6`` per map row, evidence = its CSV line."""
+    """The nodes (``capability``, ``rule``) and one ``CONTAINS`` edge ``0.6`` per map row, evidence = its CSV line.
+
+    A ``RULE:`` row whose claim id is in ``stale_rules`` yields no node and no edge; the other rows keep their
+    line number, because the map file does not change.
+    """
+    stale = set(stale_rules)
     nodes: dict[str, Node] = {}
     for cap in _all_caps(rows):
         nodes[cap] = Node(cap, "capability", display.get(cap, cap))
@@ -194,6 +202,8 @@ def layer_rows(
     for index, row in enumerate(rows):
         if row.member_kind == "rule" and row.member.startswith(_RULE_PREFIX):
             claim_id = row.member[len(_RULE_PREFIX):]
+            if claim_id in stale:
+                continue
             anchor = rule_anchor.get(claim_id)
             nodes[row.member] = (
                 Node(row.member, "rule", claim_id, anchor[0], anchor[1], anchor[2]) if anchor
@@ -213,17 +223,25 @@ def capabilities_document(
     union: GraphUnion,
     unassigned_units: Iterable[str],
     unassigned_rules: Iterable[str],
+    stale_rules: Iterable[str] = (),
 ) -> dict:
-    """The content of ``capabilities.yaml``; ``None`` where a value is missing. ``units`` and ``rules`` are those of L3."""
+    """The content of ``capabilities.yaml``; ``None`` where a value is missing.
+
+    ``units`` is the number of unit members among the descendants of the capability (its own for L3), ``rules`` the
+    number of ``RULE:`` rows among them: the caller passes ``rows`` without the stale rules, which are listed in
+    ``stale_rules``. ``name_from`` is the capability whose claim gives the name (itself when the claim is its own).
+    """
     children = _children(rows)
     parent: dict[str, str] = {kid: cap for cap, kids in children.items() for kid in kids}
-    units: dict[str, list[str]] = {}
-    rules: dict[str, list[str]] = {}
+    units = descendant_units(rows)
+    own_rules: dict[str, int] = {}
     for row in rows:
         if row.member_kind == "rule":
-            rules.setdefault(row.capability, []).append(row.member[len(_RULE_PREFIX):])
-        elif row.member_kind != "capability":
-            units.setdefault(row.capability, []).append(row.member)
+            own_rules[row.capability] = own_rules.get(row.capability, 0) + 1
+
+    def rule_count(cap: str) -> int:
+        return own_rules.get(cap, 0) + sum(rule_count(kid) for kid in children.get(cap, ()))
+
     entries = []
     for cap in _all_caps(rows):
         info = names.get(cap)
@@ -237,10 +255,10 @@ def capabilities_document(
             "description": (info.description or None) if info else None,
             "claim": info.claim if info else None,
             "claim_status": info.status if info else None,
-            "name_from": info.name_from if info and info.name_from != cap else None,
+            "name_from": info.name_from if info else None,
             "label": labels.get(cap),
-            "units": sorted(units.get(cap, [])),
-            "rules": sorted(rules.get(cap, [])),
+            "units": len(units.get(cap, ())),
+            "rules": rule_count(cap),
         })
     return {
         "schema_version": 1,
@@ -250,6 +268,7 @@ def capabilities_document(
         "capabilities": entries,
         "unassigned_units": sorted(unassigned_units),
         "unassigned_rules": sorted(unassigned_rules),
+        "stale_rules": sorted(stale_rules),
     }
 
 
@@ -404,8 +423,11 @@ def _modules(root: Path) -> dict[str, str]:
 def _rule_anchors(
     rows: Sequence[MapRow], claims: Mapping[str, dict], facts: Mapping[str, dict]
 ) -> dict[str, tuple[str, str, int]]:
-    """DP04d-6: the first fact of the rule, in order of ``evidence``, that sits on a unit of an L3 of the map."""
-    l3_units = {row.member for row in rows if row.level == 3 and row.member_kind not in ("capability", "rule")}
+    """DP04d-6: the first fact of the rule, in order of ``evidence``, that sits on a unit of the L3 holding the rule."""
+    l3_units: dict[str, set[str]] = {}
+    for row in rows:
+        if row.level == 3 and row.member_kind not in ("capability", "rule"):
+            l3_units.setdefault(row.capability, set()).add(row.member)
     anchors: dict[str, tuple[str, str, int]] = {}
     for row in rows:
         if row.member_kind != "rule":
@@ -413,7 +435,7 @@ def _rule_anchors(
         claim_id = row.member[len(_RULE_PREFIX):]
         for fact_id in (claims.get(claim_id) or {}).get("evidence") or []:
             anchor = _code_anchor(facts.get(fact_id))
-            if anchor is not None and file_node_id(anchor[0], anchor[1]) in l3_units:
+            if anchor is not None and file_node_id(anchor[0], anchor[1]) in l3_units.get(row.capability, ()):
                 anchors[claim_id] = anchor
                 break
     return anchors
@@ -429,12 +451,19 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
     names = display_names(rows, own)
     labels = provisional_labels(rows, _modules(root))
     display = {cap: names[cap].name if cap in names else labels[cap] for cap in labels}
-    rule_l3 = {
+    live = {c["id"] for c in rule_claims(claims)}
+    all_rule_l3 = {
         row.member[len(_RULE_PREFIX):]: row.capability
         for row in rows if row.member_kind == "rule" and row.member.startswith(_RULE_PREFIX)
     }
-    anchors = _rule_anchors(rows, claims, facts)
-    nodes, edges = layer_rows(rows, display, anchors)
+    stale_rules = sorted(rule for rule in all_rule_l3 if rule not in live)
+    rule_l3 = {rule: cap for rule, cap in all_rule_l3.items() if rule in live}
+    live_rows = [
+        row for row in rows
+        if not (row.member_kind == "rule" and row.member[len(_RULE_PREFIX):] in stale_rules)
+    ]
+    anchors = _rule_anchors(live_rows, claims, facts)
+    nodes, edges = layer_rows(rows, display, anchors, stale_rules)
 
     l3_of_unit = {
         row.member: row.capability for row in rows if row.level == 3 and row.member_kind not in ("capability", "rule")
@@ -446,10 +475,9 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
         if a is not None and b is not None and a != b:
             counts[(a, b)] = counts.get((a, b), 0) + 1
     unassigned_units = sorted({u for u in units.values() if u not in l3_of_unit})
-    rule_members = set(rule_l3)
-    unassigned_rules = sorted(c["id"] for c in rule_claims(claims) if c["id"] not in rule_members)
+    unassigned_rules = sorted(rule for rule in live if rule not in all_rule_l3)
 
-    document = capabilities_document(rows, names, labels, union, unassigned_units, unassigned_rules)
+    document = capabilities_document(live_rows, names, labels, union, unassigned_units, unassigned_rules, stale_rules)
     return RenderOutputs(
         tuple(nodes),
         tuple(edges),
