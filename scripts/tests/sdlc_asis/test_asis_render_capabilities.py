@@ -388,7 +388,7 @@ def test_render_outputs_refuses_a_malformed_relation_claim(tmp_path):
 
     rows, union = _project_with_map(tmp_path)
     _relation_ledger(tmp_path, ("AS-DB-007", "ORDERS", ["CUSTOMER_ID", "SHOP_ID"], "CUSTOMER", ["ID"]))
-    with pytest.raises(ScanRefused, match=r"claim AS-DB-007.*different lengths"):
+    with pytest.raises(ScanRefused, match="AS-DB-007"):
         rc.render_outputs(tmp_path, rows, union)
 
 
@@ -408,9 +408,36 @@ def test_render_outputs_counts_the_relations_of_the_ledger_of_today(tmp_path):
     first = yaml.safe_load(rc.render_outputs(tmp_path, rows, union).yaml)
     assert (first["relations_used"], first["relations_skipped"]) == (0, 0)
     assert first["not_read"] == ["as-is/int/file-interfaces.csv"]
-    # phase 2 accepts two more foreign keys after the build: the map is the one of the build, the counts are today's
+    # phase 2 accepts three more foreign keys after the build: the map is the one of the build, the counts are today's;
+    # two of them tie the same pair of tables, so that the counts differ and swapping the two arguments shows
     _relation_ledger(tmp_path, ("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"]),
-                     ("AS-DB-002", "ORDERS", ["GHOST_ID"], "GHOST", ["ID"]))
+                     ("AS-DB-002", "ORDERS", ["GHOST_ID"], "GHOST", ["ID"]),
+                     ("AS-DB-003", "ORDERS", ["BILLING_ID"], "CUSTOMER", ["BILLING"]))
     later = yaml.safe_load(rc.render_outputs(tmp_path, rows, union).yaml)
-    assert (later["relations_used"], later["relations_skipped"]) == (1, 1)
+    assert (later["relations_used"], later["relations_skipped"]) == (2, 1)
     assert later["capabilities"] == first["capabilities"] and later["unassigned_units"] == first["unassigned_units"]
+
+
+def test_render_outputs_keeps_a_capability_of_only_tables_with_a_provisional_label(tmp_path):
+    from sdlc_asis.capabilities import build_map
+    from sdlc_asis.graph import Edge, write_layer
+
+    asis = tmp_path / "as-is"
+    files = [Node("F:@r/A.java", "file", "A.java", "r", "A.java"), Node("F:@r/B.java", "file", "B.java", "r", "B.java")]
+    tables = [Node("TBL:CUSTOMER", "table", "CUSTOMER", "r", "db.sql", 1, 4),
+              Node("TBL:ORDERS", "table", "ORDERS", "r", "db.sql", 5, 9)]
+    write_layer(asis, "scan", files, [Edge("F:@r/A.java", "F:@r/B.java", "IMPORTS", "1.0", "@r/A.java#L1")])
+    write_layer(asis, "backend", [], [])
+    write_layer(asis, "db", tables, [])  # no edge of code touches the tables: only the relation ties them
+    _relation_ledger(tmp_path, ("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"]))
+    rows, union = build_map(tmp_path)
+    (table_cap,) = {row.capability for row in rows if row.member == "TBL:CUSTOMER"}
+    assert {row.member for row in rows if row.capability == table_cap} == {"TBL:CUSTOMER", "TBL:ORDERS"}
+    outputs = rc.render_outputs(tmp_path, rows, union)
+    document = yaml.safe_load(outputs.yaml)
+    assert document["unassigned_units"] == []  # the two tables belong to a capability
+    (entry,) = [e for e in document["capabilities"] if e["id"] == table_cap]
+    assert (entry["level"], entry["units"], entry["name"], entry["claim"]) == (3, 2, None, None)
+    assert entry["label"] == "TBL:CUSTOMER"  # no module below it: the smallest unit, in alphabetical order
+    (node,) = [n for n in outputs.nodes if n.id == table_cap]
+    assert node.name == "TBL:CUSTOMER"  # the provisional label is what the layer shows

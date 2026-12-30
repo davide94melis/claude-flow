@@ -457,9 +457,7 @@ def test_accepted_relation_ties_two_table_units():
 
 
 def test_relation_weight_adds_to_the_code_weight_of_the_same_pair(monkeypatch):
-    union = _union_with_tables()
-    union = GraphUnion(union.nodes, union.edges + (_edge(CUSTOMER, ORDERS, "READS", "0.5"),),
-                       union.layers, ())
+    union = _union_with_tables(_edge(CUSTOMER, ORDERS, "READS", "0.5"))
     claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
     seen = []
     real = cap.louvain_passes
@@ -513,6 +511,39 @@ def test_repeated_relation_pairs_add_up():
     assert _relations_of(claims, union) == ({(CUSTOMER, ORDERS): 18}, 2, 0)
 
 
+def test_the_confidence_of_a_relation_does_not_change_its_weight():
+    union = _union_with_tables()
+    facts = {"f-rel": _relation_fact("f-rel", confidence=0.4)}
+    claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
+    entries = cap.accepted_relation_entries(_by_id(claims), facts)
+    assert [entry["confidence"] for entry in entries] == [0.4]  # the entry carries it: the weight does not read it
+    weights, used, skipped = cap.relation_weights(entries, set(unit_map(union).values()))
+    assert (weights, used, skipped) == ({(CUSTOMER, ORDERS): 9}, 1, 0)
+    assert all(isinstance(weight, int) for weight in weights.values())
+
+
+def _revised_relation(first_status, last_status):
+    """The two revisions of one relation claim: the claims of phase 2 are revised when a person decides on them."""
+    first = _relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"], status=first_status)
+    return first, {**first, "rev": 2, "status": last_status}
+
+
+def test_a_refuted_last_revision_cancels_the_relation_that_the_first_one_accepted():
+    union = _union_with_tables()
+    first, last = _revised_relation("inferred", "refuted")
+    rows = compute_rows(union, {last["id"]: last}, [first, last], _REL_FACTS, None)  # last revisions, then all of them
+    assert rows == compute_rows(union, {}, [], {}, None)
+    assert _l3_groups(rows) == {frozenset({A1, A2, CUSTOMER}), frozenset({B1, B2, ORDERS})}
+
+
+def test_a_confirmed_last_revision_is_the_one_relation_that_counts_once():
+    union = _union_with_tables()
+    first, last = _revised_relation("inferred", "confirmed")
+    rows = compute_rows(union, {last["id"]: last}, [first, last], _REL_FACTS, None)  # no refusal for the same id
+    assert rows == _rows_with([first], union)
+    assert _l3_groups(rows) == {frozenset({A1, A2}), frozenset({B1, B2}), frozenset({CUSTOMER, ORDERS})}
+
+
 def test_refuted_relation_is_ignored():
     union = _union_with_tables()
     claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"], status="refuted")]
@@ -530,7 +561,7 @@ def test_malformed_relation_claim_is_refused_naming_it(tmp_path):
     (root / "as-is/evidence.ndjson").write_text(json.dumps(_REL_FACTS["f-rel"]) + "\n", encoding="utf-8")
     with pytest.raises(RelationsError) as raised:
         accepted_relations([bad], _REL_FACTS)
-    with pytest.raises(ScanRefused, match=r"claim AS-DB-007.*different lengths") as exc:
+    with pytest.raises(ScanRefused, match="AS-DB-007") as exc:
         cap.build_map(root)
     assert str(exc.value) == str(raised.value)  # the message of the function, unchanged
 

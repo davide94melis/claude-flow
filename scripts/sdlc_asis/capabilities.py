@@ -162,7 +162,8 @@ def accepted_relation_entries(claims: Mapping[str, dict], facts: Mapping[str, di
     ``claims`` are the last revisions; the ledger is the source, the file is not read.
 
     Raises:
-        ScanRefused: a relation claim is malformed (the message of :class:`RelationsError`, which names the claim).
+        ScanRefused: a relation claim is malformed or repeats a relation already accepted by another claim (the
+            message of :class:`RelationsError`, which names the claim).
     """
     try:
         return accepted_relations(claims.values(), facts)
@@ -313,7 +314,11 @@ def compute_rows(
     facts: Mapping[str, dict],
     previous: list[MapRow] | None,
 ) -> list[MapRow]:
-    """The rows of ``capability-map.csv`` (pure)."""
+    """The rows of ``capability-map.csv`` (no I/O).
+
+    Raises:
+        ScanRefused: a relation claim is malformed or repeats an accepted relation (DP04d-16).
+    """
     units = unit_map(union)
     weights = unit_weights(union, units)
     fk_weights, _used, _skipped = relation_weights(accepted_relation_entries(claims, facts), set(units.values()))
@@ -406,7 +411,12 @@ def read_map(root: Path) -> list[MapRow] | None:
 
 
 def build_map(root: Path) -> tuple[list[MapRow], GraphUnion]:
-    """Read the graph, the ledger and the previous map of ``root`` and compute the rows (no write, no gate)."""
+    """Read the graph, the ledger and the previous map of ``root`` and compute the rows (no write, no gate).
+
+    Raises:
+        ScanRefused: a layer, the previous map or a line of the ledger is malformed, or a relation claim is
+            malformed or repeats an accepted relation (DP04d-16).
+    """
     root = Path(root)
     union = read_union(root / "as-is")
     claim_rows = _strict_rows(root / _CLAIMS_PATH, _CLAIMS_PATH)

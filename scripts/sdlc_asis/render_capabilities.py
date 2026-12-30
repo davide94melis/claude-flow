@@ -470,6 +470,7 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
         )
     claims = claims_last_rev_strict(root)
     facts = read_facts(root)
+    # a bad relation claim is refused before the other reads (DP04d-16); the counts describe today's ledger (DP04d-19)
     entries = accepted_relation_entries(claims, facts)
     symbols = symbol_index(_read_dicts(root, _SYMBOLS_PATH))
     own = name_claims(claims)
@@ -613,8 +614,9 @@ def capabilities_build(
     running ``capabilities-build`` again rewrites everything and gives the same bytes.
 
     Raises:
-        ScanRefused: the project fails the gate, a setting is invalid, a layer, the previous map, a line of the
-            ledger or a relation claim is malformed, or the manifest cannot be refreshed.
+        ScanRefused: the project fails the gate, a setting is invalid, a layer, the previous map or a line of the
+            ledger is malformed, a relation claim is malformed or repeats a relation already accepted by another
+            claim, or the manifest cannot be refreshed.
         ScanEnvironmentError: the ``scan`` or the ``backend`` layer is missing.
     """
     root = Path(project_root)

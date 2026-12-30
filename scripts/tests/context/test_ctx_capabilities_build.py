@@ -313,6 +313,9 @@ def _add_demo_relation(root: Path, *, parent_columns: list[str], render: bool) -
         accepted.write_bytes(render_relations([claim], {fact["fact_id"]: fact}).encode("utf-8"))
 
 
+# ORDINI and CLIENTI are already tied by code on the demo: this proves the read from the ledger and the counts; the
+# effect on the groups is proved by test_asis_capabilities.py (for instance
+# test_isolated_table_joins_a_capability_through_a_relation)
 def test_accepted_foreign_key_is_used_on_the_demo(post_phase3_project, tmp_path):
     root = copy_project(post_phase3_project, tmp_path / "fk")
     _add_demo_relation(root, parent_columns=["ID_CLIENTE"], render=True)
@@ -320,6 +323,10 @@ def test_accepted_foreign_key_is_used_on_the_demo(post_phase3_project, tmp_path)
     assert done.returncode == 0, done.stderr.decode("utf-8")
     document = yaml.safe_load(_text(root / "as-is/capabilities.yaml"))
     assert (document["relations_used"], document["relations_skipped"]) == (1, 0)
+    built = _snapshot(root)
+    again = run_cli("capabilities-build", root)  # the path that reads the ledger is deterministic, byte for byte
+    assert again.returncode == 0, again.stderr.decode("utf-8")
+    assert _snapshot(root) == built
     checked = run_cli("validate", root)
     assert checked.returncode == 0, checked.stdout.decode("utf-8") + checked.stderr.decode("utf-8")
     assert "OK" in checked.stdout.decode("utf-8")
