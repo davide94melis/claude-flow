@@ -419,6 +419,11 @@ def check_name(name: Any) -> str:
     return ""
 
 
+def _shown(value: Any) -> str:
+    """A string as it is, anything else as one line of JSON (for a message about an untrusted value)."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=repr)
+
+
 def _unique(items: Iterable[Any]) -> list[Any]:
     return list(dict.fromkeys(items))
 
@@ -480,6 +485,10 @@ class _State:
     def reject(self, description: str, reason: str) -> None:
         self.rejected.append((description, reason))
 
+    def tree_of(self, tree: Any) -> dict | None:
+        """The entry of ``args["trees"]`` named ``tree``; ``None`` unless it is a string that was sent (untrusted input)."""
+        return self.trees.get(tree) if isinstance(tree, str) else None
+
     def facts(self, label: str, citations: Any, sent: set[str], confidence: float) -> list[dict] | None:
         """The valid facts, or ``None`` after rejecting ``label`` (the dropped citations are logged either way)."""
         facts, reasons = _valid_facts(CAPABILITIES, citations, sent, self.sources, confidence)
@@ -497,9 +506,9 @@ class _State:
         label = f"name of {cap}" if isinstance(cap, str) else "<malformed name entry>"
         if not isinstance(cap, str) or confidence is None or not isinstance(description, str):
             return self.reject(label, REASON_NAME_ENTRY)
-        tree = self.trees.get(entry.get("tree"))
+        tree = self.tree_of(entry.get("tree"))
         if tree is None:
-            return self.reject(label, f"tree not sent to the model: {entry.get('tree')}")
+            return self.reject(label, f"tree not sent to the model: {_shown(entry.get('tree'))}")
         capability = next((c for c in tree["capabilities"] if c["id"] == cap and c["to_name"]), None)
         if capability is None:
             return self.reject(label, f"capability not offered for naming in this tree: {cap}")
@@ -531,9 +540,9 @@ class _State:
         label = f"verdict {verdict} on {claim_id} ({cap})"
         if verdict not in VERDICTS or not isinstance(claim_id, str) or not isinstance(cap, str):
             return self.reject(label, REASON_VERDICT)
-        tree = self.trees.get(item.get("tree"))
+        tree = self.tree_of(item.get("tree"))
         if tree is None:
-            return self.reject(label, f"tree not sent to the model: {item.get('tree')}")
+            return self.reject(label, f"tree not sent to the model: {_shown(item.get('tree'))}")
         offered = self.declared.get(claim_id)
         if offered is None or tree["tree"] not in offered["trees"]:
             return self.reject(label, "claim not sent to the model for this tree")

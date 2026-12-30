@@ -209,3 +209,21 @@ def test_ingest_without_args_is_an_environment_error(built6, tmp_path):
     path.write_text(json.dumps({"names": [], "verdicts": []}), "utf-8")
     with pytest.raises(ScanEnvironmentError, match="capabilities-prepare"):
         bc.ingest(root, path, now=lambda: AT)
+
+
+def test_a_non_string_tree_is_rejected_without_stopping_the_ingest(named6, tmp_path):
+    root, args, _outcome, _proposals, good = named6
+    work = copy_project(root, tmp_path / "copy")
+    tree, cap = _entries(args)[good]
+    source = next(s for s in cap["sources"] if s.endswith("OrderValidator.java"))
+    claim_id = next(iter(_verdict_targets(args)))
+    verdict = {**_verdict(args, claim_id, "refuted"), "tree": ["x"]}
+    result = synthetic_result(work, [_name(good, source, tree=[]), _name(good, source, tree={}), _name(good, source)], [verdict])
+    path = work / "result.json"
+    path.write_text(json.dumps(result), "utf-8")
+    outcome = bc.ingest(work, path, now=lambda: AT)
+    reasons = [reason for _what, reason in outcome.rejected]
+    assert reasons == [
+        "tree not sent to the model: []", "tree not sent to the model: {}", 'tree not sent to the model: ["x"]',
+    ]
+    assert outcome.created == 1 and outcome.revised == 0
