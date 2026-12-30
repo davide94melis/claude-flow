@@ -248,3 +248,44 @@ def test_a_closed_block_comment_between_tuples_is_still_followed_by_the_next_tup
     text = "INSERT INTO t VALUES ('Zq1x', 1) /* a */, /* b */ ('Zq2x', 2) /* unclosed"
     out = redact(text, language=language).text
     assert not re.search(r"Zq[12]x", out), language
+
+
+# R04a-104 round 2: ONE far `*/` made every `/*` look closed, and a `--` on one long line is read to its end from
+# every tuple. The gap between two tuples is read by jumping over its comments (the positions of `*/` and of
+# the line ends are found once) and every stretch walked is remembered: no shape of the gap is read twice.
+_GAP_STORMS = {
+    "a far */, VALUES tuples": lambda n: "VALUES (1)/*" * n + "*/VALUES ('Zq1x')",
+    "a far */, INSERT statements": lambda n: "INSERT INTO t VALUES (12345678)/*" * n + "*/INSERT INTO t VALUES ('Zq1x');\n",
+    "dashes on one line, VALUES tuples": lambda n: "VALUES (1)--" * n + "\nVALUES ('Zq1x')",
+    "dashes on one line, INSERT statements": lambda n: "INSERT INTO t VALUES (12345678)--" * n + "\nINSERT INTO t VALUES ('Zq1x');\n",
+    "hashes on one line": lambda n: "VALUES (1)#" * n + "\nVALUES ('Zq1x')",
+    "dashes, then a long run of blanks": lambda n: "VALUES (1)--" * n + "\n" + " " * 200_000 + "\nVALUES ('Zq1x')",
+    "many short closed comments": lambda n: "VALUES (1) /* a */ " * n + "VALUES ('Zq1x')",
+    "concatenation quotes": lambda n: 'VALUES (1)"' * n + "VALUES ('Zq1x')",
+    "rows with a closed comment between": lambda n: "INSERT INTO t VALUES " + "(1) /* a */, " * n + "('Zq1x');\n",
+    "rows with a line comment between": lambda n: "INSERT INTO t VALUES " + "(1) -- a\n, " * n + "('Zq1x');\n",
+}
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize("name", list(_GAP_STORMS))
+@pytest.mark.parametrize("size", _STORM_SIZES)
+def test_the_gap_between_tuples_is_read_in_linear_time_for_every_shape(size, name, language):
+    text = _GAP_STORMS[name](size)
+    started = time.perf_counter()
+    out = redact(text, language=language).text
+    assert time.perf_counter() - started < 2, (name, size, language)
+    assert "Zq1x" not in out, (name, size, language)
+    assert out.count("\n") == text.count("\n")
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize(
+    "gap",
+    ("", " ", "/* a */", "-- a\n", "/* a, b */ -- c ( d\n /* e */", '" + "', "/**/ /**/", "--\n--\n", "/*/ x */"),
+)
+def test_every_kind_of_gap_between_two_tuples_is_followed_by_the_next_tuple(gap, language):
+    text = f"INSERT INTO t VALUES ('Zq1x', 1){gap},{gap}('Zq2x', 2){gap},{gap}('Zq3x', 3);\n"
+    out = redact(text, language=language).text
+    assert not re.search(r"Zq[123]x", out), (gap, language)
+    assert out.count("\n") == text.count("\n")

@@ -105,7 +105,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from heapq import heappop, heappush
 from pathlib import Path
@@ -208,16 +208,10 @@ _INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
 # Not `.values(`: that is a method call (`Object.values(row)`), SQL never has a dot before VALUES.
 _VALUES_OPEN = re.compile(r"(?<!\.)\bVALUES\b\s*\(", re.IGNORECASE)
 _STATEMENT_KEYWORD = re.compile(r"\bINSERT\b|(?<!\.)\bVALUES\b\s*\(", re.IGNORECASE)
-# Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it.
-# Every alternative can be matched in ONE way only (a line comment runs to the end of its line, a block
-# comment cannot contain `*/`): in a repeated group an ambiguous one backtracks exponentially, so a run of
-# dashes or of `/**/` after a tuple would hang the scan. A `/*` with no `*/` after it is read to the end of the
-# text once per tuple (quadratic): where none can close, the variant with no block comment is used (`_next_tuple`).
-_GAP = r'(?:\s|--[^\n]*(?=\n|\Z){}|"\s*\+\s*")*'
-_NEXT_TUPLE, _NEXT_TUPLE_FLAT = (
-    re.compile(_GAP.format(comment) + "," + _GAP.format(comment) + r"(?=\()", re.DOTALL)
-    for comment in (r"|/\*[^*]*(?:\*(?!/)[^*]*)*\*/", "")
-)
+# Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it. A pattern would
+# read a comment to its end from every tuple (a `/*` with a far `*/`, a `--` on a long line: quadratic): `_gap_end` jumps.
+_GAP_STEP = re.compile(r'\s+|"\s*\+\s*"|(?P<line>--)|(?P<block>/\*)')
+_COMMENT_ENDS = {"line": (re.compile(r"\n|\Z"), 0, 0), "block": (re.compile(r"\*/"), 2, 2)}  # its end, skip, width
 _SQL_STRING = r"'(?:''|[^'])*(?:'|\Z)"
 _SQL_STRING_ESCAPED = r"'(?:''|\\.|[^'\\])*(?:'|\Z)"
 _SQL_TOKENS = tuple(
@@ -513,18 +507,51 @@ class _Unresolved:
     standard: dict[int, tuple[str, int]]
     escaped: dict[int, tuple[str, int]]
     limit: int
-    last_close: int = -1  # where the last `*/` of the text starts, -1 when there is none
     spent: int = 0
+    gaps: dict[int, int] = field(default_factory=dict)  # where the gap that starts at a point ends (`_gap_end`)
+    closers: dict[str, list[int]] = field(default_factory=dict)  # every `*/` and every newline of the text, once found
 
     @classmethod
     def empty(cls, text: str) -> _Unresolved:
         """The tables for ``text``: four readings of every character is far above any real text."""
-        return cls({}, {}, 4 * len(text) + _MIN_SCAN_BUDGET, text.rfind("*/"))
+        return cls({}, {}, 4 * len(text) + _MIN_SCAN_BUDGET)
 
 
-def _next_tuple(text: str, end: int, unresolved: _Unresolved) -> re.Match[str] | None:
-    """The comma that continues a list of tuples after ``end``; past the last ``*/`` no block comment is tried."""
-    return (_NEXT_TUPLE if end <= unresolved.last_close else _NEXT_TUPLE_FLAT).match(text, end)
+def _step_end(text: str, position: int, unresolved: _Unresolved) -> int | None:
+    """The end of the blank, comment or ``" + "`` that starts at ``position``; None when none does (a ``/*`` with no ``*/``)."""
+    step = _GAP_STEP.match(text, position)
+    if step is None or step.lastgroup is None:
+        return None if step is None else step.end()
+    pattern, skip, width = _COMMENT_ENDS[step.lastgroup]
+    ends = unresolved.closers.get(step.lastgroup)
+    if ends is None:
+        ends = unresolved.closers[step.lastgroup] = [found.start() for found in pattern.finditer(text)]
+    index = bisect_left(ends, position + skip)
+    return ends[index] + width if index < len(ends) else None
+
+
+def _gap_end(text: str, position: int, unresolved: _Unresolved) -> int:
+    """Where the gap of blanks, comments and ``" + "`` from ``position`` ends: linear in the text in all, whatever its shape.
+
+    A comment is jumped over (the positions of every ``*/`` and newline are found once) and every point walked is remembered.
+    """
+    walked: list[int] = []
+    while (end := unresolved.gaps.get(position)) is None:
+        walked.append(position)
+        if (after := _step_end(text, position, unresolved)) is None:
+            end = position
+            break
+        position = after
+    unresolved.gaps.update(dict.fromkeys(walked, end))
+    return end
+
+
+def _next_tuple(text: str, end: int, unresolved: _Unresolved) -> int | None:
+    """Where the next tuple of the list that goes on after ``end`` opens (its `(`): a comma, with a gap on each side."""
+    if not text.startswith(",", comma := _gap_end(text, end, unresolved)):
+        return None
+    opening = _gap_end(text, comma + 1, unresolved)
+    return opening if text.startswith("(", opening) else None
 
 
 _MAX_DEPTH = 1023
@@ -602,7 +629,7 @@ def _standard_chain_end(text: str, start: int, sql: bool, unresolved: _Unresolve
         following = _next_tuple(text, end, unresolved)
         if following is None:
             return end, True
-        position = following.end()
+        position = following
 
 
 def _tuple_end(text: str, start: int, sql: bool, unresolved: _Unresolved) -> tuple[int, bool, int | None]:
@@ -712,7 +739,7 @@ def _tuples(
         for list_end in (end, other_end):
             following = None if list_end is None else _next_tuple(text, list_end, unresolved)
             if following is not None:
-                heappush(pending, following.end())
+                heappush(pending, following)
         for opening in openings[bisect_left(openings, max(start + 1, queued_to)):bisect_left(openings, end)]:
             heappush(pending, opening)
         queued_to = max(queued_to, end)
