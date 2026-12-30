@@ -207,7 +207,8 @@ def _guarded_declared(root: Path, declared: list[dict], clock: Callable[[], date
     """The declared claims with their statements through the egress builder (one log line for all of them).
 
     Rewritten here, not imported from ``bridge``, because it carries the name and the version of the prompt of this
-    phase. The text that goes into ``args.json`` is the redaction numbered in the same order as in the payload.
+    phase. ``test_guarded_declared_copy_redacts_like_the_phase_3_original`` keeps it equal to the original.
+    The text that goes into ``args.json`` is the redaction numbered in the same order as in the payload.
     """
     if not declared:
         return []

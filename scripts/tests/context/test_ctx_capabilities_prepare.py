@@ -16,6 +16,7 @@ from sdlc_asis import bridge_capabilities as bc
 from sdlc_asis import egress
 from sdlc_asis.egress import EGRESS_LOG
 from sdlc_asis.scan import ScanEnvironmentError
+from sdlc_asis.slices import slice_id
 
 AT = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
 
@@ -61,7 +62,18 @@ def test_prepare_writes_args_with_trees_and_absolute_payload_paths(prepared):
 
 
 def test_payload_holds_only_files_of_selected_slices_and_the_outline(prepared):
-    _root, args, _added = prepared
+    root, args, _added = prepared
+    selection = set(json.loads((root / "as-is/slice-selection.json").read_text("utf-8"))["slices"])
+    purchased = {
+        f"@{r['repo']}/{r['path']}"
+        for r in (json.loads(line) for line in (root / "as-is/inventory.jsonl").read_text("utf-8").splitlines() if line)
+        if r["role"] == "code" and r["content"] == "text" and slice_id(r["repo"], r["module"]) in selection
+    }
+    assert purchased
+    for tree in args["trees"]:
+        assert set(tree["sources"]) <= purchased
+        for cap in tree["capabilities"]:
+            assert set(cap["sources"]) <= purchased
     for tree in args["trees"]:
         text = Path(tree["payload_path"]).read_text("utf-8")
         assert text.startswith(f"=== {MAP}#{tree['tree']} ===")
@@ -157,3 +169,23 @@ def test_summary_counts_one_agent_per_tree(prepared):
     total = sum(i["tokens_with_agent_context"] for i in args["estimates"].values())
     assert f"{total:,}" in lines[1]
     assert lines[2:] == [f"skipped {s['tree']}: {s['reason']}" for s in args["skipped"]]
+
+
+def test_guarded_declared_copy_redacts_like_the_phase_3_original(tmp_path):
+    """The copy in bridge_capabilities must redact exactly as bridge._guarded_declared; only the logged prompt differs."""
+    from sdlc_asis import bridge
+
+    declared = [
+        {"id": "AS-X-001", "statement": "Contact mario.rossi@example.com about the export", "slices": [], "labels": ["a"]},
+        {"id": "AS-X-002", "statement": "Mail anna.bianchi@example.org and mario.rossi@example.com", "labels": ["b"]},
+    ]
+    out = {}
+    for name, func in (("phase3", bridge._guarded_declared), ("phase6", bc._guarded_declared)):
+        root = tmp_path / name
+        (root / "as-is").mkdir(parents=True)
+        out[name] = [d["statement"] for d in func(root, declared, lambda: AT)]
+        out[name + "-log"] = json.loads((root / EGRESS_LOG).read_text("utf-8").splitlines()[-1])
+    assert out["phase3"] == out["phase6"]
+    assert "example.com" not in "".join(out["phase6"])
+    assert out["phase3-log"]["prompt"] == "backend-rules:declared"
+    assert out["phase6-log"]["prompt"] == bc.DECLARED_PROMPT

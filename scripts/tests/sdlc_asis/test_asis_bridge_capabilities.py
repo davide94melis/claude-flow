@@ -85,3 +85,17 @@ def test_declared_for_offers_judgeable_claims_with_capabilities():
     ]
     assert offered[0] == {"id": "AS-A-001", "statement": "s AS-A-001", "labels": ["label-x"], "trees": ["CAP-L1-01"]}
     assert offered[2]["labels"] == ["l1", "l2"]
+
+
+def test_bought_units_keeps_only_code_text_files_of_selected_slices_in_readable_repos():
+    def row(repo, module, path, role="code", content="text"):
+        return {"repo": repo, "module": module, "path": path, "role": role, "content": content}
+
+    inventory = [
+        row("r", "m1", "a.java"),                      # selected: kept
+        row("r", "m2", "b.java"),                      # unselected module: dropped
+        row("r", "m1", "c.bin", content="binary"),     # not text: dropped
+        row("r", "m1", "d.xml", role="build"),         # not code: dropped
+        row("other", "m1", "e.java"),                  # repo not readable: dropped
+    ]
+    assert bc.bought_units(inventory, ["r:m1", "other:m1"], {"r"}) == {"F:@r/a.java": ("r", "m1")}
