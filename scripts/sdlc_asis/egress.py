@@ -211,9 +211,13 @@ _STATEMENT_KEYWORD = re.compile(r"\bINSERT\b|(?<!\.)\bVALUES\b\s*\(", re.IGNOREC
 # Between two tuples: a comma, with blanks, SQL comments and the `" + "` of a concatenation around it.
 # Every alternative can be matched in ONE way only (a line comment runs to the end of its line, a block
 # comment cannot contain `*/`): in a repeated group an ambiguous one backtracks exponentially, so a run of
-# dashes or of `/**/` after a tuple would hang the scan.
-_GAP = r'(?:\s|--[^\n]*(?=\n|\Z)|/\*[^*]*(?:\*(?!/)[^*]*)*\*/|"\s*\+\s*")*'
-_NEXT_TUPLE = re.compile(_GAP + "," + _GAP + r"(?=\()", re.DOTALL)
+# dashes or of `/**/` after a tuple would hang the scan. A `/*` with no `*/` after it is read to the end of the
+# text once per tuple (quadratic): where none can close, the variant with no block comment is used (`_next_tuple`).
+_GAP = r'(?:\s|--[^\n]*(?=\n|\Z){}|"\s*\+\s*")*'
+_NEXT_TUPLE, _NEXT_TUPLE_FLAT = (
+    re.compile(_GAP.format(comment) + "," + _GAP.format(comment) + r"(?=\()", re.DOTALL)
+    for comment in (r"|/\*[^*]*(?:\*(?!/)[^*]*)*\*/", "")
+)
 _SQL_STRING = r"'(?:''|[^'])*(?:'|\Z)"
 _SQL_STRING_ESCAPED = r"'(?:''|\\.|[^'\\])*(?:'|\Z)"
 _SQL_TOKENS = tuple(
@@ -509,12 +513,18 @@ class _Unresolved:
     standard: dict[int, tuple[str, int]]
     escaped: dict[int, tuple[str, int]]
     limit: int
+    last_close: int = -1  # where the last `*/` of the text starts, -1 when there is none
     spent: int = 0
 
     @classmethod
-    def empty(cls, size: int) -> _Unresolved:
-        """The tables for a text of ``size`` characters: four readings of every character is far above any real text."""
-        return cls({}, {}, 4 * size + _MIN_SCAN_BUDGET)
+    def empty(cls, text: str) -> _Unresolved:
+        """The tables for ``text``: four readings of every character is far above any real text."""
+        return cls({}, {}, 4 * len(text) + _MIN_SCAN_BUDGET, text.rfind("*/"))
+
+
+def _next_tuple(text: str, end: int, unresolved: _Unresolved) -> re.Match[str] | None:
+    """The comma that continues a list of tuples after ``end``; past the last ``*/`` no block comment is tried."""
+    return (_NEXT_TUPLE if end <= unresolved.last_close else _NEXT_TUPLE_FLAT).match(text, end)
 
 
 _MAX_DEPTH = 1023
@@ -589,7 +599,7 @@ def _standard_chain_end(text: str, start: int, sql: bool, unresolved: _Unresolve
         kind, end = _scan_tuple(text, position, _SQL_TOKENS[0], unresolved, False)
         if kind != "closed":
             return (len(text) if sql else _literal_end(text, position, unresolved)), False
-        following = _NEXT_TUPLE.match(text, end)
+        following = _next_tuple(text, end, unresolved)
         if following is None:
             return end, True
         position = following.end()
@@ -700,7 +710,7 @@ def _tuples(
         if not closed:
             continue
         for list_end in (end, other_end):
-            following = None if list_end is None else _NEXT_TUPLE.match(text, list_end)
+            following = None if list_end is None else _next_tuple(text, list_end, unresolved)
             if following is not None:
                 heappush(pending, following.end())
         for opening in openings[bisect_left(openings, max(start + 1, queued_to)):bisect_left(openings, end)]:
@@ -724,7 +734,7 @@ def _values_hits(text: str, sql: bool, shape_all: bool | None = None) -> Iterato
     open_starts = [found.start() for found in opens]
     open_parens = [found.end() - 1 for found in opens]
     semicolon = -1  # the next `;` at or after the position being read, len(text) when there is none
-    unresolved = _Unresolved.empty(len(text))
+    unresolved = _Unresolved.empty(text)
     read: list[tuple[int, int]] = []  # the INSERT statements already read, as disjoint spans in order
     resume = 0
     insert_all = sql if shape_all is None else shape_all

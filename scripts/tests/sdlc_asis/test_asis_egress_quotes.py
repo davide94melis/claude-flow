@@ -221,3 +221,30 @@ def test_a_value_after_a_spent_budget_is_shaped_whole_in_every_language(tail, la
     out = redact(_SPENT_BUDGET + tail, language=language).text
     assert not re.search(r"Marco|Rosso|Bianchi|Anna|Zq1x", out), (tail, language)
     assert out.count("\n") == (_SPENT_BUDGET + tail).count("\n")
+
+
+# R04a-104: after a closed tuple the gap to the next one may hold a block comment, and a `/*` with no `*/` anywhere
+# after it was read to the end of the text (and given up) once per tuple: quadratic, and outside the scan budget.
+_UNCLOSED_COMMENTS = {
+    "VALUES tuples": lambda n: "VALUES (1)/*" * n + "VALUES ('Zq1x')",
+    "INSERT statements": lambda n: "INSERT INTO t VALUES (12345678)/*" * n + "INSERT INTO t VALUES ('Zq1x');\n",
+}
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+@pytest.mark.parametrize("name", list(_UNCLOSED_COMMENTS))
+@pytest.mark.parametrize("size", _STORM_SIZES)
+def test_unclosed_block_comments_after_closed_tuples_are_read_in_linear_time(size, name, language):
+    text = _UNCLOSED_COMMENTS[name](size)
+    started = time.perf_counter()
+    out = redact(text, language=language).text
+    assert time.perf_counter() - started < 2, (name, size, language)
+    assert "Zq1x" not in out, (name, size, language)
+    assert out.count("\n") == text.count("\n")
+
+
+@pytest.mark.parametrize("language", ["sql", None, "java"])
+def test_a_closed_block_comment_between_tuples_is_still_followed_by_the_next_tuple(language):
+    text = "INSERT INTO t VALUES ('Zq1x', 1) /* a */, /* b */ ('Zq2x', 2) /* unclosed"
+    out = redact(text, language=language).text
+    assert not re.search(r"Zq[12]x", out), language
