@@ -12,8 +12,8 @@ the graph of the whole perimeter into capabilities on three levels and writes ``
 ``capabilities`` layer of the graph (and the merged graph), ``capabilities.yaml``, ``traceability.csv`` and
 ``service-map.mmd``. It prints one ``wrote <path>`` line per file and then a one-line summary on stdout, and each
 warning as ``warning: <text>`` on stderr. Exit status as for ``backend-extract``: 0 done; 1 refused (the project fails
-the gate, a setting is invalid, a layer, the previous map or a line of the ledger is malformed); 2 wrong arguments, a ``project_root`` that is
-not a directory, or a missing ``scan`` or ``backend`` layer or checkout.
+the gate, a setting is invalid, a layer, the previous map, a line of the ledger or a relation claim is malformed); 2 wrong arguments,
+a ``project_root`` that is not a directory, or a missing ``scan`` or ``backend`` layer or checkout.
 
 ``capabilities-prepare`` builds the egress-guarded payloads of the capability trees and the arguments of the workflow
 ``sdlc-asis-capabilities-names`` (see ``bridge_capabilities``): it prints ``wrote <args.json>`` and the cost estimate. Exit

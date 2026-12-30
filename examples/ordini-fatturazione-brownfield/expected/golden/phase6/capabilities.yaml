@@ -7,8 +7,9 @@ missing_layers:
 - frontend
 - integrations
 not_read:
-- as-is/db/relations.accepted.yaml
 - as-is/int/file-interfaces.csv
+relations_used: 0
+relations_skipped: 0
 capabilities:
 - id: CAP-L1-01
   level: 1

@@ -2,11 +2,11 @@
 
 This module is the deterministic skeleton of the phase. It reads the five graph layers that earlier phases wrote
 (never the ``capabilities`` layer, or the grouping would depend on itself), reduces the nodes to *units*
-(DP04d-1), weighs the pairs of units with integer weights (DP04d-2), groups them with
-:mod:`sdlc_asis.communities` into three levels, and assigns the ledger rules (DP04d-6). The result is a list of
-:class:`MapRow`, serialised by :func:`map_bytes` as ``as-is/capability-map.csv`` (DP04d-7). Rendering the graph
-layer and the other outputs from that file is the job of ``render_capabilities``, which imports this module and
-never the other way round.
+(DP04d-1), weighs the pairs of units with integer weights (DP04d-2) and adds a weight for each foreign key that
+phase 2 accepted (DP04d-16, DP04d-17), groups them with :mod:`sdlc_asis.communities` into three levels, and
+assigns the ledger rules (DP04d-6). The result is a list of :class:`MapRow`, serialised by :func:`map_bytes` as
+``as-is/capability-map.csv`` (DP04d-7). Rendering the graph layer and the other outputs from that file is the job
+of ``render_capabilities``, which imports this module and never the other way round.
 
 Nothing here writes a file or runs the gate: :func:`build_map` only reads.
 """
@@ -27,6 +27,7 @@ from .communities import (
     parse_cap_id,
     three_levels,
 )
+from .db_relations import RelationsError, accepted_relations
 from .graph import LAYER_ORDER, NODE_KINDS, Edge, Node, _edge_rank, _fill, file_node_id, read_layer
 from .ledger import Row, project_last_rev, read_jsonl
 from .scan import ScanEnvironmentError, ScanRefused
@@ -39,7 +40,8 @@ CONFIDENCE_WEIGHT = {"1.0": 10, "0.9": 9, "0.6": 6, "0.5": 5, "0.2": 2}
 OWN_UNIT_KINDS = frozenset({"table", "job", "interface", "endpoint"})
 READ_LAYERS = tuple(layer for layer in LAYER_ORDER if layer != "capabilities")
 REQUIRED_LAYERS = {"scan": "scan", "backend": "backend-extract"}
-NOT_READ = ("as-is/db/relations.accepted.yaml", "as-is/int/file-interfaces.csv")
+FK_WEIGHT = 9
+NOT_READ = ("as-is/int/file-interfaces.csv",)
 EXTRACTOR = "louvain"
 EXTRACTOR_VERSION = "1.0"
 PROMPT_NAME = "capabilities-names"
@@ -152,6 +154,41 @@ def unit_weights(union: GraphUnion, units: Mapping[str, str]) -> Weights:
         pair = (a, b) if a < b else (b, a)
         weights[pair] = weights.get(pair, 0) + CONFIDENCE_WEIGHT[edge.confidence]
     return dict(sorted(weights.items()))
+
+
+def accepted_relation_entries(claims: Mapping[str, dict], facts: Mapping[str, dict]) -> list[dict]:
+    """The accepted foreign keys of phase 2: the entries that ``relations.accepted.yaml`` renders (DP04d-16).
+
+    ``claims`` are the last revisions; the ledger is the source, the file is not read.
+
+    Raises:
+        ScanRefused: a relation claim is malformed (the message of :class:`RelationsError`, which names the claim).
+    """
+    try:
+        return accepted_relations(claims.values(), facts)
+    except RelationsError as exc:
+        raise ScanRefused(str(exc)) from exc
+
+
+def relation_weights(entries: list[dict], units: set[str]) -> tuple[Weights, int, int]:
+    """``(weights, used, skipped)``: ``FK_WEIGHT`` for the pair of ``TBL:`` units of each relation (DP04d-17).
+
+    The keys are ordered pairs ``(a, b)`` with ``a < b``, like those of :func:`unit_weights`, and entries on the same
+    pair add up. An entry is *used* when both tables are units and they differ, *skipped* otherwise (a table that is
+    not in the graph, or a relation of a table to itself): ``used + skipped == len(entries)``. The ``confidence`` of
+    the entry is not read.
+    """
+    weights: Weights = {}
+    used = skipped = 0
+    for entry in entries:
+        a, b = f"TBL:{entry['table']}", f"TBL:{entry['parentTable']}"
+        if a == b or a not in units or b not in units:
+            skipped += 1
+            continue
+        pair = (a, b) if a < b else (b, a)
+        weights[pair] = weights.get(pair, 0) + FK_WEIGHT
+        used += 1
+    return dict(sorted(weights.items())), used, skipped
 
 
 # -- ledger: facts and rules -------------------------------------------------------
@@ -279,7 +316,10 @@ def compute_rows(
     """The rows of ``capability-map.csv`` (pure)."""
     units = unit_map(union)
     weights = unit_weights(union, units)
-    passes = louvain_passes(weights)
+    fk_weights, _used, _skipped = relation_weights(accepted_relation_entries(claims, facts), set(units.values()))
+    for pair, weight in fk_weights.items():
+        weights[pair] = weights.get(pair, 0) + weight
+    passes = louvain_passes(dict(sorted(weights.items())))
     if not passes:
         return []
     partitions = three_levels(passes)  # (L1, L2, L3)

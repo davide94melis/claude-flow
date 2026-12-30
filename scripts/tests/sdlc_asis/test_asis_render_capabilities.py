@@ -116,10 +116,12 @@ def test_yaml_document_has_the_keys_in_order_and_is_stable():
     labels = provisional_labels(rows, {})
     union = GraphUnion({}, (), ("scan", "backend"), ("db", "frontend", "integrations"))
     doc = capabilities_document(rows, names, labels, union, ["TBL:Z"], ["AS-BE-002"])
-    assert list(doc) == ["schema_version", "layers", "missing_layers", "not_read", "capabilities",
-                         "unassigned_units", "unassigned_rules", "stale_rules"]
+    assert list(doc) == ["schema_version", "layers", "missing_layers", "not_read", "relations_used",
+                         "relations_skipped", "capabilities", "unassigned_units", "unassigned_rules",
+                         "stale_rules"]
     assert doc["schema_version"] == 1 and doc["layers"] == ["scan", "backend"]
-    assert doc["not_read"] == list(rc.NOT_READ)
+    assert doc["not_read"] == list(rc.NOT_READ) == ["as-is/int/file-interfaces.csv"]
+    assert doc["relations_used"] == 0 and doc["relations_skipped"] == 0  # the defaults
     entries = doc["capabilities"]
     assert [e["id"] for e in entries] == ["CAP-L1-01", "CAP-L1-02", "CAP-L2-01", "CAP-L2-02",
                                           "CAP-L3-01", "CAP-L3-02", "CAP-L3-03"]
@@ -142,6 +144,18 @@ def test_yaml_document_has_the_keys_in_order_and_is_stable():
     text = yaml_text(doc)
     assert text == yaml_text(doc) and text.endswith("\n") and "\r" not in text and "!!" not in text
     assert yaml.safe_load(text) == doc
+
+
+def test_yaml_counts_the_relations_used_and_skipped():
+    rows = _chain()
+    union = GraphUnion({}, (), ("scan", "backend"), ())
+    doc = capabilities_document(rows, {}, provisional_labels(rows, {}), union, [], [],
+                                relations_used=2, relations_skipped=1)
+    assert doc["relations_used"] == 2 and doc["relations_skipped"] == 1
+    keys = list(doc)
+    assert keys[keys.index("not_read") + 1:keys.index("capabilities")] == ["relations_used", "relations_skipped"]
+    loaded = yaml.safe_load(yaml_text(doc))
+    assert loaded["relations_used"] == 2 and loaded["relations_skipped"] == 1 and loaded == doc
 
 
 def test_service_map_escapes_quotes_and_counts_edges():
@@ -351,3 +365,52 @@ def test_render_capabilities_turns_a_missing_layer_into_a_refusal(tmp_path):
     (tmp_path / "as-is/graph/layers/scan.edges.csv").unlink()
     with pytest.raises(ScanRefused, match="scan"):
         rc.render_capabilities(tmp_path)
+
+
+# -- 04d follow-up: the accepted foreign keys (DP04d-16..19)
+
+
+def _relation_ledger(root, *relations):
+    """Write the claims and the facts of ``(claim id, table, columns, parent table, parent columns)`` relations."""
+    claims = [
+        {"id": cid, "rev": 1, "kind": "design-recovery", "status": "inferred", "evidence": ["f-rel"],
+         "relation": {"table": table, "columns": columns, "parent_table": parent, "parent_columns": parent_columns}}
+        for cid, table, columns, parent, parent_columns in relations
+    ]
+    fact = {"fact_id": "f-rel", "source_file": "@r/db/schema.sql", "locator": "L3", "extractor": "ddl+llm",
+            "confidence": 1.0}
+    (root / "as-is/claims.jsonl").write_text("".join(json.dumps(c) + "\n" for c in claims), encoding="utf-8")
+    (root / "as-is/evidence.ndjson").write_text(json.dumps(fact) + "\n", encoding="utf-8")
+
+
+def test_render_outputs_refuses_a_malformed_relation_claim(tmp_path):
+    from sdlc_asis.scan import ScanRefused
+
+    rows, union = _project_with_map(tmp_path)
+    _relation_ledger(tmp_path, ("AS-DB-007", "ORDERS", ["CUSTOMER_ID", "SHOP_ID"], "CUSTOMER", ["ID"]))
+    with pytest.raises(ScanRefused, match=r"claim AS-DB-007.*different lengths"):
+        rc.render_outputs(tmp_path, rows, union)
+
+
+def test_render_outputs_counts_the_relations_of_the_ledger_of_today(tmp_path):
+    from sdlc_asis.capabilities import build_map
+    from sdlc_asis.graph import Edge, write_layer
+
+    asis = tmp_path / "as-is"
+    files = [Node("F:@r/A.java", "file", "A.java", "r", "A.java"), Node("F:@r/B.java", "file", "B.java", "r", "B.java")]
+    tables = [Node("TBL:CUSTOMER", "table", "CUSTOMER", "r", "db.sql", 1, 4),
+              Node("TBL:ORDERS", "table", "ORDERS", "r", "db.sql", 5, 9)]
+    write_layer(asis, "scan", files, [Edge("F:@r/A.java", "F:@r/B.java", "IMPORTS", "1.0", "@r/A.java#L1")])
+    write_layer(asis, "backend", [], [])
+    write_layer(asis, "db", tables, [Edge("F:@r/A.java", "TBL:CUSTOMER", "READS", "0.9", "@r/A.java#L3"),
+                                     Edge("F:@r/B.java", "TBL:ORDERS", "READS", "0.9", "@r/B.java#L3")])
+    rows, union = build_map(tmp_path)  # no relation in the ledger yet
+    first = yaml.safe_load(rc.render_outputs(tmp_path, rows, union).yaml)
+    assert (first["relations_used"], first["relations_skipped"]) == (0, 0)
+    assert first["not_read"] == ["as-is/int/file-interfaces.csv"]
+    # phase 2 accepts two more foreign keys after the build: the map is the one of the build, the counts are today's
+    _relation_ledger(tmp_path, ("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"]),
+                     ("AS-DB-002", "ORDERS", ["GHOST_ID"], "GHOST", ["ID"]))
+    later = yaml.safe_load(rc.render_outputs(tmp_path, rows, union).yaml)
+    assert (later["relations_used"], later["relations_skipped"]) == (1, 1)
+    assert later["capabilities"] == first["capabilities"] and later["unassigned_units"] == first["unassigned_units"]

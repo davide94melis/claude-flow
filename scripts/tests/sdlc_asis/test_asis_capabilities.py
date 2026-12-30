@@ -386,3 +386,168 @@ def test_a_tie_between_rule_capabilities_goes_to_the_lower_number_not_the_lower_
     l3 = {"F:@r/A": "CAP-L3-100", "F:@r/B": "CAP-L3-99"}  # "CAP-L3-100" < "CAP-L3-99" as strings
     got, _ = assign_rules([{"id": "R", "evidence": ["f1", "f2"]}], facts, l3)
     assert got == {"R": "CAP-L3-99"}
+
+
+# -- 04d follow-up: the accepted foreign keys weigh in the grouping (DP04d-16..18)
+
+
+def _relation_fact(fid, repo="r", path="db/schema.sql", loc="L3", extractor="ddl+llm", confidence=1.0):
+    """A fact that a relation claim can cite: ``accepted_relations`` also wants an extractor and a confidence."""
+    return {**_fact(fid, repo, path, loc), "extractor": extractor, "confidence": confidence}
+
+
+def _relation_claim(cid, table, columns, parent_table, parent_columns, status="inferred", **relation):
+    return {"id": cid, "rev": 1, "kind": "design-recovery", "status": status,
+            "relation": {"table": table, "columns": list(columns), "parent_table": parent_table,
+                         "parent_columns": list(parent_columns), **relation},
+            "evidence": ["f-rel"]}
+
+
+_REL_FACTS = {"f-rel": _relation_fact("f-rel")}
+A1, A2, B1, B2 = "F:@r/A1", "F:@r/A2", "F:@r/B1", "F:@r/B2"
+CUSTOMER, ORDERS, LONE = "TBL:CUSTOMER", "TBL:ORDERS", "TBL:LONE"
+
+
+def _union_with_tables(*more_edges):
+    """The two clusters, the isolated TBL:LONE, and two tables hanging from one cluster each by a single weak edge."""
+    union = _two_cluster_union()
+    nodes = dict(union.nodes)
+    for name in ("CUSTOMER", "ORDERS"):
+        nodes[f"TBL:{name}"] = Node(f"TBL:{name}", "table", name)
+    edges = union.edges + (_edge(A2, CUSTOMER, "READS", "0.2"), _edge(B1, ORDERS, "READS", "0.2"), *more_edges)
+    return GraphUnion(nodes, edges, union.layers, ())
+
+
+def _by_id(claims):
+    return {c["id"]: c for c in claims}
+
+
+def _relations_of(claims, union):
+    entries = cap.accepted_relation_entries(_by_id(claims), _REL_FACTS)
+    return cap.relation_weights(entries, set(unit_map(union).values()))
+
+
+def _rows_with(claims, union):
+    return compute_rows(union, _by_id(claims), claims, _REL_FACTS, None)
+
+
+def _l3_groups(rows):
+    """The unit members of each L3, as a set of frozensets (the ids do not matter)."""
+    groups = {}
+    for row in rows:
+        if row.level == 3 and row.member_kind not in ("capability", "rule"):
+            groups.setdefault(row.capability, set()).add(row.member)
+    return {frozenset(members) for members in groups.values()}
+
+
+def test_accepted_relation_ties_two_table_units():
+    union = _union_with_tables()
+    pair = (CUSTOMER, ORDERS)
+    # the child table sorts after its parent; the pair is the ordered one all the same
+    claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
+    assert cap.FK_WEIGHT == 9
+    assert _relations_of(claims, union) == ({pair: 9}, 1, 0)
+    assert pair not in unit_weights(union, unit_map(union))
+    # each table hangs from its own cluster ...
+    assert _l3_groups(compute_rows(union, {}, [], {}, None)) == {
+        frozenset({A1, A2, CUSTOMER}), frozenset({B1, B2, ORDERS})}
+    # ... the relation pulls the two together, and only the two
+    assert _l3_groups(_rows_with(claims, union)) == {
+        frozenset({A1, A2}), frozenset({B1, B2}), frozenset({CUSTOMER, ORDERS})}
+
+
+def test_relation_weight_adds_to_the_code_weight_of_the_same_pair(monkeypatch):
+    union = _union_with_tables()
+    union = GraphUnion(union.nodes, union.edges + (_edge(CUSTOMER, ORDERS, "READS", "0.5"),),
+                       union.layers, ())
+    claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
+    seen = []
+    real = cap.louvain_passes
+    monkeypatch.setattr(cap, "louvain_passes", lambda weights: seen.append(dict(weights)) or real(weights))
+    _rows_with(claims, union)
+    assert seen[0][(CUSTOMER, ORDERS)] == 5 + 9
+    assert seen[0][(A1, A2)] == 10  # the other pairs keep their weight
+
+
+def test_isolated_table_joins_a_capability_through_a_relation():
+    # TBL:CUSTOMER is held by the first cluster with 22, TBL:LONE has no edge at all
+    union = _union_with_tables(_edge(A1, CUSTOMER, "READS", "1.0"), _edge(A2, CUSTOMER, "READS", "1.0"))
+    units = set(unit_map(union).values())
+    rows = compute_rows(union, {}, [], {}, None)
+    assert {r.member for r in rows} >= {CUSTOMER} and LONE not in {r.member for r in rows}
+    assert units - {r.member for r in rows if r.level == 3 and r.member_kind not in ("capability", "rule")} == {LONE}
+    claims = [_relation_claim("AS-DB-001", "LONE", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
+    rows = _rows_with(claims, union)
+    assert _l3_groups(rows) == {frozenset({A1, A2, CUSTOMER, LONE}), frozenset({B1, B2, ORDERS})}
+    assert not units - {r.member for r in rows if r.level == 3 and r.member_kind not in ("capability", "rule")}
+
+
+def test_relation_to_a_table_outside_the_graph_is_skipped_and_counted():
+    union = _union_with_tables()
+    for claim in (_relation_claim("AS-DB-001", "ORDERS", ["GHOST_ID"], "GHOST", ["ID"]),
+                  _relation_claim("AS-DB-002", "GHOST", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])):
+        assert _relations_of([claim], union) == ({}, 0, 1)
+    both = [_relation_claim("AS-DB-001", "ORDERS", ["GHOST_ID"], "GHOST", ["ID"]),
+            _relation_claim("AS-DB-003", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"])]
+    assert _relations_of(both, union) == ({(CUSTOMER, ORDERS): 9}, 1, 1)  # used + skipped = the entries
+
+
+def test_self_referencing_relation_is_skipped_and_counted():
+    union = _union_with_tables()
+    claims = [
+        _relation_claim("AS-DB-001", "CUSTOMER", ["PARENT_ID"], "CUSTOMER", ["ID"]),
+        # two schemas collapse into the same TBL: unit (contracts, section 2)
+        _relation_claim("AS-DB-002", "CUSTOMER", ["OLD_ID"], "CUSTOMER", ["ID"], schema="S1", parent_schema="S2"),
+    ]
+    assert _relations_of(claims, union) == ({}, 0, 2)
+    assert _l3_groups(_rows_with(claims, union)) == _l3_groups(compute_rows(union, {}, [], {}, None))
+
+
+def test_repeated_relation_pairs_add_up():
+    union = _union_with_tables()
+    claims = [
+        _relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"]),
+        # the other way round, on other columns, and confirmed: the same pair of units
+        _relation_claim("AS-DB-002", "CUSTOMER", ["LAST_ORDER"], "ORDERS", ["ID"], status="confirmed"),
+    ]
+    assert _relations_of(claims, union) == ({(CUSTOMER, ORDERS): 18}, 2, 0)
+
+
+def test_refuted_relation_is_ignored():
+    union = _union_with_tables()
+    claims = [_relation_claim("AS-DB-001", "ORDERS", ["CUSTOMER_ID"], "CUSTOMER", ["ID"], status="refuted")]
+    assert cap.accepted_relation_entries(_by_id(claims), _REL_FACTS) == []
+    assert _relations_of(claims, union) == ({}, 0, 0)
+    assert _rows_with(claims, union) == compute_rows(union, {}, [], {}, None)
+
+
+def test_malformed_relation_claim_is_refused_naming_it(tmp_path):
+    from sdlc_asis.db_relations import RelationsError, accepted_relations
+
+    root = _project(tmp_path)
+    bad = _relation_claim("AS-DB-007", "ORDERS", ["CUSTOMER_ID", "SHOP_ID"], "CUSTOMER", ["ID"])
+    (root / "as-is/claims.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    (root / "as-is/evidence.ndjson").write_text(json.dumps(_REL_FACTS["f-rel"]) + "\n", encoding="utf-8")
+    with pytest.raises(RelationsError) as raised:
+        accepted_relations([bad], _REL_FACTS)
+    with pytest.raises(ScanRefused, match=r"claim AS-DB-007.*different lengths") as exc:
+        cap.build_map(root)
+    assert str(exc.value) == str(raised.value)  # the message of the function, unchanged
+
+
+def test_no_relation_claims_leaves_the_rows_unchanged():
+    union = _two_cluster_union()
+    expected = [
+        MapRow("CAP-L1-01", 1, "CAP-L2-01", "capability"),
+        MapRow("CAP-L1-02", 1, "CAP-L2-02", "capability"),
+        MapRow("CAP-L2-01", 2, "CAP-L3-01", "capability"),
+        MapRow("CAP-L2-02", 2, "CAP-L3-02", "capability"),
+        MapRow("CAP-L3-01", 3, A1, "file"),
+        MapRow("CAP-L3-01", 3, A2, "file"),
+        MapRow("CAP-L3-02", 3, B1, "file"),
+        MapRow("CAP-L3-02", 3, B2, "file"),
+    ]
+    assert compute_rows(union, {}, [], {}, None) == expected
+    # claims that are not relations (the rules of _rows) change nothing, and need no extractor or confidence
+    assert [r for r in _rows() if r.member_kind != "rule"] == expected
+    assert cap.relation_weights([], set(unit_map(union).values())) == ({}, 0, 0)

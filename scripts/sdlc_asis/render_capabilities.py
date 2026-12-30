@@ -28,6 +28,7 @@ from .capabilities import (
     PROMPT_VERSION,
     GraphUnion,
     MapRow,
+    accepted_relation_entries,
     claims_last_rev_strict,
     descendant_units,
     read_facts,
@@ -36,6 +37,7 @@ from .capabilities import (
     build_map,
     map_bytes,
     read_union,
+    relation_weights,
     rule_claims,
     unit_map,
 )
@@ -226,12 +228,17 @@ def capabilities_document(
     unassigned_units: Iterable[str],
     unassigned_rules: Iterable[str],
     stale_rules: Iterable[str] = (),
+    *,
+    relations_used: int = 0,
+    relations_skipped: int = 0,
 ) -> dict:
     """The content of ``capabilities.yaml``; ``None`` where a value is missing.
 
     ``units`` is the number of unit members among the descendants of the capability (its own for L3), ``rules`` the
     number of ``RULE:`` rows among them: the caller passes ``rows`` without the stale rules, which are listed in
     ``stale_rules``. ``name_from`` is the capability whose claim gives the name (itself when the claim is its own).
+    ``relations_used`` and ``relations_skipped`` count the accepted foreign keys that weighed, or did not, in the
+    grouping (DP04d-17): they describe the ledger of the render, not necessarily the one of the build (DP04d-19).
     """
     children = _children(rows)
     parent: dict[str, str] = {kid: cap for cap, kids in children.items() for kid in kids}
@@ -267,6 +274,8 @@ def capabilities_document(
         "layers": list(union.layers),
         "missing_layers": list(union.missing),
         "not_read": list(NOT_READ),
+        "relations_used": relations_used,
+        "relations_skipped": relations_skipped,
         "capabilities": entries,
         "unassigned_units": sorted(unassigned_units),
         "unassigned_rules": sorted(unassigned_rules),
@@ -461,6 +470,7 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
         )
     claims = claims_last_rev_strict(root)
     facts = read_facts(root)
+    entries = accepted_relation_entries(claims, facts)
     symbols = symbol_index(_read_dicts(root, _SYMBOLS_PATH))
     own = name_claims(claims)
     names = display_names(rows, own)
@@ -492,7 +502,11 @@ def render_outputs(root: Path, rows: list[MapRow], union: GraphUnion) -> RenderO
     unassigned_units = sorted({u for u in units.values() if u not in l3_of_unit})
     unassigned_rules = sorted(rule for rule in live if rule not in all_rule_l3)
 
-    document = capabilities_document(live_rows, names, labels, union, unassigned_units, unassigned_rules, stale_rules)
+    _weights, relations_used, relations_skipped = relation_weights(entries, set(units.values()))
+    document = capabilities_document(
+        live_rows, names, labels, union, unassigned_units, unassigned_rules, stale_rules,
+        relations_used=relations_used, relations_skipped=relations_skipped,
+    )
     return RenderOutputs(
         tuple(nodes),
         tuple(edges),
@@ -599,8 +613,8 @@ def capabilities_build(
     running ``capabilities-build`` again rewrites everything and gives the same bytes.
 
     Raises:
-        ScanRefused: the project fails the gate, a setting is invalid, a layer or the previous map is malformed,
-            or the manifest cannot be refreshed.
+        ScanRefused: the project fails the gate, a setting is invalid, a layer, the previous map, a line of the
+            ledger or a relation claim is malformed, or the manifest cannot be refreshed.
         ScanEnvironmentError: the ``scan`` or the ``backend`` layer is missing.
     """
     root = Path(project_root)
