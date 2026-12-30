@@ -11,6 +11,8 @@ PL/SQL, it counts blocks over the tokens (comments and literals are never tokens
 * the preferred anchor of the end of a routine is ``END <its name>;``; the depth reaching zero is the fallback.
 * a subprogram declared inside a routine opens its own block, so its ``END`` does not end the routine that holds it; the
   routine owns everything up to its own end (the nested bodies belong to it, they are no node of their own).
+* a header whose tokens end before an ``IS``/``AS`` or a ``;`` (an unclosed parenthesis) is a problem of the unit and the
+  scan of the package body stops there: the routines after it cannot be told apart.
 * Oracle inquiry directives (``$$PLSQL_UNIT``) are blanked first: two of them in one unit would otherwise look like the
   two ends of a ``$$`` literal, and the code between them would disappear.
 """
@@ -21,7 +23,7 @@ from dataclasses import dataclass, field
 
 from .db_sql import Statement, Token, is_word, mask_sql, match_paren, read_qname, split_top_level, tokenize
 
-__all__ = ["SUBPROGRAMS", "Span", "UnitScan", "scan_unit"]
+__all__ = ["NAMES", "PROBLEM_ROUTINE_HEADER", "SQL_VERBS", "SUBPROGRAMS", "Span", "UnitScan", "scan_unit"]
 
 SUBPROGRAMS = ("PROCEDURE", "FUNCTION")
 KEYWORD_PACKAGE_BODY = "CREATE PACKAGE BODY"
@@ -36,15 +38,19 @@ _CALL_SPEC = ("LANGUAGE", "EXTERNAL")  # `AS LANGUAGE JAVA NAME '..';`: no body,
 _NAMED_SECOND = ("CURSOR", "TYPE", "SUBTYPE")  # the name of these declarations is the second word
 _NO_NAME = ("PRAGMA", "PROCEDURE", "FUNCTION", "BEGIN", "END")  # an item that begins with one of these declares no variable
 _HEAD_TOKENS = 10  # `CREATE OR REPLACE EDITIONABLE PACKAGE BODY`: how far to look for the word that tells the unit
-_NAMES = ("ident", "quoted")
-_SQL_VERBS = ("SELECT", "INSERT", "UPDATE", "DELETE", "MERGE")
+NAMES = ("ident", "quoted")
+SQL_VERBS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"})
+_LOOP_VARIABLES = ("FOR", "FORALL")  # `FOR r IN ..` and `FORALL i IN ..` declare `r` and `i`
+_NO_BODY = -1  # a declaration without body: it ends at a `;`
+_UNTERMINATED = -2  # the tokens end inside a header
 
 
 @dataclass(frozen=True)
 class Span:
     """One routine: ``first`` is the index of its ``PROCEDURE|FUNCTION`` token, ``body`` of the first token after the
     ``IS``/``AS`` of its header, ``last`` of the ``;`` that closes it (the last token when ``closed`` is false).
-    ``declared`` are its parameters, its declarations and the subprograms declared in it, upper case."""
+    ``declared`` are its parameters, its declarations, the subprograms declared in it with their parameters and
+    declarations, and the variables of its ``FOR``/``FORALL`` loops, upper case."""
 
     kind: str
     name: str
@@ -84,25 +90,27 @@ def _declared_name(toks: list[Token], words: list[str], i: int) -> str:
         return ""
     if words[i] in _NAMED_SECOND:
         i += 1
-    return toks[i].value.upper() if i < len(toks) and toks[i].kind in _NAMES else ""
+    return toks[i].value.upper() if i < len(toks) and toks[i].kind in NAMES else ""
 
 
 def _read_header(toks: list[Token], words: list[str], i: int) -> tuple[str, set[str], int, int]:
     """Read ``PROCEDURE|FUNCTION [schema.]name [(params)] .. IS|AS`` at ``i``.
 
-    Returns ``(name, parameters, index of the IS/AS or -1 for a declaration without body (it ends at a ';'), next index)``.
+    Returns ``(name, parameters, index of the IS/AS, next index)``; the index of the IS/AS is ``_NO_BODY`` for a
+    declaration without body (it ends at a ``;``) and ``_UNTERMINATED`` when the tokens end inside the header (an unclosed
+    parenthesis, no ``IS``/``AS``, no ``;``).
     """
     n = len(toks)
     j = i + 1
-    name = toks[j].value.upper() if j < n and toks[j].kind in _NAMES else ""
+    name = toks[j].value.upper() if j < n and toks[j].kind in NAMES else ""
     j += 1
-    while j + 1 < n and words[j] == "." and toks[j + 1].kind in _NAMES:
+    while j + 1 < n and words[j] == "." and toks[j + 1].kind in NAMES:
         name = toks[j + 1].value.upper()
         j += 2
     params: set[str] = set()
     if j < n and words[j] == "(":
         close = match_paren(toks, j)
-        params = {toks[lo].value.upper() for lo, _ in split_top_level(toks, j + 1, close) if toks[lo].kind in _NAMES}
+        params = {toks[lo].value.upper() for lo, _ in split_top_level(toks, j + 1, close) if toks[lo].kind in NAMES}
         j = close + 1
     depth = 0
     while j < n:
@@ -112,17 +120,41 @@ def _read_header(toks: list[Token], words: list[str], i: int) -> tuple[str, set[
         elif word == ")":
             depth -= 1
         elif depth <= 0 and word == ";":
-            return name, params, -1, j + 1
+            return name, params, _NO_BODY, j + 1
         elif depth <= 0 and word in ("IS", "AS"):
             return name, params, j, j + 1
         j += 1
-    return name, params, -1, n
+    return name, params, _UNTERMINATED, n
+
+
+def _loop_variable(toks: list[Token], words: list[str], i: int) -> list[str]:
+    """The implicit variable of ``FOR r IN ..`` / ``FORALL i IN ..`` at ``i`` (``FOR UPDATE``, ``OPEN c FOR SELECT``: none)."""
+    if i + 2 < len(toks) and toks[i + 1].kind in NAMES and words[i + 2] == "IN":
+        return [toks[i + 1].value.upper()]
+    return []
+
+
+def _enter_subprogram(toks: list[Token], words: list[str], i: int, stack: list[str], declared: set[str]) -> int:
+    """The subprogram declared in a declaration part, header at ``i``: its name and parameters are declared names of the
+    routine, a body opens a block of its own (a call specification or a forward declaration opens none).
+    Returns the index to go on from."""
+    inner, params, is_at, nxt = _read_header(toks, words, i)
+    declared.update(params)
+    if inner:
+        declared.add(inner)
+    if is_at < 0:
+        return nxt
+    if words[is_at + 1 : is_at + 2] and words[is_at + 1] in _CALL_SPEC:
+        return _semicolon(words, is_at + 1) + 1
+    stack.append("decl")
+    return nxt
 
 
 def _walk_body(toks: list[Token], words: list[str], name: str, start: int) -> tuple[int, bool, set[str]]:
     """Walk a subprogram body from ``start`` (after the ``IS``/``AS`` of its header).
 
-    Returns ``(index of the ';' that ends it, whether the end was found, the names it declares)``.
+    Returns ``(index of the ';' that ends it, whether the end was found, the names it declares)``: the declarations of
+    the routine and of the subprograms nested in it, their parameters, and the variables of its ``FOR`` loops.
     """
     n = len(toks)
     declared: set[str] = set()
@@ -134,33 +166,25 @@ def _walk_body(toks: list[Token], words: list[str], name: str, start: int) -> tu
     while i < n:
         word = words[i]
         top = stack[-1]
-        own_declarations = len(stack) == 1 and top == "decl"
-        if item_start and own_declarations:
-            found = _declared_name(toks, words, i)
-            if found:
-                declared.add(found)
+        if item_start and top == "decl" and (found := _declared_name(toks, words, i)):
+            declared.add(found)
+        if word in _LOOP_VARIABLES:
+            declared.update(_loop_variable(toks, words, i))
         item_start = False
         if word == ";":
-            item_start = own_declarations
+            item_start = top == "decl"
         elif word in SUBPROGRAMS and top == "decl":
-            inner, _, is_at, i = _read_header(toks, words, i)
-            if own_declarations and inner:
-                declared.add(inner)
-            if is_at >= 0:
-                if words[is_at + 1 : is_at + 2] and words[is_at + 1] in _CALL_SPEC:
-                    i = _semicolon(words, is_at + 1) + 1
-                else:
-                    stack.append("decl")
-            item_start = len(stack) == 1
+            i = _enter_subprogram(toks, words, i, stack, declared)
+            item_start = stack[-1] == "decl"
             continue
         elif word == "BEGIN":
             if top == "decl":
                 stack[-1] = "body"
             else:
                 stack.append("block")
-        elif word == "CASE" and not (i > 0 and words[i - 1] == "END"):
+        elif word == "CASE" and words[i - 1 : i] != ["END"]:
             stack.append("case")
-        elif word == "END" and not (i > 0 and words[i - 1] == "$"):  # `$END` closes a conditional compilation
+        elif word == "END" and words[i - 1 : i] != ["$"]:  # `$END` closes a conditional compilation
             following = words[i + 1] if i + 1 < n else ""
             if following in ("IF", "LOOP"):
                 i += 2
@@ -188,13 +212,14 @@ def _package_spans(
     i = start
     while i < n:
         word = words[i]
-        if item_start and cases == 0:
-            found = _declared_name(toks, words, i)
-            if found:
-                declared.add(found)
+        if item_start and cases == 0 and (found := _declared_name(toks, words, i)):
+            declared.add(found)
         item_start = False
         if word in SUBPROGRAMS and cases == 0:
             name, params, is_at, nxt = _read_header(toks, words, i)
+            if is_at == _UNTERMINATED:  # the unit ends inside the header: nothing after it can be told apart
+                problems.append((toks[i].line, PROBLEM_ROUTINE_HEADER))
+                break
             if is_at >= 0:
                 last, closed, local = _walk_body(toks, words, name, is_at + 1)
                 spans.append(Span(word.lower(), name, i, is_at + 1, last, frozenset(params | local), closed))
@@ -206,16 +231,16 @@ def _package_spans(
         if word == "BEGIN" and cases == 0:
             problems.append((toks[i].line, PROBLEM_INITIALIZATION))
             break
-        if word == "CASE" and not (i > 0 and words[i - 1] == "END"):
+        if word == "CASE" and words[i - 1 : i] != ["END"]:
             cases += 1
-        elif word == "END" and not (i > 0 and words[i - 1] == "$"):
+        elif word == "END" and words[i - 1 : i] != ["$"]:
             if cases == 0:
                 break  # END [name]; of the package body
             cases -= 1
         elif word == ";":
             item_start = cases == 0
             reported = False
-        elif word in _SQL_VERBS and not reported and words[i - 1] != ".":
+        elif word in SQL_VERBS and not reported and words[i - 1] != ".":
             problems.append((toks[i].line, PROBLEM_PACKAGE_SQL))  # no routine to attribute its tables to
             reported = True
         i += 1

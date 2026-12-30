@@ -1,20 +1,17 @@
-"""Plan 04a, Task 7 - ``db_plsql`` (routines, accesses with the verb, calls) and ``backend_sql.sql_verbs``.
+"""Plan 04a, Task 7 - ``db_plsql`` (routines, accesses with the verb, calls); the tests of ``sql_verbs`` are in
+``test_asis_sql_verbs.py``.
 
 The demo package is read through ``spans.normalize_text`` and ``db_ddl.parse_ddl``, as the production code reads it. Synthetic
-units use invented names; the tables of ``sql_verbs`` are real names (``ORDINI``, ``CLIENTI``), never the stop-words
-that ``sql_uses`` discards (``A``, ``AN``, ``IT``, ``THE``).
+units use invented names; the tables are real names (``ORDINI``, ``CLIENTI``), never the stop-words that ``sql_uses``
+discards (``A``, ``AN``, ``IT``, ``THE``).
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 from pathlib import Path
 
 import pytest
 
-from sdlc_asis import backend_sql, lexing
-from sdlc_asis.backend_sql import sql_uses, sql_verbs
 from sdlc_asis.db_ddl import DdlFile, parse_ddl
 from sdlc_asis.db_plsql import (
     PROBLEM_ANONYMOUS,
@@ -24,6 +21,7 @@ from sdlc_asis.db_plsql import (
     Routine,
     RoutineAccess,
     RoutineCall,
+    _fragments,
     parse_plsql,
 )
 from sdlc_asis.db_sql import Problem
@@ -270,7 +268,7 @@ def test_a_case_statement_closed_by_end_case_and_loops_and_ifs_do_not_unbalance(
         "PROCEDURE B IS\nBEGIN\n  DELETE FROM FATTURE;\nEND B;",
     )
     result = run(src)
-    assert [(r.name, r.end_line) for r in result.routines] == [("A", line_of(src, "END;\nPROCEDURE B") + 0), ("B", line_of(src, "END B;"))]
+    assert [(r.name, r.end_line) for r in result.routines] == [("A", line_of(src, "END;\nPROCEDURE B")), ("B", line_of(src, "END B;"))]
     assert verbs_of(result) == [("M:PKG_T.B", "FATTURE", "D", line_of(src, "DELETE FROM"))]
 
 
@@ -471,7 +469,7 @@ def test_system_packages_and_the_collection_methods_are_nothing() -> None:
         "  SYS.DBMS_LOCK.SLEEP(1);\n  HTP.P('x');\n  HTF.ESCAPE_SC(x);\n  APEX_UTIL.SET_SESSION_STATE('a', 'b');\n  OWA_UTIL.MIME_HEADER('x');\n"
         "  l_tab.EXTEND(1);\n  l_tab.DELETE(1);\n  l_tab.TRIM(1);\n  IF l_tab.EXISTS(1) THEN NULL; END IF;\n  x := l_tab.COUNT();\n"
         "  l_tab.FIRST();\n  l_tab.LAST();\n  l_tab.NEXT(1);\n  l_tab.PRIOR(1);\n  l_tab.LIMIT();\n  p_obj.RUN(1);\n  l_rec.F(1);\n"
-        "  PKG_X.TRIM(1);\nEND A;"
+        "  PKG_X.TRIM(1);\n  SYS.ANYTHING(1);\n  SYS.STANDARD.TO_CHAR(1);\nEND A;"
     )
     result = run(src)
     assert result.unresolved == [] and result.calls == [] and result.dynamic == []
@@ -547,6 +545,230 @@ def test_a_qualified_call_resolves_to_the_package_it_names_whichever_unit_define
 
 
 # ---------------------------------------------------------------------------
+# fix round 1 (R04a-106): statements inside loops, (+), loop variables, malformed header, calls without parentheses
+# ---------------------------------------------------------------------------
+
+_INNER = "    SELECT COUNT(*) INTO l FROM RIGHE_ORDINE WHERE ID_ARTICOLO = r.ID;\n"
+
+
+def test_a_select_in_the_body_of_a_cursor_loop_is_a_statement_of_its_own_on_its_own_line() -> None:
+    src = body(
+        "PROCEDURE A IS\n  l NUMBER;\nBEGIN\n  FOR r IN (SELECT ID FROM ARTICOLI WHERE X = 1) LOOP\n" + _INNER + "  END LOOP;\nEND A;"
+    )
+    result = run(src)
+    header, inner = line_of(src, "FOR r IN"), line_of(src, "SELECT COUNT")
+    assert inner == header + 1
+    assert verbs_of(result) == [("M:PKG_T.A", "ARTICOLI", "R", header), ("M:PKG_T.A", "RIGHE_ORDINE", "R", inner)]
+    assert [line for _, _, line, _ in result.statements] == [header, inner]
+    assert "RIGHE_ORDINE" not in result.statements[0][3]
+    assert result.statements[1][3].startswith("SELECT COUNT(*) INTO l FROM RIGHE_ORDINE")
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [("LOOP", "END LOOP;"), ("LOOP IF r.ID > 0 THEN", "END IF; END LOOP;"), ("LOOP BEGIN", "END; END LOOP;")],
+)
+def test_a_select_after_loop_then_or_begin_opens_a_new_statement(opener: str, closer: str) -> None:
+    src = body(
+        f"PROCEDURE A IS\n  l NUMBER;\nBEGIN\n  FOR r IN (SELECT ID FROM ARTICOLI) {opener}\n" + _INNER + f"  {closer}\nEND A;"
+    )
+    result = run(src)
+    header, inner = line_of(src, "FOR r IN"), line_of(src, "SELECT COUNT")
+    assert verbs_of(result) == [("M:PKG_T.A", "ARTICOLI", "R", header), ("M:PKG_T.A", "RIGHE_ORDINE", "R", inner)]
+
+
+@pytest.mark.parametrize("opener", ["LOOP", "THEN", "ELSE", "ELSIF", "BEGIN"])
+def test_fragments_split_at_a_select_that_follows_each_opener(opener: str) -> None:
+    words = f"X FOR R IN ( SELECT ID FROM T ) {opener} SELECT X FROM U ;".split()
+    got = list(_fragments(words, 1, len(words)))
+    assert [(words[first], words[stop - 1]) for first, stop in got] == [("SELECT", opener), ("SELECT", "U")]
+    assert got[0][1] == got[1][0]  # the second begins where the first stops
+
+
+def test_a_select_inside_an_insert_an_update_or_a_merge_stays_in_its_statement() -> None:
+    src = body(
+        "PROCEDURE A IS\nBEGIN\n  INSERT INTO ORDINI (ID)\n    SELECT ID FROM CLIENTI;\n"
+        "  UPDATE FATTURE SET X = (\n    SELECT MAX(X) FROM RIGHE_FATTURA);\n"
+        "  MERGE INTO ARTICOLI A USING (\n    SELECT ID FROM ORDINI) O ON (A.ID = O.ID)\n    WHEN MATCHED THEN UPDATE SET A.X = 1;\nEND A;"
+    )
+    result = run(src)
+    starts = [line_of(src, "INSERT INTO"), line_of(src, "UPDATE FATTURE"), line_of(src, "MERGE INTO")]
+    assert [line for _, _, line, _ in result.statements] == starts
+    assert {line for *_, line in verbs_of(result)} == set(starts)
+    assert result.problems == []
+
+
+def test_a_with_statement_starts_at_the_with_and_not_at_its_inner_select() -> None:
+    src = body(
+        "PROCEDURE A IS\n  l NUMBER;\nBEGIN\n  WITH V AS (SELECT ID FROM ORDINI)\n  SELECT COUNT(*) INTO l FROM V, CLIENTI;\n"
+        "  FOR r IN (WITH W AS (SELECT ID FROM FATTURE)\n  SELECT ID FROM W) LOOP\n    WITH Z AS (SELECT 1 FROM RIGHE_FATTURA)\n"
+        "    SELECT COUNT(*) INTO l FROM Z;\n  END LOOP;\n"
+        "  SELECT ID INTO l FROM ARTICOLI WITH READ ONLY;\nEND A;"
+    )
+    result = run(src)
+    assert [line for _, _, line, _ in result.statements] == [
+        line_of(src, "WITH V"), line_of(src, "FOR r IN"), line_of(src, "WITH Z"), line_of(src, "SELECT ID INTO l FROM ARTICOLI"),
+    ]
+    assert result.statements[0][3].startswith("WITH V AS (SELECT ID FROM ORDINI) SELECT COUNT(*)")
+    # the CTE names (V, W, Z) are read as tables by the frozen `sql_uses`, as in the Java strings: a known limit
+    assert {"ORDINI", "CLIENTI", "FATTURE", "RIGHE_FATTURA", "ARTICOLI"} <= {a.table for a in result.accesses}
+
+
+def test_a_with_that_has_a_column_list_starts_at_the_with_too() -> None:
+    src = body("PROCEDURE A IS\n  l NUMBER;\nBEGIN\n  WITH Y (A) AS (SELECT ID FROM ARTICOLI)\n  SELECT A INTO l FROM Y;\nEND A;")
+    result = run(src)
+    assert [line for _, _, line, _ in result.statements] == [line_of(src, "WITH Y")]
+    assert result.statements[0][3].startswith("WITH Y (A) AS (SELECT ID FROM ARTICOLI) SELECT A INTO l")
+
+
+def test_an_outer_join_operator_is_not_a_call() -> None:
+    src = body(
+        "FUNCTION CC RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND CC;",
+        "PROCEDURE A IS\n  l NUMBER;\nBEGIN\n"
+        "  SELECT COUNT(*) INTO l FROM ORDINI o, CLIENTI c WHERE o.COD = c.ID (+) AND o.X = c.Y(+) AND o.Z = CC (+) AND o.W = CC(+);\n"
+        "END A;",
+    )
+    result = run(src)
+    assert result.unresolved == [] and result.calls == []
+    assert [(a.table, a.line) for a in result.accesses] == [("ORDINI", line_of(src, "SELECT COUNT")), ("CLIENTI", line_of(src, "SELECT COUNT"))]
+
+
+def test_a_loop_variable_is_not_a_package() -> None:
+    src = body(
+        "PROCEDURE A IS\n  l NUMBER;\nBEGIN\n  FOR r IN (SELECT ID FROM ARTICOLI) LOOP\n    l := r.ITEMS(1);\n    FOR s IN REVERSE 1 .. 3 LOOP\n"
+        "      l := s.OTHER(1);\n    END LOOP;\n  END LOOP;\n  FORALL i IN 1 .. 3 DELETE FROM ORDINI WHERE ID = i.F(1);\n"
+        "  l := NOT_A_LOOP.F(1);\nEND A;"
+    )
+    result = run(src)
+    assert result.unresolved == [("M:PKG_T.A", "M:NOT_A_LOOP.F", line_of(src, "NOT_A_LOOP.F"))]  # only the real package
+
+
+def test_the_declarations_and_parameters_of_nested_subprograms_are_not_packages() -> None:
+    src = body(
+        "PROCEDURE OUTER_P IS\n  PROCEDURE INNER_P (p_obj IN T_OBJ) IS\n    l_rec R_REC;\n"
+        "    PROCEDURE DEEP_P (p_deep T_OBJ) IS\n      l_deep R_REC;\n    BEGIN\n      p_deep.RUN(1);\n      l_deep.F(1);\n    END DEEP_P;\n"
+        "  BEGIN\n    p_obj.RUN(1);\n    l_rec.F(1);\n  END INNER_P;\nBEGIN\n  INNER_P(NULL);\n  OTHER.RUN(1);\nEND OUTER_P;"
+    )
+    result = run(src)
+    assert result.unresolved == [("M:PKG_T.OUTER_P", "M:OTHER.RUN", line_of(src, "OTHER.RUN"))]
+    assert result.calls == []  # INNER_P is local; nothing is a call to a routine of the package
+
+
+def test_a_nested_subprogram_shadows_the_package_routine_of_the_same_name() -> None:
+    src = body(
+        "PROCEDURE HELPER IS\nBEGIN\n  NULL;\nEND HELPER;",
+        "PROCEDURE A IS\n  PROCEDURE HELPER IS\n  BEGIN\n    NULL;\n  END HELPER;\nBEGIN\n  HELPER();\n  HELPER;\nEND A;",
+        "PROCEDURE B IS\nBEGIN\n  HELPER;\nEND B;",
+    )
+    assert [(c.src, c.dst) for c in run(src).calls] == [("M:PKG_T.B", "M:PKG_T.HELPER")]
+
+
+def test_a_malformed_routine_header_in_a_package_body_is_a_problem_and_stops_the_scan() -> None:
+    src = body(
+        "PROCEDURE A IS\nBEGIN\n  NULL;\nEND A;",
+        "PROCEDURE B (p NUMBER IS\nBEGIN\n  NULL;\nEND B;",
+        "PROCEDURE C IS\nBEGIN\n  DELETE FROM FATTURE;\nEND C;",
+    )
+    result = run(src)
+    assert ids(result) == ["M:PKG_T.A"]
+    assert [problem for _, problem in result.problems] == [Problem(line_of(src, "PROCEDURE B"), "PL/SQL unit not read: routine header")]
+
+
+def test_a_call_without_parentheses_is_a_call_in_every_statement_position() -> None:
+    src = body(
+        "PROCEDURE INIT IS\nBEGIN\n  NULL;\nEND INIT;",
+        "PROCEDURE A IS\nBEGIN\n"
+        "  INIT; -- c1\n  PKG_T.INIT; -- c2\n  OTHERPKG.DOIT; -- c3\n  IF 1 = 1 THEN INIT; -- c4\n  ELSIF 2 = 2 THEN INIT; -- c5\n"
+        "  ELSE INIT; -- c6\n  END IF;\n  FOR i IN 1 .. 2 LOOP INIT; -- c7\n  END LOOP;\n  BEGIN INIT; -- c8\n  END;\n"
+        "  OFOWNER.PKG_T.INIT; -- c9\nEXCEPTION\n  WHEN OTHERS THEN INIT; -- c10\n  RAISE;\nEND A;",
+    )
+    result = run(src)
+    at = {n: line_of(src, f"-- c{n}") for n in range(1, 11)}
+    assert [(c.src, c.dst, c.line) for c in result.calls] == [
+        ("M:PKG_T.A", "M:PKG_T.INIT", at[n]) for n in (1, 2, 4, 5, 6, 7, 8, 9, 10)
+    ]
+    assert result.unresolved == [("M:PKG_T.A", "M:OTHERPKG.DOIT", at[3])]
+
+
+def test_keywords_in_statement_position_are_never_calls() -> None:
+    keywords = ["RAISE", "RETURN", "COMMIT", "ROLLBACK", "EXIT", "CONTINUE"]
+    src = body(
+        *[f"PROCEDURE {k} IS\nBEGIN\n  NULL;\nEND {k};" for k in keywords],
+        "PROCEDURE A IS\nBEGIN\n  NULL;\n  COMMIT;\n  ROLLBACK;\n  LOOP\n    CONTINUE;\n    EXIT;\n  END LOOP;\n"
+        "  IF 1 = 1 THEN RAISE; END IF;\n  RETURN;\nEXCEPTION\n  WHEN OTHERS THEN RAISE;\nEND A;",
+    )
+    result = run(src)
+    assert result.calls == [] and result.unresolved == []
+
+
+def test_the_label_after_end_loop_is_not_a_call() -> None:
+    src = body(
+        "PROCEDURE OUTER_LOOP IS\nBEGIN\n  NULL;\nEND OUTER_LOOP;",
+        "PROCEDURE A IS\nBEGIN\n  <<outer_loop>>\n  FOR i IN 1 .. 2 LOOP\n    NULL;\n  END LOOP outer_loop;\nEND A;",
+    )
+    assert run(src).calls == []
+
+
+def test_a_bare_name_that_is_not_a_routine_or_a_declared_name_is_nothing_and_an_expression_stays_a_limit() -> None:
+    src = body(
+        "FUNCTION GET_N RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND GET_N;",
+        "PROCEDURE A (p_obj IN T_OBJ) IS\n  l_x NUMBER;\n  l_tab T_TAB;\nBEGIN\n  UNKNOWN_P;\n  p_obj.RUN;\n  l_tab.DELETE;\n  SYS.LOG_IT;\n"
+        "  l_x := GET_N;\n  RETURN GET_N;\nEND A;",
+    )
+    result = run(src)
+    # a function without arguments inside an expression is a documented limit: `x := GET_N;` and `RETURN GET_N;` are no call
+    assert result.calls == [] and result.unresolved == []
+
+
+def test_a_write_statement_that_gives_no_written_table_is_a_problem_not_a_silence() -> None:
+    src = body(
+        "PROCEDURE A IS\nBEGIN\n  DELETE ORDINI WHERE X = 1;\n"
+        "  INSERT ALL INTO ORDINI (ID) VALUES (1) INTO CLIENTI (ID) VALUES (2) SELECT 1 FROM DUAL;\n"
+        "  DELETE ORDINI WHERE ID IN (SELECT ID FROM CLIENTI);\n  UPDATE ORDINI SET X = 1;\n"
+        "  SELECT SYSDATE INTO l FROM DUAL;\nEND A;"  # a read that gives no table is not a write statement
+    )
+    result = run(src)
+    phrase = "PL/SQL write statement not read"
+    assert [(problem.line, problem.reason) for _, problem in result.problems] == [
+        (line_of(src, "DELETE ORDINI WHERE X"), phrase), (line_of(src, "INSERT ALL"), phrase), (line_of(src, "DELETE ORDINI WHERE ID"), phrase),
+    ]
+    assert len(result.statements) == 5  # the statements are kept; only the access is missing
+    assert [(rid, table, verb) for rid, table, verb, _ in verbs_of(result)] == [
+        ("M:PKG_T.A", "CLIENTI", "R"), ("M:PKG_T.A", "ORDINI", "U"),
+    ]
+
+
+def test_numbers_and_quoted_identifiers_stay_in_the_statement_text() -> None:
+    # deliberate for now: only comments and string literals are blank; Task 9 decides what is persisted
+    src = body('PROCEDURE A IS\nBEGIN\n  UPDATE ORDINI SET X = 99887766 WHERE "Quoted Name" = 4567891234;\nEND A;')
+    result = run(src)
+    assert [text for *_, text in result.statements] == ['UPDATE ORDINI SET X = 99887766 WHERE "Quoted Name" = 4567891234']
+
+
+def test_four_times_the_routines_take_about_four_times_the_time() -> None:
+    def routines(count: int) -> str:
+        return body(*[
+            f"PROCEDURE P{i} IS\nBEGIN\n  FOR r IN (SELECT ID FROM ARTICOLI) LOOP\n    SELECT COUNT(*) INTO l FROM RIGHE_ORDINE;\n  END LOOP;\n"
+            f"  UPDATE ORDINI SET X = {i};\n  P{max(i - 1, 0)};\n  P{max(i - 2, 0)}(1);\n  WITH V AS (SELECT 1 FROM CLIENTI) SELECT 1 INTO l FROM V;\n"
+            f"  l := c.ID (+);\nEND P{i};"
+            for i in range(count)
+        ])
+
+    def best(count: int) -> float:
+        src = routines(count)
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = run(src)
+            times.append(time.perf_counter() - started)
+        assert len(result.routines) == count
+        return min(times)
+
+    small, large = best(1000), best(4000)
+    assert large / small < 9, f"x4 gave x{large / small:.1f} ({small:.2f}s, {large:.2f}s)"  # quadratic would be x16
+
+
+# ---------------------------------------------------------------------------
 # order, scale
 # ---------------------------------------------------------------------------
 
@@ -570,73 +792,3 @@ def test_thousands_of_routines_are_read_in_linear_time() -> None:
     elapsed = time.perf_counter() - started
     assert len(result.routines) == 4000 and len(result.accesses) == 4000 and len(result.calls) == 4000
     assert elapsed < 10, f"{elapsed:.1f}s"
-
-
-# ---------------------------------------------------------------------------
-# sql_verbs
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("statement", "expected"),
-    [
-        ("INSERT INTO ORDINI (ID) VALUES (1)", {"ORDINI": "C"}),
-        ("UPDATE ORDINI SET STATO = 'X' WHERE ID = 1", {"ORDINI": "U"}),
-        ("DELETE FROM ORDINI WHERE ID = 1", {"ORDINI": "D"}),
-        ("MERGE INTO ORDINI USING CLIENTI ON (ORDINI.ID = CLIENTI.ID) WHEN MATCHED THEN UPDATE SET X = 1", {"ORDINI": "CU", "CLIENTI": "R"}),
-        ("SELECT O.ID FROM ORDINI O JOIN CLIENTI C ON C.ID = O.COD_CLI", {"ORDINI": "R", "CLIENTI": "R"}),
-        ("INSERT INTO ORDINI SELECT ID FROM CLIENTI", {"ORDINI": "C", "CLIENTI": "R"}),
-        ("UPDATE ORDINI SET X = (SELECT MAX(X) FROM ORDINI)", {"ORDINI": "RU"}),
-        ("merge into ofowner.ordini o using (select id from clienti) c on (o.id = c.id)", {"ORDINI": "CU", "CLIENTI": "R"}),
-        ("DELETE FROM ORDINI WHERE ID IN (SELECT ID FROM CLIENTI)", {"ORDINI": "D", "CLIENTI": "R"}),
-        ("SELECT * FROM ORDINI, CLIENTI WHERE 1 = 1", {"ORDINI": "R", "CLIENTI": "R"}),
-        ("{call PKG.R(?)}", {}),
-        ("read from STDIN", {}),
-        ("", {}),
-    ],
-)
-def test_sql_verbs_gives_each_table_its_verbs(statement: str, expected: dict[str, str]) -> None:
-    assert sql_verbs(statement) == {table: frozenset(letters) for table, letters in expected.items()}
-
-
-def test_sql_verbs_lists_the_reads_first_in_order_of_appearance() -> None:
-    assert list(sql_verbs("INSERT INTO FATTURE SELECT * FROM ORDINI JOIN CLIENTI ON 1 = 1")) == ["ORDINI", "CLIENTI", "FATTURE"]
-
-
-def test_sql_verbs_does_not_change_sql_uses_or_the_stop_words() -> None:
-    assert sql_uses("INSERT INTO ORDINI SELECT 1 FROM CLIENTI") == (["CLIENTI"], ["ORDINI"], [])
-    assert "A" in backend_sql._NOT_TABLES and "THE" in backend_sql._NOT_TABLES  # R04a-38: why the tests use real names
-    assert sql_verbs("INSERT INTO A SELECT 1 FROM AN") == {}  # a stop-word is no table, for the verbs either
-
-
-def java_groups() -> list[str]:
-    groups: list[str] = []
-    for path in sorted((DEMO / "code" / "be").rglob("*.java")):
-        text = normalize_text(path.read_bytes())
-        groups.extend(group for _, group in backend_sql.string_groups(text, lexing.mask(text, "java"), 0, len(text)))
-    return groups
-
-
-def test_on_the_308_string_groups_of_the_demo_java_the_verbs_agree_with_sql_uses() -> None:
-    groups = java_groups()
-    assert len(groups) == 308
-    tables: set[str] = set()
-    with_tables = 0
-    for group in groups:
-        reads, writes, _ = sql_uses(group)
-        verbs = sql_verbs(group)
-        assert {t for t, v in verbs.items() if "R" in v} == set(reads), group
-        assert {t for t, v in verbs.items() if v & set("CUD")} == set(writes), group
-        assert set(verbs) == set(reads) | set(writes), group
-        tables |= set(verbs)
-        with_tables += bool(verbs)
-    assert with_tables == 22
-    nodes = (DEMO / "expected" / "golden" / "phase3" / "graph" / "layers" / "backend.nodes.csv").read_text(encoding="utf-8")
-    assert tables == {"ARTICOLI", "CLIENTI", "FATTURE", "ORDINI", "RIGHE_FATTURA", "RIGHE_ORDINE"}
-    assert all(f"TBL:{table}," in nodes for table in tables)  # the union is in the TBL: nodes of the phase-3 golden
-
-
-def test_sql_uses_gives_on_the_demo_java_what_it_gave_before_sql_verbs_existed() -> None:
-    rows = [list(sql_uses(group)) for group in java_groups()]
-    digest = hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
-    assert digest == "6a3f8c10f9a9f0be7c929a534b77345572d7d810474cd01ca95316960a1d65c6"  # computed on the code before the change
