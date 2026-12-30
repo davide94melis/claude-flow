@@ -74,13 +74,13 @@ Un exit 1 o 2 di un comando si riporta com'è (`error:` su stderr) e ci si ferma
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-**2. `capabilities-build`** — copre l'**intero perimetro** (invariante 7), non solo le slice scelte: un raggruppamento ha senso solo sull'insieme. Dillo all'umano. Legge i cinque strati del grafo (mai lo strato `capabilities`) e scrive `as-is/capability-map.csv`, lo strato `capabilities`, `capabilities.yaml`, `traceability.csv` e `service-map.mmd`. Per ogni strato opzionale mancante (db, frontend, integrations) stampa un avviso `warning:` su stderr: riportali all'umano, la costruzione riesce lo stesso. Rilanciarlo con gli stessi input non cambia nulla e conserva gli id delle capability. Exit 1: il progetto non passa il gate, o uno strato (o la mappa precedente) è malformato o incompleto; exit 2: strato `scan` o `backend` o checkout mancanti.
+**2. `capabilities-build`** — copre l'**intero perimetro** (invariante 7), non solo le slice scelte: un raggruppamento ha senso solo sull'insieme. Dillo all'umano. Legge i cinque strati del grafo (mai lo strato `capabilities`) e scrive `as-is/capability-map.csv`, lo strato `capabilities`, `capabilities.yaml`, `traceability.csv` e `service-map.mmd`. Per ogni strato opzionale mancante (db, frontend, integrations) stampa un avviso `warning:` su stderr: riportali all'umano, la costruzione riesce lo stesso. Rilanciarlo con gli stessi input non cambia nulla e conserva gli id delle capability. Exit 1: il progetto non passa il gate, uno strato o la mappa precedente è malformato o incompleto, oppure una riga di `claims.jsonl`, `evidence.ndjson`, `be/symbols.jsonl` o `inventory.jsonl` non è un oggetto JSON valido (il messaggio riporta il file e la riga: un ledger rotto non si costruisce sopra, e nulla viene scritto); exit 2: strato `scan` o `backend` o checkout mancanti.
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-build "$CTX_ROOT"
 ```
 
-**3. `capabilities-prepare`** — costruisce un payload per albero di primo livello (il codice dei soli file comprati, più l'albero e le regole come testo) con guardia di egress (PII e segreti redatti, file di dati rifiutati) e scrive `$CTX_ROOT/as-is/.work/capabilities/args.json` con path assoluti dei payload. Stampa la stima di costo e una riga `skipped <albero>: <motivo>` per ogni albero escluso. Di default prepara tutti gli alberi da nominare; `--trees ID[,ID]` (gli id di primo livello) li restringe. Se nessuna capability ha file comprati non c'è nulla da nominare: dillo e salta al passo 9.
+**3. `capabilities-prepare`** — costruisce un payload per albero di primo livello (il codice dei soli file comprati, più l'albero e le regole come testo) con guardia di egress (PII e segreti redatti, file di dati rifiutati) e scrive `$CTX_ROOT/as-is/.work/capabilities/args.json` con path assoluti dei payload. Stampa la stima di costo e una riga `skipped <albero>: <motivo>` per ogni albero escluso. Di default prepara tutti gli alberi da nominare; `--trees ID[,ID]` (gli id di primo livello) li restringe. Se `trees` di `args.json` è vuoto, per qualunque motivo (leggi le righe `skipped`: per esempio nessuna capability ha file comprati), non c'è nulla da nominare: dillo e salta al passo 9. In quel caso il passo 10 non si applica, perché non c'è stato nessun passo LLM.
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-prepare "$CTX_ROOT"
@@ -109,7 +109,7 @@ Un nome ha almeno due parole (verbo all'infinito più oggetto), al più 80 carat
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-ingest "$CTX_ROOT" --result "$CTX_ROOT/as-is/.work/capabilities/result.json"
 ```
 
-Stampa `created N, revised M, rejected K` e una riga `rejected: <cosa> -- <perché>` per ogni scarto. Exit 1: la mappa è cambiata dopo `capabilities-prepare` (qualcuno ha rilanciato `capabilities-build`: rifai dal passo 3), oppure c'erano nomi e non è nata nessuna proposta.
+Stampa `created N, revised M, rejected K` e una riga `rejected: <cosa> -- <perché>` per ogni scarto. Exit 1: la mappa è cambiata dopo `capabilities-prepare` (qualcuno ha rilanciato `capabilities-build`: rifai dal passo 3), oppure c'erano nomi e non è nata nessuna proposta. Exit 2: risultato illeggibile o `args.json` mancante.
 
 **8. ⏸ Gate proposte.** Mostra con `AskUserQuestion` i **nomi proposti** (capability, nome, descrizione, citazioni), gli **scarti con il motivo** e i **verdetti** sui claim dichiarati (`confirmed`/`refuted`). Un verdetto può rivedere un claim già confermato o già smentito, e `refuted` vince sempre. L'umano accetta tutto o sceglie gli id. Poi:
 
@@ -125,7 +125,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposal
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-**10. Costo stimato contro costo effettivo.** Leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. `output_tokens` è l'output del workflow (differenza del contatore di budget fra fine e avvio dello script) ed è approssimato. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
+**10. Costo stimato contro costo effettivo.** Se al passo 3 hai saltato al passo 9, questo passo non si applica. Altrimenti leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. `output_tokens` è l'output del workflow (differenza del contatore di budget fra fine e avvio dello script) ed è approssimato. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
 
 **11. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, escludendo i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e `as-is/.work`; committa solo su conferma, e il push è una conferma separata.
 
