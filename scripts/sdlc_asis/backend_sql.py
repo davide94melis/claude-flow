@@ -13,6 +13,9 @@ statement); ``sql_uses`` reads one statement. Both are regular-expression engine
   ``.append(..)`` / ``.concat(..)`` chains, by consecutive ``sb.append(..);`` statements and by ``s += ..`` /
   ``s = s + ..`` (the last three only when the statements name the same variable: ``sb.append(..); log.append(..)``
   is two statements). A statement spread over unrelated code is not rebuilt.
+
+``sql_verbs`` (phase 2) adds the verb to the tables ``sql_uses`` finds: it is built on top of it and changes none of its
+patterns or stop-words, so the phase-3 graph (which knows only reads and writes) is untouched.
 """
 from __future__ import annotations
 
@@ -173,3 +176,31 @@ def sql_uses(statement: str) -> tuple[list[str], list[str], list[str]]:
             if routine not in _NOT_ROUTINES:
                 routines[routine] = None
     return list(reads), list(writes), list(routines)
+
+
+def sql_verbs(statement: str) -> dict[str, frozenset[str]]:
+    """The tables of one statement with what is done to them: a subset of ``C`` (insert), ``R`` (read), ``U`` (update),
+    ``D`` (delete), in order of appearance (the tables read first, then the ones only written).
+
+    The tables with ``R`` are the reads of :func:`sql_uses` (a ``MERGE .. USING t`` table is already one) and the tables
+    with ``C``, ``U`` or ``D`` are exactly its writes; a second pass with the write patterns only decides the verb:
+    ``INSERT`` is ``C``, ``UPDATE`` is ``U``, ``DELETE FROM`` is ``D`` and ``MERGE INTO`` is ``C`` and ``U``. A table that
+    is both read and written has both (``UPDATE t SET x = (SELECT MAX(x) FROM t)`` is ``R`` and ``U``).
+    """
+    reads, writes, _ = sql_uses(statement)
+    verbs: dict[str, set[str]] = {table: {"R"} for table in reads}
+    written = set(writes)
+    text = _WHITESPACE.sub(" ", statement)
+    for pattern, letters in ((_INSERT, "C"), (_UPDATE, "U"), (_WRITE, None)):
+        for found in pattern.finditer(text):
+            table = _bare(found.group("t"))
+            if table is None or table not in written:
+                continue
+            if letters is not None:
+                kind = letters
+            elif found.group().split(None, 1)[0].upper() == "DELETE":
+                kind = "D"
+            else:
+                kind = "CU"  # MERGE INTO
+            verbs.setdefault(table, set()).update(kind)
+    return {table: frozenset(letters) for table, letters in verbs.items()}
