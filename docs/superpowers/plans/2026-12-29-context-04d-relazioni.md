@@ -66,6 +66,8 @@ def test_relation_to_a_table_outside_the_graph_is_skipped_and_counted(): ...   #
 def test_self_referencing_relation_is_skipped_and_counted(): ...   # table == parent_table -> used 0, skipped 1, nessun peso
 def test_repeated_relation_pairs_add_up(): ...         # due relazioni sulla stessa coppia su colonne diverse -> peso 18, used 2
 def test_refuted_relation_is_ignored(): ...            # status refuted -> nessuna voce, nessun peso
+def test_relation_weight_adds_to_the_code_weight_of_the_same_pair(monkeypatch): ...
+    # un arco di codice (READS, confidence 0.5, peso 5) e una relazione sulla stessa coppia: il peso passato a Louvain è 5 + 9
 def test_malformed_relation_claim_is_refused_naming_it(tmp_path): ...
     # columns e parent_columns di lunghezza diversa, scritti in claims.jsonl ed evidence.ndjson di un progetto di prova
     # (come _project): cap.build_map solleva ScanRefused con l'id del claim
@@ -85,6 +87,9 @@ def test_yaml_counts_the_relations_used_and_skipped(): ...   # capabilities_docu
 def test_render_outputs_refuses_a_malformed_relation_claim(tmp_path): ...
     # come test_render_outputs_refuses_a_malformed_line_in_any_file_it_reads: _project_with_map, poi un claim di
     # relazione malformato nel ledger -> ScanRefused con l'id del claim
+def test_render_outputs_counts_the_relations_of_the_ledger_of_today(tmp_path): ...
+    # la mappa è quella di una costruzione senza relazioni (0 usate, 0 saltate); poi la fase 2 accetta altre relazioni nel
+    # ledger: i conteggi di render_outputs sono quelli di oggi (usate e saltate), i gruppi restano quelli della costruzione
 ```
 
 - [ ] **Step 2: Verifica che falliscono.**
@@ -103,7 +108,7 @@ def test_render_outputs_refuses_a_malformed_relation_claim(tmp_path): ...
 
 - [ ] **Step 1: Test di caratterizzazione** — passano già dopo il Task 1 (il rosso del Task 1 era il golden, ormai rigenerato): lo Step 2 lo verifica, e il report lo dice.
   - `test_accepted_foreign_key_is_used_on_the_demo(post_phase3_project, tmp_path)`: con `copy_project` (non `built_copy`, che copia e costruisce insieme), accoda a `claims.jsonl` un claim di relazione `AS-DBORDINI-001` con `kind: design-recovery`, `status: inferred`, `relation`: `table ORDINI`, `columns [COD_CLI]`, `parent_table CLIENTI`, `parent_columns [ID_CLIENTE]`, statement fisso del 04a `"ORDINI.COD_CLI references CLIENTI.ID_CLIENTE; the schema does not declare this foreign key."`, `scope: {"tables": ["ORDINI", "CLIENTI"]}`; accoda a `evidence.ndjson` il suo fatto su `@of-legacy/db/ddl/01_tabelle.sql`, locator `L82` (la colonna `COD_CLI` di `ORDINI`), con `extractor="ddl+llm"`, `extractor_version="1"`, `method="static-read"`, `confidence=1.0` e l'hash dello span calcolato sul file del dataset `examples/ordini-fatturazione-brownfield/code/db/ddl/01_tabelle.sql` (identico al blob al pin); crea `as-is/db/` (`mkdir(parents=True)`) e scrive `as-is/db/relations.accepted.yaml` con `render_relations` sugli stessi claim e fatti (così `validate` non segnala `RELATIONS_STALE`); lancia `capabilities-build`: exit 0, `capabilities.yaml` con `relations_used: 1` e `relations_skipped: 0`, e `validate` stampa `OK`. Usa `dumps_line` con `CLAIM_KEY_ORDER` e `FACT_KEY_ORDER` e `append_lines` per accodare.
-  - `test_build_refuses_a_malformed_relation_claim_and_writes_nothing(post_phase3_project, tmp_path)`: stessa preparazione, ma `parent_columns` con due colonne; `capabilities-build` esce con 1, il messaggio nomina `AS-DBORDINI-001`, e `as-is/capability-map.csv` non esiste.
+  - `test_build_refuses_a_malformed_relation_claim_and_writes_nothing(post_phase3_project, tmp_path)`: come sopra, ma con `parent_columns` di due colonne e senza scrivere `relations.accepted.yaml` (`render_relations` solleva sul claim malformato: così il test prova che il rifiuto viene dal ledger); `capabilities-build` esce con 1, il messaggio nomina `AS-DBORDINI-001`, e `as-is/capability-map.csv` non esiste.
 - [ ] **Step 2: Verifica** che passano subito e riportalo.
 - [ ] **Step 3: Verifica** — `test_ctx_capabilities_build.py` e la suite completa verdi; `git diff --stat` mostra solo il file di test.
 - [ ] **Step 4: Commit** — `test(dataset): chiave esterna accettata sul demo della fase 6`
