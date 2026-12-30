@@ -1,11 +1,11 @@
 ---
 name: sdlc-asis-capabilities
-description: Scheletro della fase 6 as-is (capabilities) della mappa del codice esistente (brownfield) - per ora esegue solo `validate` e non è ancora operativa. Usa questa skill SOLO quando l'utente scrive `/sdlc-asis-capabilities` o dice "fase 6 as-is"; normalmente la invoca `sdlc-conductor`, non l'utente.
+description: Fase 6 as-is della mappa del codice esistente (brownfield) - raggruppa in modo deterministico il grafo dell'intero perimetro in capability su tre livelli (mappa, strato `capabilities`, tracciabilità, mappa dei servizi), poi un passo LLM dà a ogni capability un nome «verbo + oggetto» e giudica i claim dichiarati che la nominano, leggendo i soli payload delle slice scelte (con guardia di egress) e accettando solo risposte con citazioni verificate sul codice al commit pin. Usa questa skill SOLO quando l'utente scrive `/sdlc-asis-capabilities` o dice "fase 6 as-is", "capability as-is", "mappa delle capability"; normalmente la invoca `sdlc-conductor`, non l'utente.
 ---
 
-# SDLC As-is capabilities — fase 6 as-is (scheletro)
+# SDLC As-is Capabilities — fase 6 (mappa delle capability)
 
-> scheletro: la fase non è ancora operativa. Questo file lo ha generato `scripts/new-asis-skill.py` perché il plugin abbia la skill, il contratto (`templates/asis/phases/capabilities.json`) e il modulo dei comandi (`scripts/sdlc_asis/cli_capabilities.py`) fin dal primo commit del piano che la implementa. Per ora la skill esegue solo `validate`: quel piano riscrive questo file con i passi, i gate e i prerequisiti veri della fase.
+Due metà. La prima è deterministica e gira sull'**intero perimetro**: raggruppa il grafo in capability su tre livelli e scrive la mappa, lo strato `capabilities` del grafo, la tracciabilità e la mappa dei servizi. La seconda è l'unico passo LLM: un nome per capability e i verdetti sui claim dichiarati, dai **soli payload** delle slice comprate e accettati **solo se** ogni citazione si verifica sul codice al commit pin.
 
 ---
 
@@ -15,8 +15,8 @@ Come nelle altre skill SDLC:
 
 1. **Profilo:** risolvi `SDLC_CFG` cercando `.sdlc-local.json` (fallback `.br-local.json`) in cwd e nelle sottocartelle (maxdepth 2). Su più progetti distinti (`MULTI`) chiedi all'utente con `AskUserQuestion`.
 2. **Radice del progetto:** `CTX_ROOT` = `project_repo` (o `profiles_repo/profilo` in modalità legacy). È la `project_root` di ogni comando `sdlc-asis.py`.
-3. **Lingua:** l'interazione segue `interaction_language` (`it`|`en`); i documenti generati dal pacchetto (messaggi, `decisions.md`) restano in inglese.
-4. **Launcher:** `python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" <comando> "$CTX_ROOT" …`. Mai la modalità isolata di Python (`-I`): il launcher ha bisogno del proprio `sys.path`.
+3. **Lingua:** l'interazione segue `interaction_language` (`it`|`en`); i documenti generati dal pacchetto restano in inglese. Il prompt dei sottoagenti usa `language` di `args.json`.
+4. **Launcher:** `python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" <comando> "$CTX_ROOT" …`. Mai la modalità isolata di Python (`-I`).
 
 ---
 
@@ -45,44 +45,97 @@ Se `ASIS_PRESENT=yes`, da `$ASIS_MANIFEST` leggi solo `repos[].commit_pin` e il 
 
 ---
 
-## Modalità di orchestrazione
+## Modalità di orchestrazione (classic | deep)
 
-nessuna: scheletro senza passo LLM. Non si risolve `classic|deep` e non si lancia nessun Workflow o sottoagente.
+Risolvi la modalità con la **cascata standard** (flag `.sdlc-local.json` → keyword nel trigger → `AskUserQuestion`, default `classic`). Banner sempre a video. La modalità riguarda solo il passo LLM (passo 5): il resto è deterministico.
+
+- **`deep`**: Workflow tool con `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-capabilities-names.js` (un agente per albero di primo livello).
+- **`classic`** (default): nessun Workflow; il main loop legge **un payload alla volta** e produce lo stesso JSON, secondo le istruzioni del passo 5.
+- **Capability check:** se il Workflow tool è assente o lo script non carica, **degrada a `classic`** con banner **COPERTURA RIDOTTA**. **Mai** escalation silenziosa a `deep`.
 
 ---
 
 ## Prerequisiti
 
-- Nessuno, per ora: `validate` legge la mappa `as-is/` com'è e non chiede nessun file della fase.
-- Il piano che implementa la fase elenca qui i file di `entry` del suo contratto.
+- Fase 3 applicata: ci sono gli strati `scan` e `backend` del grafo e le regole nel ledger (`as-is/claims.jsonl`). Senza uno dei due strati `capabilities-build` esce con 2: rimanda a `sdlc-asis-scan` o a `sdlc-asis-backend`.
+- Fase 1 completata: `as-is/slice-selection.json` esiste, e i checkout dei repo sono `ok` al commit pin (`sdlc-asis.py repos`). Senza selezione `capabilities-prepare` esce con 2. Solo i repo `access: granted` con commit pin vengono letti: dillo all'umano.
+- **Limite noto (R04d-1), da dire all'umano all'inizio.** La fase non legge `as-is/db/relations.accepted.yaml` (le chiavi esterne accettate, fase 2) e non legge `as-is/int/file-interfaces.csv` (le interfacce a file, fase 5), finché quelle fasi non ne fissano i campi. Le capability si calcolano quindi solo dagli strati del grafo; `capabilities.yaml` lo scrive in `not_read`. Quando quelle fasi avranno fissato i campi, si rilancia la costruzione.
+- Per `deep`, il Workflow tool; altrimenti `classic` con COPERTURA RIDOTTA.
 
 ---
 
 ## Passi
 
-Esegui i passi in ordine. Ogni comando termina con exit 0 (ok), 1 (rifiutato) o 2 (ambiente/argomenti): su 1 e 2 **fermati**, riporta il messaggio `error:` così com'è e non ritentare in silenzio.
+Un exit 1 o 2 di un comando si riporta com'è (`error:` su stderr) e ci si ferma.
 
-**1. `validate`** — la mappa deve essere coerente.
+**1. `validate`**
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-Exit 1 = violazioni: mostrale all'umano e fermati.
+**2. `capabilities-build`** — copre l'**intero perimetro** (invariante 7), non solo le slice scelte: un raggruppamento ha senso solo sull'insieme. Dillo all'umano. Legge i cinque strati del grafo (mai lo strato `capabilities`) e scrive `as-is/capability-map.csv`, lo strato `capabilities`, `capabilities.yaml`, `traceability.csv` e `service-map.mmd`. Per ogni strato opzionale mancante (db, frontend, integrations) stampa un avviso `warning:` su stderr: riportali all'umano, la costruzione riesce lo stesso. Rilanciarlo con gli stessi input non cambia nulla e conserva gli id delle capability. Exit 1: il progetto non passa il gate, o uno strato (o la mappa precedente) è malformato o incompleto; exit 2: strato `scan` o `backend` o checkout mancanti.
 
-**2. Nessun altro passo, per ora.** I comandi della fase non esistono ancora. Quando ci sarà un passo `apply`, offrirà sempre anche `--accept none` (l'umano respinge tutte le proposte: il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`).
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-build "$CTX_ROOT"
+```
 
-**3. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
+**3. `capabilities-prepare`** — costruisce un payload per albero di primo livello (il codice dei soli file comprati, più l'albero e le regole come testo) con guardia di egress (PII e segreti redatti, file di dati rifiutati) e scrive `$CTX_ROOT/as-is/.work/capabilities/args.json` con path assoluti dei payload. Stampa la stima di costo e una riga `skipped <albero>: <motivo>` per ogni albero escluso. Di default prepara tutti gli alberi da nominare; `--trees ID[,ID]` (gli id di primo livello) li restringe. Se nessuna capability ha file comprati non c'è nulla da nominare: dillo e salta al passo 9.
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-prepare "$CTX_ROOT"
+```
+
+Exit 1: il gate, un'impostazione o un payload che la guardia di egress blocca (il messaggio riporta solo conteggi, mai i valori). Exit 2: mappa, selezione o checkout mancanti.
+
+**4. ⏸ Stima di costo.** `capabilities-prepare` stampa due righe: la stima sul **solo payload** (token in ingresso e in uscita, dollari) e `with agent context: about N tokens`, che aggiunge il contesto fisso dell'agente (per lo più input in cache). Mostra all'umano **entrambe** (per albero leggi `estimates` in `"$CTX_ROOT/as-is/.work/capabilities/args.json"`), più gli alberi saltati col motivo. Digli che **i dollari coprono solo il payload**, che si lancia **un agente per albero**, e che la stima è prudente: conta due letture del payload, il workflow ne fa una. Chiedi conferma con `AskUserQuestion` prima di lanciare il passo LLM.
+
+**5. Passo LLM** — solo sui payload.
+
+- **`deep`**: Workflow tool con `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-capabilities-names.js` e `args` = il **contenuto** di `"$CTX_ROOT/as-is/.work/capabilities/args.json"` (il workflow ignora `skipped` e `estimates`; un `"model"` opzionale in `args` sostituisce il modello dei sottoagenti).
+- **`classic`** (il default), senza Workflow tool:
+  1. leggi `"$CTX_ROOT/as-is/.work/capabilities/args.json"` e prendi `trees` (per albero: `tree`, `payload_path`, `capabilities` con quelle da nominare), `declared` (i claim da confermare o smentire: `{id, statement, labels, trees}`), `language` (la lingua di nomi e descrizioni) e `prompt_version`;
+  2. leggi (sola lettura) il testo del prompt di `${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-capabilities-names.js` (`buildNamePrompt`) e segui quelle istruzioni per nomi, verdetti e citazioni: sono la fonte delle istruzioni, non le riscrivi;
+  3. **un payload alla volta**: per ogni albero leggi solo il file in `payload_path` (mai i sorgenti), dai un nome a ogni capability in elenco, poi emetti i verdetti sui claim di quell'albero, solo con citazioni; passa all'albero dopo;
+  4. scrivi `result.json` **esattamente nella forma di ritorno del workflow**: `{"partial": true, "prompt_version": "<da args>", "names": [{tree, capability, name, description, confidence, citations}], "verdicts": [{tree, claim_id, capability, verdict, rationale, citations}], "meta_run": {"trees": N, "failed": [<alberi falliti>], "named": N, "output_tokens": 0}}`. `output_tokens` resta 0: non è misurabile, e al passo 10 il costo effettivo è «n/d».
+
+Un nome ha almeno due parole (verbo all'infinito più oggetto), al più 80 caratteri e niente due punti; la descrizione è una frase di al più 300 caratteri. Le citazioni sono `{source_file, locator, quote}` con locator `L<n>` o `L<a>-L<b>` e `quote` copiata dal payload, in un file della capability stessa. La sorgente `capability-map.csv#<albero>` del payload descrive la struttura e **non si cita**. Un nome o un verdetto senza citazioni verificabili verrà scartato al passo 7: non inventarle.
+
+**6. Salva il risultato** in `"$CTX_ROOT/as-is/.work/capabilities/result.json"`. Il workflow non fa I/O: lo scrivi tu, e solo lì.
+
+**7. `capabilities-ingest`** — controlla ogni citazione contro i sorgenti al commit pin e scrive `$CTX_ROOT/as-is/.work/capabilities/proposals.json`; accoda una riga a `as-is/cost-log.jsonl`.
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" capabilities-ingest "$CTX_ROOT" --result "$CTX_ROOT/as-is/.work/capabilities/result.json"
+```
+
+Stampa `created N, revised M, rejected K` e una riga `rejected: <cosa> -- <perché>` per ogni scarto. Exit 1: la mappa è cambiata dopo `capabilities-prepare` (qualcuno ha rilanciato `capabilities-build`: rifai dal passo 3), oppure c'erano nomi e non è nata nessuna proposta.
+
+**8. ⏸ Gate proposte.** Mostra con `AskUserQuestion` i **nomi proposti** (capability, nome, descrizione, citazioni), gli **scarti con il motivo** e i **verdetti** sui claim dichiarati (`confirmed`/`refuted`). Un verdetto può rivedere un claim già confermato o già smentito, e `refuted` vince sempre. L'umano accetta tutto o sceglie gli id. Poi:
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/capabilities/proposals.json" --by "<nome>" --accept "<id1>,<id2>"
+```
+
+`--accept all` solo se li accetta tutti; `--accept none` se li respinge tutti (il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`). **Attenzione:** le proposte lasciate fuori da `--accept` vengono respinte e registrate in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. `apply` rigioca anche lo strato `capabilities`, `capabilities.yaml`, `traceability.csv` e `service-map.mmd` con i nomi accettati. Exit 1 = rifiutato o annullato (ledger cambiato dopo `capabilities-ingest`: rifai dal passo 7).
+
+**9. `validate`**
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
+```
+
+**10. Costo stimato contro costo effettivo.** Leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. `output_tokens` è l'output del workflow (differenza del contatore di budget fra fine e avvio dello script) ed è approssimato. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
+
+**11. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, escludendo i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e `as-is/.work`; committa solo su conferma, e il push è una conferma separata.
 
 ```bash
 CHK=$(grep -oP '"asis_checkouts_dir"\s*:\s*"\K[^"]+' "$CTX_CFG" 2>/dev/null); CHK="${CHK:-as-is/.checkouts}"; CHK="${CHK#./}"; CHK="${CHK%/}"
 EXCL=(':(exclude)as-is/.work')
 case "$CHK" in as-is/*) EXCL+=(":(exclude)$CHK") ;; esac   # i checkout, se stanno sotto as-is/
 git -C "$CTX_ROOT" add -- as-is "${EXCL[@]}"
-git -C "$CTX_ROOT" commit -m "docs(as-is): fase 6 - scheletro, mappa validata"
+git -C "$CTX_ROOT" commit -m "docs(as-is): fase 6 - capability, nomi e verdetti"
 ```
-
-Chiudi dicendo all'umano che la fase è ancora uno scheletro e che il lavoro vero lo porta il suo piano.
 
 ---
 
@@ -90,15 +143,19 @@ Chiudi dicendo all'umano che la fase è ancora uno scheletro e che il lavoro ver
 
 | Gate | Quando | Come | Cosa sblocca |
 |---|---|---|---|
+| ⏸ Costo | dopo `capabilities-prepare` | `AskUserQuestion` con la stima | il passo LLM (passo 5) |
+| ⏸ Proposte | dopo `capabilities-ingest`, prima di `apply` | `AskUserQuestion` su nomi, scarti, verdetti | scrittura nel ledger, solo con `apply --accept` |
 | ⏸ Commit | a fine fase | conferma esplicita | commit di `as-is/` |
 
 ---
 
 ## Regole fondamentali
 
-1. mai leggere i sorgenti del cliente nel passo LLM: solo i payload. Questa fase non ha un passo LLM: non aprire i file dei repo di codice, nemmeno per «dare un'occhiata».
-2. mai scrivere nei checkout né nei repo di codice. Niente `checkout`, `reset`, `clean`, `commit` dentro un checkout; si legge dagli oggetti git al commit pin, mai dal working tree.
-3. il ledger si scrive solo con `apply`. Mai modificare a mano `claims.jsonl`, `evidence.ndjson` o `decisions.md`, mai riscrivere una proposta prima di applicarla.
-4. nessun dato letto da un DB o da un file di dati entra in un prompt. Qui non ci sono prompt: la regola vale per la catena delle fasi successive.
-5. ogni decisione umana passa da `AskUserQuestion`; il nome in `--by` è quello della persona che decide, non il tuo.
-6. un exit 1 o 2 si riporta com'è e ci si ferma: niente aggiramenti, niente ritentativi automatici, niente `--force`.
+1. mai leggere i sorgenti del cliente nel passo LLM: solo i payload. Nel passo 5 si aprono i file in `payload_path` e nient'altro; né nel repo né nei checkout. Le citazioni portano righe e testo del payload.
+2. mai scrivere nei checkout né nei repo di codice. Si scrive solo sotto `as-is/` del `project_repo`; i checkout si leggono dagli oggetti git al commit pin.
+3. il ledger si scrive solo con `apply`. `result.json` e `proposals.json` sono lavoro intermedio: non si modificano a mano e non si applicano da un altro percorso.
+4. nessun dato letto da un DB o da un file di dati entra in un prompt. I file di ruolo `data` sono già rifiutati dalla guardia di egress; se `capabilities-prepare` esce con 1 per un payload bloccato, non aggirarlo né rimuovere la redazione: riporta il conteggio all'umano.
+5. un nome senza citazioni valide non esiste: non completare a memoria un `quote` o un `locator` che `capabilities-ingest` scarterebbe.
+6. la sorgente `doc` dell'albero (`capability-map.csv#<albero>`) descrive la struttura e non si cita.
+7. in `classic` un payload alla volta; in `deep` solo con il Workflow tool disponibile. Mai escalation silenziosa, mai degradazione senza banner COPERTURA RIDOTTA.
+8. ogni decisione umana passa da `AskUserQuestion`; `--by` è il nome della persona che decide.
