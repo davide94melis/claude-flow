@@ -20,7 +20,9 @@ off the url). No other edge: ``CONTAINS`` and ``CALLS`` are not assigned to the 
 A link target is one of four things:
 
 * external, counted in ``external_links`` and nothing else: a pure fragment, any ``scheme:`` (``javascript:``,
-  ``mailto:``, ``tel:``, ``https://host/...``), ``//host/...``, a static resource (``STATIC_EXTENSIONS``);
+  ``mailto:``, ``tel:``, ``https://host/...``), ``//host/...``, and a static resource (``STATIC_EXTENSIONS``) that
+  no endpoint is mapped to (an endpoint at ``/export/report.pdf`` is a ``CONSUMES`` edge: it is tried first; a
+  static name with an expression in it is external and is not tried);
 * the page itself, counted in ``self_links`` (an empty target, a bare ``?id=``, the page's own name);
 * a page of the graph: a ``NAVIGATES`` edge;
 * anything else: an endpoint of the backend layer if it matches one (``CONSUMES``), otherwise a frontier row
@@ -29,26 +31,35 @@ A link target is one of four things:
 
 Frontier rows ``(node, reason, evidence)`` (contracts section 4): ``unresolved-call`` (a client call without an
 endpoint, on the ``M:@`` node of the function or on the ``F:`` node of the file), ``partial-parse`` and
-``language-inventory-only:<language>`` (on the ``F:`` node of the file, evidence ``@<repo>/<path>#L1``). The rows
-are sorted and unique.
+``language-inventory-only:<extension>`` (on the ``F:`` node of the file, evidence ``@<repo>/<path>#L1``). The label
+of a language that is only inventoried is always the extension of the file without its dot (``ts``, ``tsx``,
+``vue``, ``jspf``), also for the files that the inventory calls ``typescript`` (DP04b-2). The rows are sorted and
+unique.
 
 Endpoint matching (``match_endpoint``): schema, host, query and fragment are taken off; empty segments are not
 segments (``/a/b/`` is ``/a/b``); a segment ``{x}`` of the backend matches any segment; a backend path with a ``*``
 never matches; the method must match and ``ANY`` matches every method, while a dynamic or unknown method (``None``
 or ``*``) matches only ``ANY``. The url is tried as it is (confidence ``0.9``) and then without its first segment,
-the context root (``0.6``). Among several matches the fewest ``{x}`` win, then an exact verb over ``ANY``, then the
+the context root (``0.6``), but only when a segment is left: ``/x`` and ``/app/`` never reach an endpoint at ``/``
+(only the url ``/`` does). Among several matches the fewest ``{x}`` win, then an exact verb over ``ANY``, then the
 smallest id.
+
+Scripts of a page (``scripts_of``). A ``<script src>`` is relative to the page, or absolute. An absolute source is
+looked up among the ``.js`` files of the same repo by the end of the path: the whole path, and then the path without
+its first segment (the context root) when two segments are left (folder and file). It is taken only when exactly one
+file matches. A source that begins with an expression (``<%= ctx %>/js/a.js``, ``${ctx}/js/a.js``) is read as the
+absolute path that follows it. One that has an expression anywhere else, or a scheme, is skipped.
 
 Known limits: a url or a path is compared as text (no percent-decoding, no ``;jsessionid``), a segment is a whole
 variable (``{x}``) or a whole literal (never ``file-{id}.json``), an absolute path of a link (``/ctx/page.jsp``) is
-never a page of the graph because the web root is not known, and a ``<script src>`` with an absolute path is
-resolved only when exactly one file of the repo ends with it.
+never a page of the graph because the web root is not known, a ``/ctx/a.js`` (context root and file) is not
+resolved, and a ``<script src>`` that is not resolved is not counted anywhere.
 """
 from __future__ import annotations
 
 import posixpath
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .fe_markup import Link, Page, read_page
@@ -120,9 +131,11 @@ class FrontendFile:
 class LayerResult:
     """What ``build_layer`` computes: the layer, its frontier, and the figures for ``navigation.json`` and the report.
 
-    ``nodes`` are sorted by id, ``edges`` by ``(src, dst, rel, evidence)``, ``frontier`` rows ``(node, reason,
-    evidence)`` are sorted and unique, ``links`` are ``(src, dst, kind, line)``, one per ``NAVIGATES`` edge, with the
-    kind and the line of its evidence. ``counts`` has the keys ``files`` (files read whole, per language),
+    ``nodes`` are sorted by id, ``edges`` by ``(src, dst, rel, evidence, confidence)``, ``frontier`` rows ``(node,
+    reason, evidence)`` are sorted and unique, ``links`` are ``(src, dst, kind, line)``, one per ``NAVIGATES`` edge,
+    with the kind and the line of its evidence. ``includes`` maps a page ``(repo, path)`` to the ``(repo, path)`` of
+    the scripts it includes, in order (only pages that include one), so that nobody resolves them twice. ``counts``
+    has the keys ``files`` (files read whole, per language),
     ``screens``, ``functions``, ``edges``, ``navigates``, ``consumes``, ``self_links``, ``external_links``,
     ``unresolved_calls`` (rows of the frontier), ``partial_parse`` (files, per reason) and
     ``language_inventory_only`` (files, per language).
@@ -133,6 +146,7 @@ class LayerResult:
     frontier: list[tuple[str, str, str]]
     links: list[tuple[str, str, str, int]]
     counts: dict[str, object]
+    includes: dict[tuple[str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
 
 _Files = dict[tuple[str, str], FrontendFile]  # the files of the perimeter, keyed by ``(repo, path)``
@@ -155,7 +169,8 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
     """Read a page or a script with ``fe_markup`` or ``fe_script`` and keep what they refuse as ``error``.
 
     A language that the engine does not read (``typescript``, ``None``) is not an error: the frontier says it.
-    A page that reads but has an inline script that does not keeps its page, its other scripts, and the error.
+    A page that reads but has an inline script that does not keeps its page, its other scripts, and the error. The
+    inline blocks are read ``from_page``: a JSP element that the page reader blanked is not part of the script.
     """
     if language not in (*PAGE_LANGUAGES, SCRIPT_LANGUAGE):
         return FrontendFile(repo, path, language, text)
@@ -174,7 +189,7 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
     error = None
     for inline in page.inline_scripts:
         try:
-            scripts.append(read_script(inline.text, inline.first_line))
+            scripts.append(read_script(inline.text, inline.first_line, from_page=True))
         except ValueError:
             error = SCRIPT_ERROR
     return FrontendFile(repo, path, language, text, page, tuple(scripts), error)
@@ -184,18 +199,28 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
 
 
 class _Target(NamedTuple):
-    kind: str  # "external", "expression" or "path"
+    kind: str  # "external", "static" (external unless an endpoint is there), "expression" or "path"
     path: str  # for a "path": the normalized path, without query and fragment
+
+
+def _is_external(text: str) -> bool:
+    """``True`` for a target that is not in the repo: a pure fragment, any ``scheme:``, ``//host``."""
+    return text.startswith(("#", "//")) or _SCHEME.match(text) is not None
+
+
+def _path_of(text: str) -> str:
+    """The target without its query and its fragment."""
+    return _QUERY_OR_FRAGMENT.split(text, 1)[0]
 
 
 def _classify(page_path: str, target: str) -> _Target:
     text = target.strip()
-    if text.startswith(("#", "//")) or _SCHEME.match(text):
+    if _is_external(text):
         return _Target("external", "")
-    path = _QUERY_OR_FRAGMENT.split(text, 1)[0]
-    # a resource is known to be static even when an expression is in its name
+    path = _path_of(text)
     if posixpath.splitext(path)[1].lower() in STATIC_EXTENSIONS:
-        return _Target("external", "")
+        # an endpoint can be mapped to a name like this; an expression in the name is never tried (it matches any {x})
+        return _Target("external" if "*" in path else "static", "")
     if "*" in path:
         return _Target("expression", "")
     if not path:
@@ -212,58 +237,73 @@ def resolve_target(page_path: str, target: str) -> str | None:
     absolute path (``/ctx/x.jsp``) is kept absolute, and one that climbs out of the repo keeps its ``..``: no page
     of the graph has such a path. ``None`` for an external target (a pure fragment, ``javascript:``, ``mailto:``,
     ``tel:``, any ``scheme:``, ``//host``), for a static resource and for a path with a JSP expression in it (``*``).
+    (``build_layer`` tries a static resource against the endpoints before it counts it as external.)
     """
     found = _classify(page_path, target)
     return found.path if found.kind == "path" else None
 
 
-def _javascript(file: FrontendFile | None) -> FrontendFile | None:
-    return file if file is not None and file.language == SCRIPT_LANGUAGE else None
+class _ScriptIndex:
+    """The ``.js`` files of the perimeter by ``(repo, file name)``, built on first use: an absolute source is looked up
+    by the name of its file, and nobody scans every file of the perimeter for every reference."""
+
+    def __init__(self, files_by_path: _Files) -> None:
+        self._files = files_by_path
+        self._by_name: dict[tuple[str, str], list[FrontendFile]] | None = None
+
+    def ending_with(self, repo: str, candidate: str) -> list[FrontendFile]:
+        if self._by_name is None:
+            self._by_name = {}
+            for (file_repo, path), file in self._files.items():
+                if file.language == SCRIPT_LANGUAGE:
+                    self._by_name.setdefault((file_repo, posixpath.basename(path)), []).append(file)
+        same_name = self._by_name.get((repo, posixpath.basename(candidate)), ())
+        return [file for file in same_name if file.path == candidate or file.path.endswith("/" + candidate)]
 
 
-def _script_file(page: FrontendFile, source: str, files_by_path: _Files) -> FrontendFile | None:
+def _script_file(page: FrontendFile, source: str, files_by_path: _Files, index: _ScriptIndex) -> FrontendFile | None:
     text = source.strip()
-    if text.startswith(("#", "//")) or _SCHEME.match(text):
+    if _is_external(text):
         return None
-    path = _QUERY_OR_FRAGMENT.split(text, 1)[0]
+    path = _path_of(text)
+    if path.startswith("*/"):
+        path = path[1:]  # an expression first is the context path: what follows is an absolute path
     if not path or "*" in path:
         return None
     if not path.startswith("/"):
-        wanted = posixpath.normpath(posixpath.join(posixpath.dirname(page.path), path))
-        return _javascript(files_by_path.get((page.repo, wanted)))
-    # An absolute path starts at a web root that is not known: the file of the repo that ends with it, if it is
-    # the only one, and then the same without its first segment (the context root).
+        found = files_by_path.get((page.repo, posixpath.normpath(posixpath.join(posixpath.dirname(page.path), path))))
+        return found if found is not None and found.language == SCRIPT_LANGUAGE else None
+    # An absolute path starts at a web root that is not known: the file of the repo that ends with it, if it is the
+    # only one; and then the same without its first segment (the context root), if a folder and a file are left.
     tail = posixpath.normpath(path).lstrip("/")
-    for candidate in (tail, tail.partition("/")[2]):
-        if not candidate:
-            continue
-        matches = [
-            file
-            for (repo, name), file in files_by_path.items()
-            if repo == page.repo
-            and file.language == SCRIPT_LANGUAGE
-            and (name == candidate or name.endswith("/" + candidate))
-        ]
+    rest = tail.partition("/")[2]
+    for candidate in (tail, rest if "/" in rest else ""):
+        matches = index.ending_with(page.repo, candidate) if candidate else []
         if len(matches) == 1:
             return matches[0]
     return None
 
 
-def scripts_of(page_file: FrontendFile, files_by_path: _Files) -> list[FrontendFile]:
-    """The ``.js`` files that a page includes with ``<script src>``, resolved, in order, each once.
-
-    ``files_by_path`` is keyed by ``(repo, path)``. A source that is external, has an expression in it, names no file
-    of the repo, or names a file that is not JavaScript is skipped. A file that was read with an error is returned
-    all the same (its ``scripts`` is empty).
-    """
+def _included(page_file: FrontendFile, files_by_path: _Files, index: _ScriptIndex) -> list[FrontendFile]:
     if page_file.page is None:
         return []
     found: dict[tuple[str, str], FrontendFile] = {}
     for reference in page_file.page.scripts:
-        script = _script_file(page_file, reference.src, files_by_path)
+        script = _script_file(page_file, reference.src, files_by_path, index)
         if script is not None:
             found.setdefault((script.repo, script.path), script)
     return list(found.values())
+
+
+def scripts_of(page_file: FrontendFile, files_by_path: _Files) -> list[FrontendFile]:
+    """The ``.js`` files that a page includes with ``<script src>``, resolved, in order, each once.
+
+    ``files_by_path`` is keyed by ``(repo, path)``. A source that is external, has an expression inside it, names no
+    file of the repo, or names a file that is not JavaScript is skipped (see the module docstring for the absolute
+    sources). A file that was read with an error is returned all the same (its ``scripts`` is empty).
+    ``build_layer`` resolves the includes of every page once and gives them in ``LayerResult.includes``.
+    """
+    return _included(page_file, files_by_path, _ScriptIndex(files_by_path))
 
 
 # -- endpoints -------------------------------------------------------------------------------------------------------
@@ -321,7 +361,7 @@ class _Endpoints:
         found = self._best(verb, segments)
         if found is not None:
             return found, _DIRECT
-        if segments:
+        if len(segments) > 1:  # a context root and a path: a lone segment cannot be both
             found = self._best(verb, segments[1:])
             if found is not None:
                 return found, _WITHOUT_CONTEXT_ROOT
@@ -360,13 +400,21 @@ def _bump(counter: dict[str, int], key: str) -> None:
 
 
 class _Collector:
+    """What ``build_layer`` accumulates, file by file: nodes, ``NAVIGATES`` and ``CONSUMES`` candidates (DP04b-4,
+    DP04b-5), frontier rows (every one through ``_frontier``), the includes of the pages and the figures."""
+
     def __init__(self, files: list[FrontendFile], endpoints: list[Node]) -> None:
         self._endpoints = _Endpoints(endpoints)
         by_path = {(file.repo, file.path): file for file in files}
         self._pages = {key for key, file in by_path.items() if file.language in PAGE_LANGUAGES}
         self._includers: dict[tuple[str, str], list[str]] = {}
+        self.includes: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {}
+        index = _ScriptIndex(by_path)
         for file in files:
-            for script in scripts_of(file, by_path):
+            scripts = _included(file, by_path, index)
+            if scripts:
+                self.includes[(file.repo, file.path)] = tuple((script.repo, script.path) for script in scripts)
+            for script in scripts:
                 self._includers.setdefault((script.repo, script.path), []).append(screen_id(file.repo, file.path))
         self.nodes: dict[str, Node] = {}
         self.navigation: dict[tuple[str, str], tuple[str, int, str]] = {}  # (src, dst) -> (kind, line, evidence)
@@ -400,7 +448,7 @@ class _Collector:
         self.frontier.add((node, reason, evidence_ref(file.repo, file.path, line)))
 
     def _inventory_only(self, file: FrontendFile) -> None:
-        language = file.language or posixpath.splitext(file.path)[1].lstrip(".").lower() or "unknown"
+        language = posixpath.splitext(file.path)[1].lstrip(".").lower() or file.language or "unknown"
         _bump(self.inventory_only, language)
         self._frontier(file_node_id(file.repo, file.path), INVENTORY_ONLY + language, file, 1)
 
@@ -435,18 +483,20 @@ class _Collector:
             if target.kind == "external":
                 self.external_links += 1
             elif target.kind == "expression":
-                self.frontier.add((owner, UNRESOLVED_CALL, evidence))
-            elif (file.repo, target.path) in self._pages:
+                self._frontier(owner, UNRESOLVED_CALL, file, link.line)
+            elif target.kind == "path" and (file.repo, target.path) in self._pages:
                 if target.path == file.path:
                     self.self_links += 1
                 else:
                     self._navigate(screen, screen_id(file.repo, target.path), link.kind, link.line, evidence)
-            else:
+            else:  # a path that is no page, or a static resource: an endpoint may be mapped there
                 matched = self._endpoints.match(_link_method(link), link.target)
-                if matched is None:
-                    self.frontier.add((owner, UNRESOLVED_CALL, evidence))
-                else:
+                if matched is not None:
                     self._consume(screen, matched, link.line, evidence)
+                elif target.kind == "static":
+                    self.external_links += 1
+                else:
+                    self._frontier(owner, UNRESOLVED_CALL, file, link.line)
 
     def _calls(self, file: FrontendFile, script: Script) -> None:
         for call in script.http_calls:
@@ -462,7 +512,7 @@ class _Collector:
                     sources = self._includers.get((file.repo, file.path), [])
             matched = self._endpoints.match(call.method, call.url) if call.url else None
             if matched is None or not sources:
-                self.frontier.add((caller, UNRESOLVED_CALL, evidence))
+                self._frontier(caller, UNRESOLVED_CALL, file, call.line)
                 continue
             for source in sources:
                 self._consume(source, matched, call.line, evidence)
@@ -471,8 +521,8 @@ class _Collector:
 def build_layer(files: list[FrontendFile], endpoints: list[Node]) -> LayerResult:
     """The frontend layer of ``files`` (see the module docstring); ``endpoints`` are the ``EP:`` nodes of the backend.
 
-    The result does not depend on the order of ``files``. With no endpoints every call of the client goes to the
-    frontier.
+    The result does not depend on the order of ``files``; for two files with the same ``(repo, path)`` the first one
+    in that order wins. With no endpoints every call of the client goes to the frontier.
     """
     ordered = _unique(files)
     collector = _Collector(ordered, endpoints)
@@ -500,4 +550,4 @@ def build_layer(files: list[FrontendFile], endpoints: list[Node]) -> LayerResult
         "partial_parse": dict(sorted(collector.partial.items())),
         "language_inventory_only": dict(sorted(collector.inventory_only.items())),
     }
-    return LayerResult(nodes, edges, frontier, links, counts)
+    return LayerResult(nodes, edges, frontier, links, counts, collector.includes)

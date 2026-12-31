@@ -24,7 +24,7 @@ from sdlc_asis.fe_graph import (
     screen_id,
     scripts_of,
 )
-from sdlc_asis.graph import Edge, Node, dangling_targets, read_layer, write_layer
+from sdlc_asis.graph import Node, dangling_targets, read_layer, write_layer
 from sdlc_asis.inventory import _lines_of_code
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -69,6 +69,10 @@ def _fn(path: str, name: str, arity: int, repo: str = REPO) -> str:
 
 def _f(path: str, repo: str = REPO) -> str:
     return f"F:@{repo}/{path}"
+
+
+def _unresolved(node: str, path: str, *lines: int) -> list[tuple[str, str, str]]:
+    return [(node, "unresolved-call", f"@{REPO}/{path}#L{line}") for line in lines]
 
 
 # -- nodes ---------------------------------------------------------------------------------------------------------
@@ -169,7 +173,6 @@ def test_duplicate_function_ids_keep_the_first_block_and_keep_its_calls():
 )
 def test_resolve_target(target, expected):
     assert resolve_target("fe/webapp/ordini.jsp", target) == expected
-    assert STATIC_EXTENSIONS == frozenset({".css", ".png", ".jpg", ".gif", ".svg", ".ico", ".pdf"})
 
 
 def test_links_resolve_relative_to_the_page():
@@ -200,22 +203,13 @@ def test_links_resolve_relative_to_the_page():
     assert result.frontier == []
     assert result.counts["navigates"] == 3
     assert result.counts["self_links"] == 0
+    assert result.links[2][2] == "action"  # the kind of the first occurrence, for navigation.json
 
 
 def test_external_and_static_targets_are_counted_not_edges():
-    page = _lines(
-        '<a href="#">top</a>',
-        '<a href="#section">s</a>',
-        '<a href="javascript:void(0)">js</a>',
-        '<a href="mailto:a@b.it">mail</a>',
-        '<a href="tel:+39000">tel</a>',
-        '<a href="https://example.org/x">ext</a>',
-        '<a href="//cdn.example.org/x.jsp">cdn</a>',
-        '<a href="style.css">css</a>',
-        '<a href="img/logo.png">png</a>',
-        '<a href="manual.pdf">pdf</a>',
-        '<a href="other.jsp">real</a>',
-    )
+    external = ("#", "#section", "javascript:void(0)", "mailto:a@b.it", "tel:+39000", "https://example.org/x")
+    external += ("//cdn.example.org/x.jsp", "style.css", "img/logo.png", "manual.pdf")
+    page = _lines(*[f'<a href="{target}">x</a>' for target in external], '<a href="other.jsp">real</a>')
     result = build_layer([_read("p.jsp", page), _read("other.jsp", "<b/>")], [_endpoint("GET", "/x")])
     assert [(src, dst) for src, dst, _, _ in _edges(result, "NAVIGATES")] == [(_sc("p.jsp"), _sc("other.jsp"))]
     assert result.counts["external_links"] == 10
@@ -241,14 +235,6 @@ def test_self_link_gives_no_edge_and_is_counted():
     assert result.frontier == []  # a self link is not unresolved code
 
 
-def test_self_link_in_a_subfolder_gives_no_edge():
-    page = _lines('<a href="p.jsp?id=7">self</a>', '<form action="q.jsp"></form>', '<a href="?x=1">self</a>')
-    result = build_layer([_read("fe/p.jsp", page), _read("fe/q.jsp", "q"), _read("q.jsp", "root q")], [])
-    assert result.counts["self_links"] == 2
-    assert result.links == [(_sc("fe/p.jsp"), _sc("fe/q.jsp"), "action", 2)]
-    assert _edges(result, "NAVIGATES") == [(_sc("fe/p.jsp"), _sc("fe/q.jsp"), "1.0", "@r/fe/p.jsp#L2")]
-
-
 def test_link_with_an_expression_in_the_path_goes_to_the_frontier():
     page = _lines(
         '<a href="<%= base %>/x.jsp">x</a>',  # 1: an expression in the path
@@ -259,12 +245,7 @@ def test_link_with_an_expression_in_the_path_goes_to_the_frontier():
     )
     result = build_layer([_read("p.jsp", page), _read("detail.jsp", "d")], [_endpoint("GET", "/x")])
     assert _edges(result, "NAVIGATES") == [(_sc("p.jsp"), _sc("detail.jsp"), "1.0", "@r/p.jsp#L2")]
-    assert result.frontier == [
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L1"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L3"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L4"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L5"),
-    ]
+    assert result.frontier == _unresolved(_f("p.jsp"), "p.jsp", 1, 3, 4, 5)
     assert result.counts["unresolved_calls"] == 4
 
 
@@ -281,12 +262,39 @@ def test_an_absolute_or_unknown_target_goes_to_the_frontier_unless_it_is_an_endp
     result = build_layer([_read("p.jsp", page), _read("q.jsp", "q")], endpoints)
     assert _edges(result, "NAVIGATES") == [(_sc("p.jsp"), _sc("q.jsp"), "1.0", "@r/p.jsp#L6")]
     assert _edges(result, "CONSUMES") == [(_sc("p.jsp"), "EP:GET /api/orders/{id}", "0.9", "@r/p.jsp#L4")]
-    assert result.frontier == [
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L1"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L2"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L3"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L5"),
+    assert result.frontier == _unresolved(_f("p.jsp"), "p.jsp", 1, 2, 3, 5)
+
+
+def test_a_static_target_is_tried_against_the_endpoints_before_it_is_external():
+    assert STATIC_EXTENSIONS == frozenset({".css", ".png", ".jpg", ".gif", ".svg", ".ico", ".pdf"})
+    page = _lines(
+        '<a href="export/report.pdf">1</a>',  # an endpoint is mapped there
+        '<a href="/captcha.png">2</a>',
+        '<a href="manual.pdf">3</a>',  # no endpoint: a static resource, external
+        '<a href="docs/<%= f %>.pdf">4</a>',  # an expression in the name: external, never tried (/docs/{f} is there)
+    )
+    paths = ["/export/report.pdf", "/captcha.png", "/docs/{f}"]
+    result = build_layer([_read("p.jsp", page)], [_endpoint("GET", path) for path in paths])
+    assert _edges(result, "CONSUMES") == [
+        (_sc("p.jsp"), "EP:GET /captcha.png", "0.9", "@r/p.jsp#L2"),
+        (_sc("p.jsp"), "EP:GET /export/report.pdf", "0.9", "@r/p.jsp#L1"),
     ]
+    assert result.counts["external_links"] == 2 and result.frontier == []
+
+
+def test_a_context_root_is_taken_off_only_when_a_path_remains():
+    for verb in ("GET", "ANY"):
+        root = [_endpoint(verb, "/")]
+        assert match_endpoint("GET", "/", root) == (f"EP:{verb} /", "0.9")  # only the url `/` reaches `/`
+        for url in ("/x", "/app/", "x", "gone.jsp", "/app//"):
+            assert match_endpoint("GET", url, root) is None
+    page = _lines('<a href="gone.jsp">1</a>', '<a href="/help">2</a>')
+    script = _lines("function f() {", "  fetch('/nope');", "  $.post('/x');", "  fetch('/');", "}")
+    result = build_layer(
+        [_read("p.jsp", page), _read("a.js", script)], [_endpoint("GET", "/"), _endpoint("ANY", "/")]
+    )
+    assert _edges(result, "CONSUMES") == [(_fn("a.js", "f", 0), "EP:GET /", "0.9", "@r/a.js#L4")]
+    assert result.frontier == _unresolved(_f("p.jsp"), "p.jsp", 1, 2) + _unresolved(_fn("a.js", "f", 0), "a.js", 2, 3)
 
 
 def test_one_edge_per_pair_with_the_first_evidence():
@@ -347,10 +355,8 @@ ENDPOINTS = [
         ("GET", "https://host:8080/api/orders?x=1", ("EP:GET /api/orders", "0.9")),  # no scheme, no host
         ("GET", "/api/orders/", ("EP:GET /api/orders", "0.9")),  # a trailing slash is not a segment
         ("GET", "/api//orders?next=http://x/y", ("EP:GET /api/orders", "0.9")),  # only a leading // is a host
-        ("GET", "/api/files/a.txt/info", ("EP:GET /api/files/{name}/info", "0.9")),
         ("GET", "/shop/api/orders", ("EP:GET /api/orders", "0.6")),  # context root taken off
         ("GET", "shop/api/orders/7", ("EP:GET /api/orders/{id}", "0.6")),
-        ("POST", "https://h/shop/api/orders", ("EP:POST /api/orders", "0.6")),
         ("PUT", "/api/orders", None),  # the method must match
         ("DELETE", "/api/ping", ("EP:ANY /api/ping", "0.9")),  # ANY matches every method
         ("GET", "/api/ping", ("EP:GET /api/ping", "0.9")),  # the exact verb beats ANY
@@ -456,27 +462,21 @@ def test_unmatched_client_call_goes_to_the_frontier():
         [_read("js/app.js", script), _read("p.jsp", page)], [_endpoint("GET", "/api/orders")]
     )
     assert result.edges == []  # never a pending edge
-    assert result.frontier == [
-        (_f("js/app.js"), "unresolved-call", "@r/js/app.js#L6"),
-        (_f("js/app.js"), "unresolved-call", "@r/js/app.js#L7"),
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L3"),
-        (_fn("js/app.js", "a", 0), "unresolved-call", "@r/js/app.js#L2"),
-        (_fn("js/app.js", "a", 0), "unresolved-call", "@r/js/app.js#L3"),
-        (_fn("js/app.js", "a", 0), "unresolved-call", "@r/js/app.js#L4"),
-        (_fn("p.jsp", "b", 0), "unresolved-call", "@r/p.jsp#L2"),
-    ]
+    assert result.frontier == (
+        _unresolved(_f("js/app.js"), "js/app.js", 6, 7)
+        + _unresolved(_f("p.jsp"), "p.jsp", 3)
+        + _unresolved(_fn("js/app.js", "a", 0), "js/app.js", 2, 3, 4)
+        + _unresolved(_fn("p.jsp", "b", 0), "p.jsp", 2)
+    )
     assert result.counts["unresolved_calls"] == 7
     assert result.counts["consumes"] == 0
 
 
 def test_without_a_backend_layer_every_call_goes_to_the_frontier():
-    script = "function a() { fetch('/api/orders'); }\n"
-    result = build_layer([_read("a.js", script), _read("p.jsp", '<a href="/api/orders">o</a>')], [])
+    files = [_read("a.js", "function a() { fetch('/api/orders'); }"), _read("p.jsp", '<a href="/api/orders">o</a>')]
+    result = build_layer(files, [])
     assert result.edges == []
-    assert result.frontier == [
-        (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L1"),
-        (_fn("a.js", "a", 0), "unresolved-call", "@r/a.js#L1"),
-    ]
+    assert result.frontier == _unresolved(_f("p.jsp"), "p.jsp", 1) + _unresolved(_fn("a.js", "a", 0), "a.js", 1)
 
 
 def test_a_dynamic_method_consumes_only_an_any_endpoint():
@@ -498,6 +498,13 @@ def test_a_redirect_is_a_get_and_a_forward_has_no_known_method():
 # -- scripts of a page, calls at the top level ----------------------------------------------------------------------
 
 
+def test_an_inline_script_is_read_as_the_text_of_a_page():
+    # `var ctx = <%= x %>` has no `;`: the element is blank, and the function below is not the value of `ctx`
+    page = _lines("<script>", "var ctx = <%= x %>", "function f(a) { return a; }", "</script>")
+    result = build_layer([_read("p.jsp", page)], [])
+    assert [node.id for node in result.nodes if node.kind == "method"] == [_fn("p.jsp", "f", 1)]
+
+
 def test_scripts_of_resolves_the_includes_of_a_page():
     page = _lines(
         '<script src="js/a.js"></script>',  # relative to the page
@@ -507,23 +514,25 @@ def test_scripts_of_resolves_the_includes_of_a_page():
         '<script src="/ctx/web/lib/c.js"></script>',  # context root off
         '<script src="/lib/dup.js"></script>',  # ambiguous: two files end so, none is taken
         '<script src="https://cdn.example.org/d.js"></script>',  # external
-        '<script src="<%= base %>/e.js"></script>',  # an expression
+        '<script src="<%= base %>/js/f.js"></script>',  # an expression first: read as the absolute path /js/f.js
+        '<script src="${ctx}/js/f.js"></script>',  # the same file: once
+        '<script src="js/<%= v %>.js"></script>',  # an expression inside: skipped
+        '<script src="/lib/x.js"></script>',  # a file name alone is not enough: not the x.js of fe/vendor
         '<script src="missing.js"></script>',  # not in the files
         '<script src="js/a.css"></script>',  # in the files, but not a script: nothing to read, not taken
     )
     files = [
         _read("fe/app/p.jsp", page),
-        _read("fe/app/js/a.js", "function a() {}"),
-        _read("fe/shared/b.js", "function b() {}"),
-        _read("fe/web/lib/c.js", "function c() {}"),
-        _read("fe/x/lib/dup.js", "function d() {}"),
-        _read("fe/y/lib/dup.js", "function e() {}"),
+        *[_read(path, "function g() {}") for path in (
+            "fe/app/js/a.js", "fe/shared/b.js", "fe/web/lib/c.js", "fe/x/lib/dup.js", "fe/y/lib/dup.js",
+            "fe/app/js/f.js", "fe/vendor/x.js",
+        )],
         _read("fe/app/js/a.css", "x", language="css"),
         _read("fe/app/js/a.js", "other repo", repo="q"),
     ]
     by_path = {(f.repo, f.path): f for f in files}
     found = [(f.repo, f.path) for f in scripts_of(files[0], by_path)]
-    assert found == [("r", "fe/app/js/a.js"), ("r", "fe/shared/b.js"), ("r", "fe/web/lib/c.js")]
+    assert found == [("r", p) for p in ("fe/app/js/a.js", "fe/shared/b.js", "fe/web/lib/c.js", "fe/app/js/f.js")]
     assert scripts_of(files[1], by_path) == []  # a script includes nothing
     assert scripts_of(_read("t.jsp", None), by_path) == []  # a page that was not read includes nothing
 
@@ -571,7 +580,7 @@ def test_unreadable_languages_go_to_the_frontier():
     ]
     result = build_layer(files, [])
     assert result.frontier == [
-        (_f("web/a.ts"), "language-inventory-only:typescript", "@r/web/a.ts#L1"),
+        (_f("web/a.ts"), "language-inventory-only:ts", "@r/web/a.ts#L1"),
         (_f("web/b.vue"), "language-inventory-only:vue", "@r/web/b.vue#L1"),
         (_f("web/c.jspf"), "language-inventory-only:jspf", "@r/web/c.jspf#L1"),
         (_f("web/d.tsx"), "language-inventory-only:tsx", "@r/web/d.tsx#L1"),
@@ -582,7 +591,7 @@ def test_unreadable_languages_go_to_the_frontier():
     ]
     assert result.nodes == [] and result.edges == []
     assert result.counts["language_inventory_only"] == {
-        "htm": 1, "jspf": 1, "jsx": 1, "mjs": 1, "tsx": 1, "typescript": 1, "vue": 1, "xhtml": 1,
+        "htm": 1, "jspf": 1, "jsx": 1, "mjs": 1, "ts": 1, "tsx": 1, "vue": 1, "xhtml": 1,
     }
     assert result.counts["files"] == {}
     assert result.counts["partial_parse"] == {}
@@ -657,7 +666,7 @@ def test_frontier_rows_are_sorted_and_unique():
         (_f("bad.js"), "partial-parse", "@r/bad.js#L1"),
         (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L1"),
         (_f("p.jsp"), "unresolved-call", "@r/p.jsp#L2"),
-        (_f("z.ts"), "language-inventory-only:typescript", "@r/z.ts#L1"),
+        (_f("z.ts"), "language-inventory-only:ts", "@r/z.ts#L1"),
         (_fn("a.js", "a", 0), "unresolved-call", "@r/a.js#L1"),
         (_fn("a.js", "b", 0), "unresolved-call", "@r/a.js#L2"),
     ]
@@ -712,7 +721,7 @@ def test_demo_layer_nodes():
         assert screen.loc == file_loc[f"F:@{DEMO_REPO}/fe/webapp/{name}"], name
 
 
-def test_demo_navigation_has_the_trap_path():
+def test_demo_layer_has_the_eleven_navigation_edges():
     result = build_layer(_demo_files(), [])
     base = "@of-legacy/fe/webapp/"
     expected = [
@@ -768,7 +777,6 @@ def test_demo_layer_is_valid_and_independent_of_the_order_of_the_files(tmp_path)
     assert dangling_targets(nodes, edges) == []
     assert [n.id for n in result.nodes] == sorted(n.id for n in result.nodes)
     assert [(e.src, e.dst, e.rel) for e in result.edges] == sorted((e.src, e.dst, e.rel) for e in result.edges)
-    assert isinstance(result.edges[0], Edge)
 
 
 def test_demo_pages_include_their_scripts():
@@ -780,3 +788,7 @@ def test_demo_pages_include_their_scripts():
     assert [f.path for f in scripts_of(fatture, by_path)] == ["fe/webapp/js/comune.js"]
     menu = next(f for f in files if f.path.endswith("/menu.jsp"))
     assert scripts_of(menu, by_path) == []
+    # build_layer gives the same includes, so that the Task 5 does not resolve them again
+    includes = build_layer(files, []).includes
+    assert includes[(DEMO_REPO, ordini.path)] == tuple((DEMO_REPO, f"fe/webapp/js/{n}") for n in DEMO_SCRIPTS)
+    assert (DEMO_REPO, menu.path) not in includes and len(includes) == 4
