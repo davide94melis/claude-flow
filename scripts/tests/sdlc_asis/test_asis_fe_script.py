@@ -390,57 +390,74 @@ def test_a_function_after_an_assignment_that_ends_with_a_literal():
     assert [f.name for f in read_script(text).functions] == ["f", "g", "h"]
 
 
-def test_a_switched_off_jsp_element_is_not_a_value():
-    # read_page gives an inline script with every JSP element turned into spaces (`<%= x %>` is eight of them)
-    off = " " * 8
-    text = (
-        f"var ctx = {off}\n"  # 1: no `;`, and the value is gone
-        "function f(a) { return a; }\n"  # 2
-        f"var x = {off};\n"  # 3
-        f'var y = "{off}";\n'  # 4
-        f'var z = "{off}/app";\n'  # 5
-        'var w = "<%= x %>";\n'  # 6: the element is still there (a .js file)
-        "var LIMITE = 5;\n"  # 7
-        f'function g(a) {{ return fetch("{off}/api"); }}\n'  # 8
+def _page_script(*lines: str) -> Script:
+    """The script of the inline block of a page, as ``read_frontend_file`` reads it (a JSP element is a run of NUL)."""
+    page = read_page("<script>\n" + "".join(line + "\n" for line in lines) + "</script>\n", "jsp")
+    (inline,) = page.inline_scripts
+    return read_script(inline.text, inline.first_line)
+
+
+def test_a_jsp_element_in_a_page_script_is_not_a_value():
+    script = _page_script(
+        "var ctx = <%= x %>",  # 2: no `;`, and the value is not known
+        "function f(a) { return a; }",  # 3
+        "var x = <%= y %>;",  # 4
+        'var y = "<%= y %>";',  # 5
+        'var z = "<%= z %>/app";',  # 6
+        "var LIMITE = 5;",  # 7
+        'function g(a) { return fetch("<%= base %>/api"); }',  # 8
+        "var w = <%-- a JSP comment is not there --%> 6;",  # 9
+        "var v = <% a(); %> // note",  # 10
+        "function h() {}",  # 11
+        "var u = /* a */ <%= u %> /* b */",  # 12
+        "function i() {}",  # 13
     )
-    script = read_script(text, from_page=True)
-    assert [(f.name, f.line) for f in script.functions] == [("f", 2), ("g", 8)]
-    assert script.constants == (Constant("LIMITE", 5, 7),)
+    assert [(f.name, f.line) for f in script.functions] == [("f", 3), ("g", 8), ("h", 11), ("i", 13)]
+    assert script.constants == (Constant("LIMITE", 5, 7), Constant("w", 6, 9))
     assert script.http_calls == (HttpCall("GET", None, 8, "g", 1),)
 
 
-@pytest.mark.parametrize("comment", ["// righe", "/* righe */", "/* a */ // b"])
-def test_a_switched_off_element_before_a_comment_is_not_a_value(comment):
-    off = " " * 12  # `<%= count %>`
-    script = read_script(f"var n = {off} {comment}\nfunction f(a) {{ return a; }}\n", from_page=True)
-    assert [(f.name, f.line) for f in script.functions] == [("f", 2)]
+def test_a_jsp_element_in_a_condition_is_a_star():
+    script = _page_script(
+        "function check(f) {",  # 2
+        "  if (f.q.value > <%= max %>) { return false; }",  # 3
+        "  if (ruolo == '<%= role %>') { return false; }",  # 4
+        "  if (<%= a %><%= b %> || f.c.value) { return true; }",  # 5: two elements side by side are one star
+        "}",
+    )
+    assert [condition.text for condition in script.functions[0].conditions] == [
+        "f.q.value > *", "ruolo == '*'", "* || f.c.value",
+    ]
+
+
+def test_a_string_with_a_nul_character_is_not_a_literal():
+    script = read_script('var A = "x\x00y";\nvar B = "ok";\nfetch("/a\x00b");\n')
+    assert script.constants == (Constant("B", "ok", 2),)
+    assert script.http_calls == (HttpCall("GET", None, 3, None, None),)
 
 
 _PLAIN_JS = (
-    'var PAD = "    ";\n'  # 1
-    'var MSG = "Errore:    campo obbligatorio";\n'  # 2
-    "var MAX =    \n    9999;\n"  # 3-4: blanks at the end of the line
-    "var f =    \n    function (a) { return a; };\n"  # 5-6
+    'var PAD = "    ";',  # 1
+    'var MSG = "Errore:    campo obbligatorio";',  # 2
+    "var MAX =    ",  # 3: blanks at the end of the line
+    "    9999;",  # 4
+    "var f =    ",  # 5
+    "    function (a) { return a; };",  # 6
+    'fetch("/api/a    b");',  # 7
 )
 
 
-def test_a_js_file_is_not_read_with_the_rules_of_a_page():
-    script = read_script(_PLAIN_JS)
+@pytest.mark.parametrize("read", [lambda *lines: read_script("".join(f"{line}\n" for line in lines)), _page_script])
+def test_a_run_of_blanks_is_white_space_in_a_js_file_and_in_a_page_script(read):
+    script = read(*_PLAIN_JS)
+    first = script.constants[0].line  # a page script starts on the line of its tag
     assert script.constants == (
-        Constant("PAD", "    ", 1),
-        Constant("MSG", "Errore:    campo obbligatorio", 2),
-        Constant("MAX", 9999, 3),
+        Constant("PAD", "    ", first),
+        Constant("MSG", "Errore:    campo obbligatorio", first + 1),
+        Constant("MAX", 9999, first + 2),
     )
-    assert [(f.name, f.line) for f in script.functions] == [("f", 5)]
-    assert read_script('fetch("/api/a    b");\n').http_calls[0].url == "/api/a    b"
-
-
-def test_a_page_script_is_read_with_the_rules_of_a_page():
-    # a run of four blanks is where read_page switched an element off: nothing is known of the value there
-    script = read_script(_PLAIN_JS, from_page=True)
-    assert script.constants == ()
-    assert script.functions == ()
-    assert read_script('fetch("/api/a    b");\n', from_page=True).http_calls[0].url is None
+    assert [(f.name, f.line) for f in script.functions] == [("f", first + 4)]
+    assert script.http_calls[0].url == "/api/a    b"
 
 
 @pytest.mark.parametrize(
@@ -488,7 +505,7 @@ def test_unicode_escapes_of_a_string_constant():
         constant.value.encode("utf-8")  # what a writer does with it
 
 
-def test_an_inline_script_of_a_page_with_a_switched_off_element():
+def test_an_inline_script_of_a_page_with_a_jsp_element():
     page = read_page(
         "<html><body>\n"
         "<script>\n"
@@ -500,7 +517,7 @@ def test_an_inline_script_of_a_page_with_a_switched_off_element():
         "jsp",
     )
     (inline,) = page.inline_scripts
-    script = read_script(inline.text, inline.first_line, from_page=True)
+    script = read_script(inline.text, inline.first_line)
     assert [(f.name, f.line, f.constants_used) for f in script.functions] == [("f", 5, ("MAX",))]
     assert script.constants == (Constant("MAX", 7, 4),)
 
@@ -740,3 +757,42 @@ def test_demo_scripts():
     assert sum(len(f.conditions) for f in comune.functions) == 10
     assert sum(len(f.conditions) for f in ordine.functions) == 25
     assert comune.http_calls == () and ordine.http_calls == ()
+
+
+# -- the final review of part 1 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["({a: 1})", "(1, 2)", "()", ".constructor", "[0]", "\n(window)", "\n  . call(this)", " /* note */ ($)"],
+)
+def test_a_function_that_is_called_or_read_on_the_spot_is_not_a_node(tail):
+    text = (
+        "var Mod = function (cfg) {\n"  # 1
+        "  $.get('/api/orders');\n"  # 2
+        "  return cfg;\n"  # 3
+        f"}}{tail};\n"  # 4
+        "function after(a) { fetch('/api/b'); }\n"
+    )
+    script = read_script(text)
+    assert [f.name for f in script.functions] == ["after"]
+    # the calls of its body stay at the top level of the file
+    after = 5 + tail.count("\n")
+    assert script.http_calls == (
+        HttpCall("GET", "/api/orders", 2, None, None), HttpCall("GET", "/api/b", after, "after", 1),
+    )
+
+
+def test_a_function_that_is_assigned_and_not_called_stays_a_node():
+    script = read_script(
+        "var a = function () {};\nconst b = async function named(x) { return x; }\nlet c = function () {}\n"
+    )
+    assert [(f.name, f.arity) for f in script.functions] == [("a", 0), ("b", 1), ("c", 0)]
+    # a call that follows another statement is not a call of the function
+    nodes = read_script("var f = function () {};\n(function () {})();\nvar g = function () {};\n")
+    assert [f.name for f in nodes.functions] == ["f", "g"]
+
+
+def test_a_number_with_too_many_digits_is_not_a_constant_and_not_an_error():
+    script = read_script("var HUGE = " + "9" * 5000 + ";\nvar OK = 12;\nvar SMALL = 0x" + "f" * 5000 + ";\n")
+    assert [constant.name for constant in script.constants] == ["OK", "SMALL"]

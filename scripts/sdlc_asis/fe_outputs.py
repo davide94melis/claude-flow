@@ -54,6 +54,7 @@ from __future__ import annotations
 import copy
 import json
 import posixpath
+import re
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,7 @@ from .fe_graph import (
     SCRIPT_LANGUAGE,
     FrontendFile,
     LayerResult,
+    _PageIndex,
     _script_file,
     _ScriptIndex,
     build_layer,
@@ -135,6 +137,7 @@ _LAYER_EDGES_PATH = f"{_LAYERS_DIR}/{_LAYER}.edges.csv"
 _GRAPH_NODES_PATH = "as-is/graph/nodes.csv"
 _GRAPH_EDGES_PATH = "as-is/graph/edges.csv"
 _GRAPHML_NS = "http://graphml.graphdrawing.org/xmlns"
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _GRAPHML_KEYS = (
     ("name", "node", "string"), ("repo", "node", "string"), ("path", "node", "string"),
     ("kind", "edge", "string"), ("line", "edge", "int"),
@@ -210,12 +213,18 @@ def frontend_files(snapshot: Any, repo: str, rows: Iterable[Mapping[str, Any]]) 
 # -- screens.json ----------------------------------------------------------------------------------------------------
 
 
-def _link_screen(file: FrontendFile, target: str, page_keys: set[tuple[str, str]]) -> str | None:
-    resolved = resolve_target(file.path, target)
+def _link_screen(file: FrontendFile, target: str, page_keys: set[tuple[str, str]], index: _PageIndex) -> str | None:
+    def find_page(path: str) -> str | None:  # a target that begins with a JSP expression: the page that ends so
+        found = index.find(file.repo, path)
+        return found.path if found is not None else None
+
+    resolved = resolve_target(file.path, target, find_page)
     return screen_id(file.repo, resolved) if resolved is not None and (file.repo, resolved) in page_keys else None
 
 
-def _screen_entry(file: FrontendFile, page_keys: set[tuple[str, str]], result: LayerResult) -> dict[str, Any]:
+def _screen_entry(
+    file: FrontendFile, page_keys: set[tuple[str, str]], result: LayerResult, index: _PageIndex
+) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "id": screen_id(file.repo, file.path),
         "repo": file.repo,
@@ -241,7 +250,7 @@ def _screen_entry(file: FrontendFile, page_keys: set[tuple[str, str]], result: L
         entry["links"] = [
             {
                 "target": link.target, "kind": link.kind, "line": link.line,
-                "screen": _link_screen(file, link.target, page_keys),
+                "screen": _link_screen(file, link.target, page_keys, index),
             }
             for link in page.links
         ]
@@ -253,9 +262,11 @@ def _screen_entry(file: FrontendFile, page_keys: set[tuple[str, str]], result: L
 
 def screens_document(files: _Files, result: LayerResult) -> dict[str, Any]:
     """``screens.json``: ``{"screens": [...]}``, one entry per page, in the order of the ids of the screens."""
-    pages = _pages(_by_path(files))
+    by_path = _by_path(files)
+    pages = _pages(by_path)
     page_keys = {(file.repo, file.path) for file in pages}
-    return {"screens": [_screen_entry(file, page_keys, result) for file in pages]}
+    index = _PageIndex(by_path)
+    return {"screens": [_screen_entry(file, page_keys, result, index) for file in pages]}
 
 
 # -- navigation.json and navigation.graphml ---------------------------------------------------------------------------
@@ -273,9 +284,15 @@ def navigation_document(result: LayerResult) -> dict[str, Any]:
     }
 
 
+def _xml_text(text: str) -> str:
+    """``text`` without the characters that XML 1.0 does not allow (a control character other than tab, line feed and
+    carriage return, a lone surrogate, U+FFFE and U+FFFF): git accepts them in a path, a parser does not."""
+    return _NOT_XML.sub("", text)
+
+
 def navigation_graphml(result: LayerResult) -> str:
     """``navigation.graphml``: the same graph as ``navigation.json``, a directed GraphML with the nodes ordered by id
-    and the edges by ``(src, dst)``."""
+    and the edges by ``(src, dst)``. A character that XML 1.0 does not allow in a path or a name is left out."""
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', f'<graphml xmlns="{_GRAPHML_NS}">']
     lines += [
         f'  <key id="{name}" for="{domain}" attr.name="{name}" attr.type="{kind}"/>'
@@ -285,14 +302,14 @@ def navigation_graphml(result: LayerResult) -> str:
     for node in result.nodes:
         if node.kind != "screen":
             continue
-        lines.append(f"    <node id={quoteattr(node.id)}>")
+        lines.append(f"    <node id={quoteattr(_xml_text(node.id))}>")
         lines += [
-            f'      <data key="{key}">{escape(value)}</data>'
+            f'      <data key="{key}">{escape(_xml_text(value))}</data>'
             for key, value in (("name", node.name), ("repo", node.repo), ("path", node.path))
         ]
         lines.append("    </node>")
     for src, dst, kind, line in result.links:
-        lines.append(f"    <edge source={quoteattr(src)} target={quoteattr(dst)}>")
+        lines.append(f"    <edge source={quoteattr(_xml_text(src))} target={quoteattr(_xml_text(dst))}>")
         lines.append(f'      <data key="kind">{escape(kind)}</data>')
         lines.append(f'      <data key="line">{line}</data>')
         lines.append("    </edge>")

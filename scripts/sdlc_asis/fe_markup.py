@@ -12,7 +12,8 @@ rest of the line. It has its own tokenizer, in two phases like a JSP container:
 1. The JSP phase finds the ``<%-- --%>`` comments and the ``<% %>``, ``<%= %>``, ``<%! %>`` and ``<%@ %>``
    elements. From them it builds three views of the page, all with the SAME LENGTH as the text and with every
    line break kept (as ``importgraph._blank`` does), so that an offset or a line found in a view is valid in the
-   text: the text without comments and scriptlets (for the body of a ``<script>``), the HTML view (a scriptlet or
+   text: the text for the body of a ``<script>`` (a JSP comment is blank, any other element a run of NUL characters,
+   which the reader of the script does not take for white space), the HTML view (a scriptlet or
    an ``${...}`` expression is a run of placeholder characters, so that a ``>`` or a quote inside it cannot cut a
    tag), and the Java view (only the code of the scriptlets, all of it, across the template text).
 2. The HTML phase scans the HTML view for tags and attributes. A comment ``<!-- -->`` is skipped; the body of
@@ -31,9 +32,11 @@ by ``*`` (adjacent ones give one ``*``): ``art_<%= i %>`` is ``art_*``, ``dettag
 A page that does not close a tag, a scriptlet, a comment or the body of a ``<script>``, ``<style>`` or ``<title>``
 raises :class:`PageParseError`: the caller reports the file as partially parsed (invariant 7).
 
-Known limits: an unbraced ``else`` gives the call it holds no condition (a braced one gives ``!(<condition>)``);
-``<c:redirect>``, ``<frame src>``, ``<meta http-equiv="refresh">`` and the handlers other than ``onsubmit`` are not
-read; a markup tag inside a conditional comment (``<!--[if IE]> ... <![endif]-->``) is a comment.
+Known limits: an unbraced ``else`` gives the call it holds no condition; a braced one gives the negation of every
+condition of its chain (``!(a) && !(b)``), and the block of an ``else if`` gives its own condition, not the negation
+of the earlier ones; ``<c:redirect>``, ``<frame src>``, ``<iframe src>``, ``<meta http-equiv="refresh">`` and the
+handlers other than ``onsubmit`` are not read (a navigation that they would make is neither an edge nor a row of the
+frontier); a markup tag inside a conditional comment (``<!--[if IE]> ... <![endif]-->``) is a comment.
 """
 from __future__ import annotations
 
@@ -72,13 +75,20 @@ _ATTRIBUTE_NAME = re.compile(r"""[^\s"'=<>/\x00\x01]+""")
 _EQUALS = re.compile(r"\s*=\s*")
 _UNQUOTED = re.compile(r"[^\s>]*")
 # A quoted value may hold a custom action such as `<c:url value="/x.jsp"/>`: a JSP element, so its quotes and `>`
-# do not end the value.
-_ACTION = r"<[A-Za-z][\w.-]*:[^>]*>"
+# do not end the value. An action is a whole tag (`<prefix:name`, attributes with their own quotes, `>`): a `<` and a
+# word and a colon in the text of a value (`title="a<b:c"`, `onclick="if (i<max:2) go()"`) is not one.
+_ACTION = (
+    r"<[A-Za-z][\w.-]*:[A-Za-z][\w.-]*(?=[\s/>])"
+    r"""(?:\s+[^\s"'=/<>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*"""
+    r"\s*/?>"
+)
 _QUOTED = {
     '"': re.compile(rf'"((?:{_ACTION}|[^"])*+)"'),
     "'": re.compile(rf"'((?:{_ACTION}|[^'])*+)'"),
 }
-_CUSTOM_ACTION = re.compile(_ACTION)
+_CUSTOM_ACTION = re.compile(rf"{_ACTION}|</[A-Za-z][\w.-]*:[A-Za-z][\w.-]*\s*>")  # an opening or a closing tag
+
+_SMALL_NUMBER = re.compile(r"[0-9]{1,9}")  # a bound on the digits: no ValueError for a long or a non-ASCII number
 
 _LEGACY_OPEN = re.compile(r"^[ \t]*<!--[^\n]*", re.MULTILINE)
 _LEGACY_CLOSE = re.compile(r"^[ \t]*-->[^\n]*", re.MULTILINE)
@@ -159,8 +169,10 @@ class Field:
 class InlineScript:
     """The body of a ``<script>`` without ``src``, with the same length and line breaks as in the page.
 
-    JSP elements and the ``<!--`` and ``-->`` lines that hide a script from old browsers are blanked.
-    ``first_line`` is the line of the first character of ``text``: the line where the ``<script>`` tag ends.
+    A JSP comment and the ``<!--`` and ``-->`` lines that hide a script from old browsers are blanked; any other JSP
+    element (``<%= %>``, ``<% %>``) is a run of NUL characters, one per character and the line breaks kept, which is
+    neither white space nor part of a word: ``var x = <%= y %>`` has a value that is not known. ``first_line`` is the
+    line of the first character of ``text``: the line where the ``<script>`` tag ends.
     """
 
     text: str
@@ -210,6 +222,11 @@ def _placeholder(text: str) -> str:
     return _ANY_CHAR.sub(lambda found: _DYNAMIC_BREAK if found.group() == "\n" else _DYNAMIC, text)
 
 
+def _dynamic(text: str) -> str:
+    """``text`` with the same length and line breaks, every other character ``_DYNAMIC``: not white space."""
+    return _NOT_A_BREAK.sub(_DYNAMIC, text)
+
+
 class _Element(NamedTuple):
     start: int
     end: int
@@ -242,14 +259,18 @@ def _jsp_elements(src: _Source) -> list[_Element]:
 
 
 def _views(text: str, elements: list[_Element]) -> tuple[str, str]:
-    """``(text without JSP comments and elements, HTML view)``, both with the length of ``text``."""
+    """``(text for the body of a script, HTML view)``, both with the length of ``text``.
+
+    In the first a JSP comment is blank and any other JSP element is a run of ``_DYNAMIC`` (NUL), so that the reader
+    of the script knows that something stood there that it cannot read, and does not take it for white space.
+    """
     plain: list[str] = []
     html: list[str] = []
     pos = 0
     for element in elements:
         gap = text[pos : element.start]
         span = text[element.start : element.end]
-        plain.extend((gap, _blank(span)))
+        plain.extend((gap, _blank(span) if element.kind == "--" else _dynamic(span)))
         html.extend((gap, _blank(span) if element.kind == "--" else _placeholder(span)))
         pos = element.end
     plain.append(text[pos:])
@@ -338,12 +359,17 @@ def _parse_tag(src: _Source, view: str, start: int) -> _Tag:
             pos = value.end()
 
 
+def _custom_actions(text: str) -> str:
+    """``text`` with every custom action (``<c:out .../>``, ``</fmt:message>``) replaced by one ``_DYNAMIC``."""
+    return _CUSTOM_ACTION.sub(_DYNAMIC, text)
+
+
 def _value(tag: _Tag, name: str) -> str | None:
     """The value of an attribute with every JSP element replaced by ``*``; ``None`` if absent or without value."""
     attr = tag.attrs.get(name)
     if attr is None or attr.value is None:
         return None
-    return _DYNAMIC_RUN.sub("*", _CUSTOM_ACTION.sub(_DYNAMIC, attr.value)).strip()
+    return _DYNAMIC_RUN.sub("*", _custom_actions(attr.value)).strip()
 
 
 def _line_of(src: _Source, tag: _Tag, name: str) -> int:
@@ -432,7 +458,7 @@ def _read_markup(src: _Source, view: str, plain: str) -> _Markup:
             close = _close_of(src, view, tag)
             if tag.name == "title":
                 if out.title is None:
-                    out.title = " ".join(_DYNAMIC_RUN.sub("*", view[tag.end : close]).split())
+                    out.title = " ".join(_DYNAMIC_RUN.sub("*", _custom_actions(view[tag.end : close])).split())
             elif tag.name == "script":
                 _read_script(src, tag, plain[tag.end : close], out)
             pos = close
@@ -471,7 +497,7 @@ def _read_field(src: _Source, tag: _Tag, form: str | None, out: _Markup) -> None
             name,
             kind,
             "required" in tag.attrs,
-            int(maxlength) if maxlength.isdigit() else None,
+            int(maxlength) if _SMALL_NUMBER.fullmatch(maxlength) else None,
             _value(tag, "pattern") or None,
             src.line_at(tag.start),
         )
@@ -540,7 +566,7 @@ def _java_text(raw: str, masked: str, start: int, end: int, nesting: int = 0) ->
 
 def _status_of(argument: str) -> int | str:
     argument = argument.strip()
-    if argument.isdigit():
+    if _SMALL_NUMBER.fullmatch(argument):
         return int(argument)
     constant = _STATUS_CONSTANT.fullmatch(argument)
     if constant is not None and constant.group(1) in _STATUS_CODES:
@@ -567,30 +593,58 @@ def _open_paren_before(masked: str, close_at: int) -> int:
     return -1
 
 
-def _block_condition(raw: str, masked: str, before: int) -> str | None:
-    """The condition of the ``if`` (or ``else if``) whose header ends at ``before``, or of the ``else`` after it.
-
-    A plain ``else`` gives the negation of the header of the block just before it.
-    """
+def _if_header(raw: str, masked: str, before: int) -> tuple[str, int] | None:
+    """``(condition, offset of the if keyword)`` of the ``if (...)`` whose header ends at ``before``, or ``None``."""
     end = _skip_back(masked, before)
-    if end and masked[end - 1] == ")":
-        open_at = _open_paren_before(masked, end - 1)
-        if open_at >= 0 and _IF_KEYWORD.search(masked, max(0, open_at - 8), _skip_back(masked, open_at)):
-            return " ".join(raw[open_at + 1 : end - 1].split())
+    if not end or masked[end - 1] != ")":
         return None
-    keyword = _ELSE_KEYWORD.search(masked, max(0, end - 8), end)
+    open_at = _open_paren_before(masked, end - 1)
+    if open_at < 0:
+        return None
+    keyword = _IF_KEYWORD.search(masked, max(0, open_at - 8), _skip_back(masked, open_at))
     if keyword is None:
         return None
+    return " ".join(raw[open_at + 1 : end - 1].split()), keyword.start()
+
+
+def _block_before_else(masked: str, before: int) -> int:
+    """The offset of the ``{`` of the block that closes just before the ``else`` that ends at ``before``; ``-1`` if
+    what stands before ``before`` is not ``} else``."""
+    end = _skip_back(masked, before)
+    keyword = _ELSE_KEYWORD.search(masked, max(0, end - 8), end)
+    if keyword is None:
+        return -1
     previous = _skip_back(masked, keyword.start())
     if previous == 0 or masked[previous - 1] != "}":
-        return None
+        return -1
     depth = 0
     for index in range(previous - 1, -1, -1):
         depth += {"}": 1, "{": -1}.get(masked[index], 0)
         if depth == 0:
-            inner = _block_condition(raw, masked, index)
-            return None if inner is None else f"!({inner})"
-    return None
+            return index
+    return -1
+
+
+def _block_condition(raw: str, masked: str, before: int) -> str | None:
+    """The condition of the ``if`` (or ``else if``) whose header ends at ``before``, or of the ``else`` after it.
+
+    An ``else`` that follows a chain gives the negation of every condition of the chain, in the order of the text
+    (``!(a) && !(b)`` for ``if (a) {..} else if (b) {..} else {..}``). It is read in a loop, one block back at a
+    time, never by recursion. ``None`` when what stands before is not a chain of ``if`` and ``else if`` (a second
+    ``else``, a loop, a bare block).
+    """
+    header = _if_header(raw, masked, before)
+    if header is not None:
+        return header[0]
+    negations: list[str] = []
+    brace = _block_before_else(masked, before)
+    while brace >= 0:
+        header = _if_header(raw, masked, brace)
+        if header is None:
+            return None
+        negations.append(f"!({header[0]})")
+        brace = _block_before_else(masked, header[1])  # an `else if`: go on to the block before that `else`
+    return " && ".join(reversed(negations)) if negations else None
 
 
 def _condition_of(raw: str, masked: str, call_at: int, opened: list[int]) -> str | None:

@@ -17,7 +17,7 @@ one row per pair, the evidence of the first occurrence in the order of the page)
 from a function, to an ``EP:`` node of the backend layer (``0.9``, or ``0.6`` when the context root had to be taken
 off the url). No other edge: ``CONTAINS`` and ``CALLS`` are not assigned to the frontend by the contracts.
 
-A link target is one of four things:
+A link target is one of five things:
 
 * external, counted in ``external_links`` and nothing else: a pure fragment, any ``scheme:`` (``javascript:``,
   ``mailto:``, ``tel:``, ``https://host/...``), ``//host/...``, and a static resource (``STATIC_EXTENSIONS``) that
@@ -25,9 +25,16 @@ A link target is one of four things:
   static name with an expression in it is external and is not tried);
 * the page itself, counted in ``self_links`` (an empty target, a bare ``?id=``, the page's own name);
 * a page of the graph: a ``NAVIGATES`` edge;
+* a target that begins with a JSP expression and goes on with a path (``${pageContext.request.contextPath}/x.jsp``,
+  ``<%= request.getContextPath() %>/x.jsp``: the usual form of a real JSP) is read as a ``<script src>`` is: the
+  expression is taken off and the rest is an absolute path. The pages of the same repo whose path ends with it are
+  looked up, the whole path first and then the path without its first segment when a folder and a file are left; it
+  is a page only if exactly one matches (``NAVIGATES``, or ``self_links`` for the page itself). Otherwise an
+  endpoint of the backend layer if one matches (``CONSUMES``, with the confidence ``0.6``: the context root had to be
+  taken off), and otherwise a frontier row;
 * anything else: an endpoint of the backend layer if it matches one (``CONSUMES``), otherwise a frontier row
-  ``unresolved-call`` on the ``F:`` node of the page. A target with a JSP expression in its path (``*`` before the
-  ``?``) is not tried against the endpoints: it goes to the frontier.
+  ``unresolved-call`` on the ``F:`` node of the page. A target with a JSP expression anywhere else in its path (``*``
+  before the ``?``) is not tried against the endpoints: it goes to the frontier.
 
 Frontier rows ``(node, reason, evidence)`` (contracts section 4): ``unresolved-call`` (a client call without an
 endpoint, on the ``M:@`` node of the function or on the ``F:`` node of the file), ``partial-parse`` and
@@ -41,7 +48,8 @@ segments (``/a/b/`` is ``/a/b``); a segment ``{x}`` of the backend matches any s
 never matches; the method must match and ``ANY`` matches every method, while a dynamic or unknown method (``None``
 or ``*``) matches only ``ANY``. The url is tried as it is (confidence ``0.9``) and then without its first segment,
 the context root (``0.6``), but only when a segment is left: ``/x`` and ``/app/`` never reach an endpoint at ``/``
-(only the url ``/`` does). Among several matches the fewest ``{x}`` win, then an exact verb over ``ANY``, then the
+(only the url ``/`` does). A url that began with a JSP expression has lost it already (``rooted``): every match is
+``0.6``. Among several matches the fewest ``{x}`` win, then an exact verb over ``ANY``, then the
 smallest id.
 
 Scripts of a page (``scripts_of``). A ``<script src>`` is relative to the page, or absolute. An absolute source is
@@ -49,6 +57,9 @@ looked up among the ``.js`` files of the same repo by the end of the path: the w
 its first segment (the context root) when two segments are left (folder and file). It is taken only when exactly one
 file matches. A source that begins with an expression (``<%= ctx %>/js/a.js``, ``${ctx}/js/a.js``) is read as the
 absolute path that follows it. One that has an expression anywhere else, or a scheme, is skipped.
+
+A navigation that the readers do not know (``location.href``, ``window.open``, ``<meta http-equiv="refresh">``,
+``<c:redirect>``, ``<iframe src>``, ``<frame src>``) gives neither an edge nor a row of the frontier.
 
 Known limits: a url or a path is compared as text (no percent-decoding, no ``;jsessionid``), a segment is a whole
 variable (``{x}``) or a whole literal (never ``file-{id}.json``), an absolute path of a link (``/ctx/page.jsp``) is
@@ -60,7 +71,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from .fe_markup import Link, Page, read_page
 from .fe_script import Script, read_script
@@ -174,7 +185,7 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
 
     A language that the engine does not read (``typescript``, ``None``) is not an error: the frontier says it.
     A page that reads but has an inline script that does not keeps its page, its other scripts, and the error. The
-    inline blocks are read ``from_page``: a JSP element that the page reader blanked is not part of the script.
+    inline blocks come from ``read_page`` with a run of NUL characters where a JSP element stood.
     """
     if language not in (*PAGE_LANGUAGES, SCRIPT_LANGUAGE):
         return FrontendFile(repo, path, language, text)
@@ -187,13 +198,13 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
             return FrontendFile(repo, path, language, text, error=SCRIPT_ERROR)
     try:
         page = read_page(text, language)
-    except ValueError:  # PageParseError, and the bare ValueError of a Unicode digit (a minor of the page reader)
+    except ValueError:  # PageParseError
         return FrontendFile(repo, path, language, text, error=PAGE_ERROR)
     scripts: list[Script] = []
     error = None
     for inline in page.inline_scripts:
         try:
-            scripts.append(read_script(inline.text, inline.first_line, from_page=True))
+            scripts.append(read_script(inline.text, inline.first_line))
         except ValueError:
             error = SCRIPT_ERROR
     return FrontendFile(repo, path, language, text, page, tuple(scripts), error)
@@ -203,8 +214,8 @@ def read_frontend_file(repo: str, path: str, language: str | None, text: str | N
 
 
 class _Target(NamedTuple):
-    kind: str  # "external", "static" (external unless an endpoint is there), "expression" or "path"
-    path: str  # for a "path": the normalized path, without query and fragment
+    kind: str  # "external", "static" (external unless an endpoint is there), "expression", "rooted" or "path"
+    path: str  # for a "path" and a "rooted": the normalized path, without query and fragment (absolute if rooted)
 
 
 def _is_external(text: str) -> bool:
@@ -225,6 +236,8 @@ def _classify(page_path: str, target: str) -> _Target:
     if posixpath.splitext(path)[1].lower() in STATIC_EXTENSIONS:
         # an endpoint can be mapped to a name like this; an expression in the name is never tried (it matches any {x})
         return _Target("external" if "*" in path else "static", "")
+    if path.startswith("*/") and "*" not in path[1:]:  # an expression and then a path: `${ctx}/x.jsp`
+        return _Target("rooted", posixpath.normpath(path[1:]))
     if "*" in path:
         return _Target("expression", "")
     if not path:
@@ -234,7 +247,7 @@ def _classify(page_path: str, target: str) -> _Target:
     return _Target("path", posixpath.normpath(posixpath.join(posixpath.dirname(page_path), path)))
 
 
-def resolve_target(page_path: str, target: str) -> str | None:
+def resolve_target(page_path: str, target: str, find_page: Callable[[str], str | None] | None = None) -> str | None:
     """The path in the repo that a link of the page ``page_path`` points at, without query and fragment.
 
     The target is relative to the folder of the page. An empty target and a bare ``?id=`` give the page itself; an
@@ -242,27 +255,61 @@ def resolve_target(page_path: str, target: str) -> str | None:
     of the graph has such a path. ``None`` for an external target (a pure fragment, ``javascript:``, ``mailto:``,
     ``tel:``, any ``scheme:``, ``//host``), for a static resource and for a path with a JSP expression in it (``*``).
     (``build_layer`` tries a static resource against the endpoints before it counts it as external.)
+
+    A target that begins with an expression and goes on with a path (``*/x.jsp``) gives the path of the page that
+    ``find_page`` returns for the absolute path after the expression (``/x.jsp``), and ``None`` without ``find_page``.
     """
     found = _classify(page_path, target)
+    if found.kind == "rooted":
+        return find_page(found.path) if find_page is not None else None
     return found.path if found.kind == "path" else None
 
 
-class _ScriptIndex:
-    """The ``.js`` files of the perimeter by ``(repo, file name)``, built on first use: an absolute source is looked up
-    by the name of its file, and nobody scans every file of the perimeter for every reference."""
+class _FileIndex:
+    """The files of the perimeter in some languages by ``(repo, file name)``, built on first use: an absolute path is
+    looked up by the name of its file, and nobody scans every file of the perimeter for every reference."""
 
-    def __init__(self, files_by_path: _Files) -> None:
+    def __init__(self, files_by_path: _Files, languages: tuple[str, ...]) -> None:
         self._files = files_by_path
+        self._languages = languages
         self._by_name: dict[tuple[str, str], list[FrontendFile]] | None = None
 
     def ending_with(self, repo: str, candidate: str) -> list[FrontendFile]:
         if self._by_name is None:
             self._by_name = {}
             for (file_repo, path), file in self._files.items():
-                if file.language == SCRIPT_LANGUAGE:
+                if file.language in self._languages:
                     self._by_name.setdefault((file_repo, posixpath.basename(path)), []).append(file)
         same_name = self._by_name.get((repo, posixpath.basename(candidate)), ())
         return [file for file in same_name if file.path == candidate or file.path.endswith("/" + candidate)]
+
+    def find(self, repo: str, path: str) -> FrontendFile | None:
+        """The one file of the repo that ends with the absolute ``path``, or ``None``.
+
+        An absolute path starts at a web root that is not known: the file that ends with it, if it is the only one;
+        and then the same without its first segment (the context root), if a folder and a file are left.
+        """
+        tail = posixpath.normpath(path).lstrip("/")
+        rest = tail.partition("/")[2]
+        for candidate in (tail, rest if "/" in rest else ""):
+            matches = self.ending_with(repo, candidate) if candidate else []
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
+
+class _ScriptIndex(_FileIndex):
+    """The ``.js`` files of the perimeter."""
+
+    def __init__(self, files_by_path: _Files) -> None:
+        super().__init__(files_by_path, (SCRIPT_LANGUAGE,))
+
+
+class _PageIndex(_FileIndex):
+    """The pages (``jsp`` and ``html``) of the perimeter."""
+
+    def __init__(self, files_by_path: _Files) -> None:
+        super().__init__(files_by_path, PAGE_LANGUAGES)
 
 
 def _script_file(page: FrontendFile, source: str, files_by_path: _Files, index: _ScriptIndex) -> FrontendFile | None:
@@ -277,15 +324,7 @@ def _script_file(page: FrontendFile, source: str, files_by_path: _Files, index: 
     if not path.startswith("/"):
         found = files_by_path.get((page.repo, posixpath.normpath(posixpath.join(posixpath.dirname(page.path), path))))
         return found if found is not None and found.language == SCRIPT_LANGUAGE else None
-    # An absolute path starts at a web root that is not known: the file of the repo that ends with it, if it is the
-    # only one; and then the same without its first segment (the context root), if a folder and a file are left.
-    tail = posixpath.normpath(path).lstrip("/")
-    rest = tail.partition("/")[2]
-    for candidate in (tail, rest if "/" in rest else ""):
-        matches = index.ending_with(page.repo, candidate) if candidate else []
-        if len(matches) == 1:
-            return matches[0]
-    return None
+    return index.find(page.repo, path)
 
 
 def _included(page_file: FrontendFile, files_by_path: _Files, index: _ScriptIndex) -> list[FrontendFile]:
@@ -357,14 +396,14 @@ class _Endpoints:
                 ranked.append((variables, endpoint.verb == "ANY", endpoint.id))
         return min(ranked)[2] if ranked else None
 
-    def match(self, method: str | None, url: str) -> tuple[str, str] | None:
+    def match(self, method: str | None, url: str, rooted: bool = False) -> tuple[str, str] | None:
         segments = _url_segments(url)
         if segments is None:
             return None
         verb = method.upper() if method and method != "*" else None
         found = self._best(verb, segments)
         if found is not None:
-            return found, _DIRECT
+            return found, _WITHOUT_CONTEXT_ROOT if rooted else _DIRECT
         if len(segments) > 1:  # a context root and a path: a lone segment cannot be both
             found = self._best(verb, segments[1:])
             if found is not None:
@@ -372,13 +411,17 @@ class _Endpoints:
         return None
 
 
-def match_endpoint(method: str | None, url: str, endpoints: list[Node]) -> tuple[str, str] | None:
+def match_endpoint(
+    method: str | None, url: str, endpoints: list[Node], *, rooted: bool = False
+) -> tuple[str, str] | None:
     """The ``EP:`` id and the confidence (``"0.9"`` or ``"0.6"``) of the endpoint that a client call reaches.
 
     ``method`` is ``None`` or ``*`` for a method that is not known: it matches only an ``ANY`` endpoint. Nodes of
-    ``endpoints`` that are not ``EP:`` nodes are ignored. ``None`` if no endpoint matches (see the module docstring).
+    ``endpoints`` that are not ``EP:`` nodes are ignored. ``rooted`` is ``True`` for a url that began with a JSP
+    expression, which is already off: every match has the confidence ``"0.6"``. ``None`` if no endpoint matches (see
+    the module docstring).
     """
-    return _Endpoints(endpoints).match(method, url)
+    return _Endpoints(endpoints).match(method, url, rooted)
 
 
 def _link_method(link: Link) -> str | None:
@@ -413,6 +456,7 @@ class _Collector:
         self._pages = {key for key, file in by_path.items() if file.language in PAGE_LANGUAGES}
         self._includers: dict[tuple[str, str], list[str]] = {}
         self.includes: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {}
+        self._page_index = _PageIndex(by_path)
         index = _ScriptIndex(by_path)
         for file in files:
             scripts = _included(file, by_path, index)
@@ -478,8 +522,19 @@ class _Collector:
         if current is None or rank < current[0]:
             self.consumption[(src, endpoint)] = (rank, Edge(src, endpoint, "CONSUMES", confidence, evidence))
 
+    def _to_page(self, file: FrontendFile, path: str, link: Link, evidence: str) -> None:
+        if path == file.path:
+            self.self_links += 1
+        else:
+            self._navigate(screen_id(file.repo, file.path), screen_id(file.repo, path), link.kind, link.line, evidence)
+
+    def _to_endpoint(self, file: FrontendFile, link: Link, url: str, evidence: str, rooted: bool = False) -> bool:
+        matched = self._endpoints.match(_link_method(link), url, rooted)
+        if matched is not None:
+            self._consume(screen_id(file.repo, file.path), matched, link.line, evidence)
+        return matched is not None
+
     def _links(self, file: FrontendFile, page: Page) -> None:
-        screen = screen_id(file.repo, file.path)
         owner = file_node_id(file.repo, file.path)
         for link in page.links:
             evidence = evidence_ref(file.repo, file.path, link.line)
@@ -488,19 +543,20 @@ class _Collector:
                 self.external_links += 1
             elif target.kind == "expression":
                 self._frontier(owner, UNRESOLVED_CALL, file, link.line)
-            elif target.kind == "path" and (file.repo, target.path) in self._pages:
-                if target.path == file.path:
-                    self.self_links += 1
-                else:
-                    self._navigate(screen, screen_id(file.repo, target.path), link.kind, link.line, evidence)
-            else:  # a path that is no page, or a static resource: an endpoint may be mapped there
-                matched = self._endpoints.match(_link_method(link), link.target)
-                if matched is not None:
-                    self._consume(screen, matched, link.line, evidence)
-                elif target.kind == "static":
-                    self.external_links += 1
-                else:
+            elif target.kind == "rooted":  # `${ctx}/x.jsp`: a page that ends so, or an endpoint, without the expression
+                found = self._page_index.find(file.repo, target.path)
+                if found is not None:
+                    self._to_page(file, found.path, link, evidence)
+                elif not self._to_endpoint(file, link, target.path, evidence, rooted=True):
                     self._frontier(owner, UNRESOLVED_CALL, file, link.line)
+            elif target.kind == "path" and (file.repo, target.path) in self._pages:
+                self._to_page(file, target.path, link, evidence)
+            elif self._to_endpoint(file, link, link.target, evidence):  # no page, or a static resource: an endpoint
+                continue
+            elif target.kind == "static":
+                self.external_links += 1
+            else:
+                self._frontier(owner, UNRESOLVED_CALL, file, link.line)
 
     def _calls(self, file: FrontendFile, script: Script) -> None:
         for call in script.http_calls:

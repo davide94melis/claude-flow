@@ -440,3 +440,105 @@ def test_demo_pages():
     assert all(not f.required and f.maxlength is None and f.pattern is None for p in pages.values() for f in p.fields)
     fatture_fields = [(field.form, field.name) for field in pages["fatture.jsp"].fields]
     assert fatture_fields.count(("form@L106", "azione")) == 1 and ("form@L150", "id") in fatture_fields
+
+
+# -- the final review of part 1 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("digits", ["²", "٣", "5" * 5000, "1" * 10, "1,5"])
+def test_a_maxlength_that_is_not_a_small_ascii_number_is_unknown_and_never_an_error(digits):
+    text = f'<form name="f"><input name="a" maxlength="{digits}"><a href="b.jsp">b</a></form>\n'
+    page = read_page(text, "jsp")
+    assert [field.maxlength for field in page.fields] == [None]
+    assert [link.target for link in page.links] == ["b.jsp"]  # the rest of the page is read
+    assert read_page('<input name="a" maxlength="' + "9" * 9 + '">', "jsp").fields[0].maxlength == 999999999
+    assert read_page('<input name="a" maxlength="007">', "jsp").fields[0].maxlength == 7
+
+
+@pytest.mark.parametrize("argument", ["²", "٣", "7" * 5000, "1" * 10])
+def test_a_send_error_argument_that_is_not_a_small_ascii_number_is_kept_as_text(argument):
+    page = read_page(f'<% response.sendError({argument}); %>\n<a href="b.jsp">b</a>\n', "jsp")
+    assert page.errors == (ErrorResponse(argument, None, 1),)
+    assert [link.target for link in page.links] == ["b.jsp"]
+    assert read_page("<% response.sendError(404); %>", "jsp").errors == (ErrorResponse(404, None, 1),)
+
+
+def test_an_else_after_an_else_if_chain_has_the_negation_of_every_condition():
+    text = (
+        "<% if (a) { x(); } else if (b) { y(); } else { response.sendError(401); } %>\n"
+        "<% if (a) { x(); } else if (b) { y(); } else if (c) { z(); } else { response.sendError(403); } %>\n"
+        "<% if (a) { x(); } else if (b) { response.sendError(404); } %>\n"
+        "<% if (utente == null) { r(); } else if (!admin) { response.sendError(405); } else { go(); } %>\n"
+        "<% if (u) { x(); }\n  else   if (v)\n  { response.sendError(406); } %>\n"
+    )
+    page = read_page(text, "jsp")
+    assert page.errors == (
+        ErrorResponse(401, "!(a) && !(b)", 1),
+        ErrorResponse(403, "!(a) && !(b) && !(c)", 2),
+        ErrorResponse(404, "b", 3),  # the block of an `else if` gives its own condition, as it always did
+        ErrorResponse(405, "!admin", 4),
+        ErrorResponse(406, "v", 7),
+    )
+
+
+def test_an_else_that_does_not_close_a_chain_of_ifs_has_no_condition():
+    text = (
+        "<% if (a) { x(); } else { y(); } else { response.sendError(401); } %>\n"  # not valid Java: no chain to read
+        "<% for (;;) { x(); } else { response.sendError(402); } %>\n"
+        "<% { x(); } else { response.sendError(403); } %>\n"
+    )
+    assert [error.condition for error in read_page(text, "jsp").errors] == [None, None, None]
+
+
+def test_a_long_chain_of_else_does_not_exhaust_the_stack():
+    chain = "<% if (a0) { x(); }" + "".join(f" else if (a{i}) {{ x(); }}" for i in range(1, 3000))
+    (error,) = read_page(chain + " else { response.sendError(403); } %>\n", "jsp").errors
+    assert error.condition is not None
+    assert error.condition.startswith("!(a0) && !(a1) && !(a2) &&") and error.condition.endswith("&& !(a2999)")
+    assert error.condition.count("&&") == 2999
+    plain = "<% if (a) { x(); }" + " else { y(); }" * 5000 + " else { response.sendError(403); } %>\n"
+    assert read_page(plain, "jsp").errors == (ErrorResponse(403, None, 1),)
+
+
+def test_a_jsp_element_in_an_inline_script_is_a_run_of_nul_characters_and_a_comment_is_blank():
+    text = (
+        "<script>\n"
+        "var x = <%= y %>;\n"
+        "<%-- note --%>\n"
+        'var z = "<% if (a) { %>b<% } %>";\n'
+        "if (q >\n<%= max\n%>) {}\n"
+        "</script>\n"
+    )
+    (script,) = read_page(text, "jsp").inline_scripts
+    assert script.text == (
+        "\nvar x = " + "\x00" * 8 + ";\n"
+        + " " * 14 + "\n"
+        + 'var z = "' + "\x00" * len("<% if (a) { %>") + "b" + "\x00" * len("<% } %>") + '";\n'
+        + "if (q >\n" + "\x00" * len("<%= max") + "\n\x00\x00) {}\n"
+    )
+    assert len(script.text) == len(text[len("<script>") : text.index("</script>")])
+
+
+@pytest.mark.parametrize(
+    "text, target",
+    [
+        ('<a title="a<b:c" href="x.jsp">t</a>\n<p>text</p>\n', "x.jsp"),
+        ("<a title='a<b:c' href='x.jsp'>t</a>\n<p>text</p>\n", "x.jsp"),
+        ('<input onclick="if (i<max:2) go()" name="q">\n<a href="x.jsp">y</a>\n', "x.jsp"),
+        ('<a title="a<b:c d" href="x.jsp">t</a>\n', "x.jsp"),  # a tag that its own quote closes is not an action
+        ('<a title="1<b:c" href="<c:url value="/z.jsp"/>">t</a>\n', "*"),  # a real action in the same tag still is
+    ],
+)
+def test_a_less_than_sign_in_a_quoted_value_is_not_a_custom_action(text, target):
+    page = read_page(text, "jsp")
+    assert [link.target for link in page.links] == [target]
+    assert [field.name for field in page.fields] == (["q"] if "onclick" in text else [])
+
+
+def test_a_custom_action_in_the_title_is_a_star_as_in_an_attribute():
+    assert read_page('<title><c:out value="${t}"/></title>\n', "jsp").title == "*"
+    assert read_page("<title>Ordine <fmt:message key='n'/> - <c:out value=\"${n}\"/></title>\n", "jsp").title == (
+        "Ordine * - *"
+    )
+    assert read_page('<title><fmt:message key="t"></fmt:message></title>\n', "jsp").title == "*"
+    assert read_page("<title>a <b>b</b></title>\n", "jsp").title == "a <b>b</b>"  # plain markup is text

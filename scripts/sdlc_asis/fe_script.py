@@ -21,19 +21,21 @@ an operator (``+ - * % < > ~ ^``, but not after a postfix ``++`` or ``--``), at 
 one of the words ``return typeof case throw in of else do void delete new instanceof yield await``; anywhere
 else it divides. A string, a template or a block comment that is not closed raises :class:`ScriptParseError`.
 
-A JSP element that ``read_page`` blanked. An inline script reaches this reader with every ``<% %>`` element
-turned into spaces, which cannot be told from white space. With ``from_page=True`` (the text of an
-``InlineScript``; a ``.js`` file is read with ``False``, and has no such elements) two rules stand for what was
-there: a run of four blanks or more at the end of a line, or before a comment that ends it, after ``=`` or
-another operator, is a missing value (``var ctx = <element>`` followed by a ``function`` is not an assignment of
-the function to ``ctx``); a string that holds a run of four blanks is not a literal (its value is unknown), so it
-is not a constant and it is not an url. In both modes a string that holds ``<%`` is not a literal.
+A JSP element in an inline script. ``read_page`` gives the body of an inline ``<script>`` with every JSP element
+(``<%= %>``, ``<% %>``) turned into a run of NUL characters: the same character as a literal in the blanked text, so
+it is not white space and not a word. ``var ctx = <%= x %>`` followed by a ``function`` is not an assignment of the
+function to ``ctx``, a string that holds one is not a literal (its value is not known), and in the text of a
+condition a run of them is ``*``. A string that holds ``<%`` is not a literal either (a ``.js`` file has no such
+elements, but a text with them is not read as if it had a value).
 
 What is a node. A top-level function is ``function f(...) { }`` (also ``async`` and generators) or
 ``var|let|const f = function [name](...) { }``; "top level" means outside every ``(...)``, ``[...]`` and
 ``{...}``. A function nested in another one, an arrow function, a method of an object literal and anything inside
-an IIFE are not nodes: the body of a nested function belongs to the top-level function that holds it. Two
-functions with the same name and arity are the same id: the first one stays.
+an IIFE are not nodes: the body of a nested function belongs to the top-level function that holds it. A
+``var|let|const x = function (...) { }`` that the closing brace follows with ``(``, ``.`` or ``[`` (a call that
+makes the module, ``}(window)``, or ``}.constructor``) is not a node either: ``x`` is the result, not a function,
+and the HTTP calls in its body stay at the top level of the file. Two functions with the same name and arity are
+the same id: the first one stays.
 
 What a constant is. A top-level ``var|let|const NAME = <literal>`` where the literal is a number (decimal,
 hexadecimal, with a sign) or a string; booleans, ``null`` and every other expression are not constants. A
@@ -62,7 +64,9 @@ division, and a regular expression inside a ``${ }`` of a template is not recogn
 only when its first argument is an HTTP method or its receiver is named like an ``XMLHttpRequest``; a function
 of the script called ``fetch`` counts as an HTTP call; a name is hidden in the whole function once the body declares it
 anywhere (a ``let`` in a nested block hides it outside the block too), and a destructuring declaration or the
-parameter of an arrow function hides nothing; a ``<method>`` given by a variable gives ``None``.
+parameter of an arrow function hides nothing; a ``<method>`` given by a variable gives ``None``; a navigation by
+``location.href``, ``window.location``, ``document.location``, ``location.assign`` or ``location.replace`` is not
+read, and ``window.open`` is not an HTTP call: they give neither an edge nor a row of the frontier.
 """
 from __future__ import annotations
 
@@ -112,8 +116,8 @@ _OPENING = {")": "(", "]": "[", "}": "{"}
 _NAME = r"[A-Za-z_$][\w$]*"
 _FUNCTION = re.compile(rf"(?<![\w$.])(?:async\s+)?function\b\s*\*?\s*(?P<name>{_NAME})\s*\(")
 _ASSIGNED = re.compile(
-    rf"(?<![\w$.])(?:var|let|const)\s+(?P<name>{_NAME})\s*=(?P<gap>\s*)"
-    rf"(?:async\s+)?function\b\s*\*?\s*(?:{_NAME})?\s*\("
+    rf"(?<![\w$.])(?:var|let|const)\s+(?P<name>{_NAME})\s*="
+    rf"\s*(?:async\s+)?function\b\s*\*?\s*(?:{_NAME})?\s*\("
 )
 _DECLARATION = re.compile(r"(?<![\w$.])(?:var|let|const)\s+")
 _DECLARATOR = re.compile(rf"\s*(?P<name>{_NAME})\s*=")
@@ -122,11 +126,7 @@ _CATCH = re.compile(rf"(?<![\w$.])catch\s*\(\s*(?P<name>{_NAME})")
 _NESTED_FUNCTION = re.compile(rf"(?<![\w$.])function\b\s*\*?\s*(?P<name>{_NAME})?\s*\(")
 _SPACE = re.compile(r"\s*")
 _EXPRESSION_BEFORE = frozenset("=,:?&|+-*/%<>~^!")
-# A JSP element that read_page turned into spaces (only in a script that comes from a page): four blanks or more
-# before a line break, with or without a comment after them, after an operator.
-# The lookbehind starts the search at the beginning of a run of blanks (a long run is read once).
-_SWITCHED_OFF = re.compile(r"(?<![ \t])[ \t]{4,}(?:/\*[^\n]*?\*/[ \t]*)*(?://[^\n]*)?\n")
-_BLANK_RUN = re.compile(r" {4,}")
+_PLACEHOLDER_RUN = re.compile(r"\x00+")  # a literal, or a JSP element that read_page turned into NUL characters
 
 _IF = re.compile(r"(?<![\w$.])if\s*\(")
 _CALL = re.compile(rf"(?<![\w$.])(?:function\b\s*\*?\s*(?:{_NAME})?|(?P<name>{_NAME}))\s*\(")
@@ -358,11 +358,14 @@ def _unescape(body: str) -> str | None:
 
 
 def _number(token: str) -> int | float | None:
-    if _INTEGER.fullmatch(token):
-        return int(token)
-    hexadecimal = _HEXADECIMAL.fullmatch(token)
-    if hexadecimal is not None:
-        return int(hexadecimal.group(1) + hexadecimal.group(2), 16)
+    try:
+        if _INTEGER.fullmatch(token):
+            return int(token)  # ValueError beyond the limit of digits of an int
+        hexadecimal = _HEXADECIMAL.fullmatch(token)
+        if hexadecimal is not None:
+            return int(hexadecimal.group(1) + hexadecimal.group(2), 16)
+    except ValueError:
+        return None
     if _DECIMAL.fullmatch(token):
         value = float(token)
         return value if math.isfinite(value) else None
@@ -375,9 +378,8 @@ def _number(token: str) -> int | float | None:
 class _Source:
     """A script text, its blanked view, and the match of every bracket (the brackets must balance)."""
 
-    def __init__(self, text: str, first_line: int, from_page: bool = False) -> None:
+    def __init__(self, text: str, first_line: int) -> None:
         self.text = text
-        self.from_page = from_page
         self.lines = _Lines(text, first_line)
         self.clean = _clean(text, self.lines)
         self.close_of: dict[int, int] = {}
@@ -416,16 +418,7 @@ class _Source:
             pos -= 1
         if pos < 0 or self.clean[pos] not in _EXPRESSION_BEFORE:
             return False
-        if self.clean[max(pos - 1, 0) : pos + 1] in ("++", "--"):
-            return False  # a postfix operator ends an operand: what follows is a new statement
-        return not self.switched_off(pos + 1, offset)
-
-    def switched_off(self, start: int, end: int) -> bool:
-        """``True`` if ``text[start:end]`` ends a line with a run of blanks: a JSP element that was blanked there.
-
-        Only a script that comes from a page has such elements: for a ``.js`` file this is always ``False``.
-        """
-        return self.from_page and _SWITCHED_OFF.search(self.text, start, end) is not None
+        return self.clean[max(pos - 1, 0) : pos + 1] not in ("++", "--")  # a postfix operator ends an operand
 
     def args(self, open_at: int) -> list[tuple[int, int]]:
         """The ``(start, end)`` of each argument of the call whose ``(`` is at ``open_at``."""
@@ -449,8 +442,8 @@ class _Source:
         """The value of ``text[start:end]`` if it is exactly one string literal (a template without ``${``).
 
         Comments around the literal do not matter. A string with a ``<%`` in it is not a literal, and neither is
-        one with a run of four blanks or more in a script that comes from a page (a JSP element that ``read_page``
-        turned into spaces): its value is not known. Nor is a string with an unpaired surrogate escape.
+        one with a NUL character (a JSP element that ``read_page`` turned into NUL characters): its value is not
+        known. Nor is a string with an unpaired surrogate escape.
         """
         part = self.clean[start:end]
         inner = part.strip()
@@ -458,7 +451,7 @@ class _Source:
             return None
         first = start + len(part) - len(part.lstrip())
         raw = self.text[first : first + len(inner)]
-        if len(raw) < 2 or raw[0] != raw[-1] or "<%" in raw or (self.from_page and _BLANK_RUN.search(raw)):
+        if len(raw) < 2 or raw[0] != raw[-1] or "<%" in raw or _PLACEHOLDER in raw:
             return None
         if raw[0] in _STRING:
             return _unescape(raw[1:-1]) if _STRING[raw[0]].fullmatch(raw) else None
@@ -497,6 +490,12 @@ class _Header:
     open_paren: int
 
 
+def _is_called(src: _Source, close: int) -> bool:
+    """``True`` if the code after the closing brace at ``close`` calls or reads the function: ``(``, ``.`` or ``[``."""
+    after = _SPACE.match(src.clean, close + 1).end()
+    return src.clean[after : after + 1] in ("(", ".", "[")
+
+
 def _headers(src: _Source) -> list[_Header]:
     """The top-level function declarations, in the order of the text."""
     headers: list[_Header] = []
@@ -504,8 +503,10 @@ def _headers(src: _Source) -> list[_Header]:
         if src.at_top(found.start()) and not src.after_operator(found.start()):
             headers.append(_Header(found.group("name"), found.start(), found.end() - 1))
     for found in _ASSIGNED.finditer(src.clean):
-        if src.at_top(found.start()) and not src.switched_off(*found.span("gap")):
-            headers.append(_Header(found.group("name"), found.start(), found.end() - 1))
+        if src.at_top(found.start()):
+            header = _Header(found.group("name"), found.start(), found.end() - 1)
+            if not _is_called(src, _body_of(src, header)[1]):  # `var x = function () {}(...)` is a result, not a node
+                headers.append(header)
     return sorted(headers, key=lambda header: header.start)
 
 
@@ -544,14 +545,10 @@ def _constants(src: _Source) -> list[Constant]:
             if head is None:
                 break
             begin = _SPACE.match(src.text, head.end()).end()  # in the text, to find a string that opens the value
-            value: int | float | str | None = None
-            if src.switched_off(head.end(), begin):  # `var x = <element>`: the value is not there
-                end = head.end()
-            else:
-                end = _value_end(src, begin)
-                value = src.literal(begin, end)
-                if value is None:
-                    value = _number(src.clean[begin:end].strip())
+            end = _value_end(src, begin)
+            value: int | float | str | None = src.literal(begin, end)
+            if value is None:
+                value = _number(src.clean[begin:end].strip())
             if value is not None:
                 found_constants.append(Constant(head.group("name"), value, src.lines.line_at(head.start("name"))))
             if end >= len(src.clean) or src.clean[end] != ",":
@@ -587,7 +584,8 @@ def _declared_names(src: _Source, begin: int, end: int) -> set[str]:
 
 
 def _collapse(text: str) -> str:
-    return " ".join(text.split())
+    """``text`` with the white space collapsed and every run of NUL characters (a JSP element) a ``*``."""
+    return " ".join(_PLACEHOLDER_RUN.sub("*", text).split())
 
 
 def _function(src: _Source, header: _Header, body: tuple[int, int], constants: frozenset[str]) -> Function:
@@ -679,22 +677,19 @@ def _http_calls(src: _Source) -> list[tuple[int, str | None, str | None]]:
 # -- entry points ------------------------------------------------------------------------------------------------
 
 
-def read_script(text: str, first_line: int = 1, *, from_page: bool = False) -> Script:
+def read_script(text: str, first_line: int = 1) -> Script:
     """Read one script.
 
     Args:
         text: the text of a ``.js`` file or of an inline ``<script>`` body; ``\\r\\n`` and ``\\r`` are read as ``\\n``.
         first_line: the line of the first character of ``text`` in the file (the line where the ``<script>`` tag
             ends, for an inline script): every line of the result is a line of the file.
-        from_page: ``True`` for the text of an inline ``<script>`` of a page (``InlineScript.text``), where
-            ``read_page`` turned the JSP elements into spaces: the rules for those (see the module docstring)
-            apply only then. A ``.js`` file is read with ``False``, and a string of four blanks is a string.
 
     Raises:
         ScriptParseError: a string, a template literal or a comment is not closed, the brackets do not balance, or
             a function declaration has no body. The message says the line. Never an ``IndexError``.
     """
-    src = _Source(text.replace("\r\n", "\n").replace("\r", "\n"), first_line, from_page)
+    src = _Source(text.replace("\r\n", "\n").replace("\r", "\n"), first_line)
     constants = _constants(src)
     names = frozenset(constant.name for constant in constants)
     spans: list[tuple[int, int, str, int]] = []  # (offset of the declaration, of the closing brace, name, arity)

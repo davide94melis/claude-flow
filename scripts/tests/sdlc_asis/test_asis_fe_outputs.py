@@ -327,6 +327,26 @@ def test_navigation_graphml_escapes_the_text_and_parses_as_xml():
     assert (edge.get("source"), edge.get("target")) == ("SC:@r/fe/menu.jsp", "SC:@r/fe/r&d/x.jsp")
 
 
+def test_navigation_graphml_leaves_out_the_characters_that_xml_does_not_allow():
+    # git and UTF-8 accept a control character in a path; an XML 1.0 parser (Gephi, yEd) does not
+    files = [
+        _read("we\x01ird/a.jsp", '<a href="b.jsp">b</a>\n'),
+        _read("we\x01ird/b.jsp", "<b/>\n"),
+        _read("t\x1fab\x0b.jsp", "<b/>\n"),
+        _read("tab\tand\ufffeok.jsp", "<b/>\n"),
+    ]
+    result = build_layer(files, [])
+    root = ET.fromstring(navigation_graphml(result).encode("utf-8"))  # well formed
+    namespace = {"g": "http://graphml.graphdrawing.org/xmlns"}
+    assert [node.get("id") for node in root.findall(".//g:node", namespace)] == [
+        "SC:@r/tab.jsp", "SC:@r/tab\tandok.jsp", "SC:@r/weird/a.jsp", "SC:@r/weird/b.jsp",
+    ]
+    (edge,) = root.findall(".//g:edge", namespace)
+    assert (edge.get("source"), edge.get("target")) == ("SC:@r/weird/a.jsp", "SC:@r/weird/b.jsp")
+    # the other documents keep the path as it is
+    assert [screen["path"] for screen in navigation_document(result)["screens"]][-2] == "we\x01ird/a.jsp"
+
+
 # -- fields.csv -----------------------------------------------------------------------------------------------------
 
 
