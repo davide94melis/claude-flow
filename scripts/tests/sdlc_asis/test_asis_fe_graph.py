@@ -595,9 +595,14 @@ def test_unreadable_languages_go_to_the_frontier():
     }
     assert result.counts["files"] == {}
     assert result.counts["partial_parse"] == {}
-    assert FRONTEND_ONLY_EXTENSIONS == frozenset(
-        {".jsx", ".tsx", ".vue", ".mjs", ".cjs", ".jspf", ".tag", ".htm", ".xhtml"}
-    )
+    assert {".jsx", ".tsx", ".vue", ".mjs", ".cjs", ".jspf", ".tag", ".htm", ".xhtml"} <= FRONTEND_ONLY_EXTENSIONS
+
+
+def test_views_of_other_engines_go_to_the_frontier():
+    extensions = ("jspx", "tagx", "ftl", "vm", "ejs", "php", "aspx")
+    assert {f".{ext}" for ext in extensions} <= FRONTEND_ONLY_EXTENSIONS
+    result = build_layer([_read(f"web/v.{ext}", "<p/>", language=None) for ext in extensions], [])
+    assert [row[1] for row in result.frontier] == [f"language-inventory-only:{ext}" for ext in sorted(extensions)]
 
 
 def test_read_frontend_file_reads_pages_and_scripts_and_leaves_other_languages_alone():

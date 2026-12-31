@@ -10,28 +10,35 @@ the machine).
 Files (DP04b-7):
 
 * ``screens.json``: one entry per page (``jsp`` and ``html``), ordered by the id of its screen ``SC:@<repo>/<path>``:
-  the repo and the path, the title (a JSP expression is ``*``), ``error`` (``null``, or why the page was not read
-  whole: it is then a screen with no title, no form and no link), the forms (``key``, ``action``, ``method``, the raw
-  ``onsubmit`` and the line), every link in the order of the page (``target`` as the page writes it with ``*`` for an
-  expression, ``kind``, ``line``, and ``screen``: the page of the graph the target resolves to, the page itself
-  included, or ``null``), the scripts it includes (``@<repo>/<path>``), the ``sendError`` responses (status, line and
-  the text of the condition of the ``if`` that holds it) and ``states`` (an empty list: the model names the states in
-  part 2). A form is identified by its ``name`` or by ``form@L<line>`` (``fe_markup.Form.key``).
+  the repo and the path, the title (a JSP expression is ``*``), ``read_error`` (``null``, or how the page was read:
+  ``page-parse-error`` and ``not-utf8`` give a screen with no title, no form and no link; ``script-parse-error`` gives
+  a page that IS read, with its title, forms and links, that lost only the functions of the script block that the
+  reader of the scripts refused), the forms (``key``, ``action``, ``method``, the raw ``onsubmit`` and the line),
+  every link in the order of the page (``target`` as the page writes it with ``*`` for an expression, ``kind``,
+  ``line``, and ``screen``: the page of the graph the target resolves to, the page itself included, or ``null``), the
+  scripts it includes (``@<repo>/<path>``), ``errors`` (the ``sendError`` responses: status, line and the text of
+  the condition of the ``if`` that holds it) and ``states`` (an empty list: the model names the states in part 2). A
+  form is identified by its ``name`` or by ``form@L<line>`` (``fe_markup.Form.key``).
 * ``navigation.json`` and ``navigation.graphml``: the screens and the ``NAVIGATES`` edges with their kind and line
   (the first occurrence of each pair, as in the layer). A self link is in neither.
 * ``fields.csv``: ``screen,form,field,type,required,maxlength,pattern,line``, one row per ``(screen, form, field)``
   (the first control with a name stays), sorted by that key; a control outside every form has an empty ``form``; a
   name with a JSP expression is a pattern (``art_*``); a control without a name has no row.
 * ``validation-rules.json``: one entry per form whose ``onsubmit`` calls a function that the page can see. The
-  handler is found with ``fe_script.handler_function`` among the functions of the scripts of the page: its inline
-  blocks in order, then the scripts it includes in the order of its ``<script src>``; of two functions with one name
-  the first one wins. The handler entry holds its conditions (the ``if`` texts with their line) and the constants it
-  reads; ``calls`` holds the same for each function the handler calls, ONE level down (a function that no script of
-  the page declares has no entry; the handler itself is not repeated). The constants are resolved on every script of
-  the page, not only on the script of the function: a top-level ``var`` with a number or a string (a boolean is not
-  one), the first declaration of a name winning in the same order as the functions.
-* ``extraction-report.json`` (DP04b-8): the figures of the layer plus the declaration that the runtime half of the
-  spec (``as-is/fe/aria/``, ``tokens.json``) was not produced.
+  handler is found with ``fe_script.handler_function`` among the functions of the scripts of the page. The scripts
+  of a page run in the order of the document, as a browser runs them: its inline blocks and its ``<script src>`` are
+  ordered by line, and of two declarations of one name (a function, or a constant) the LAST one wins, whether it is in
+  a block or in an included script (a file included twice counts where it is included last). Inside one script the
+  reader keeps the first function of a name and an arity, so that limit stays. The handler entry holds its
+  conditions (the ``if`` texts with their line) and the constants it reads; ``calls`` holds the same for each
+  function the handler calls, ONE level down (a function that no script of the page declares has no entry; the
+  handler itself is not repeated). The constants are resolved on every script of the page, not only on the script of
+  the function: a top-level ``var`` with a number or a string (a boolean is not one), minus the names that the
+  function declares itself (``fe_script.Function.identifiers``).
+* ``extraction-report.json`` (DP04b-8): the figures of the layer, ``unresolved_handlers`` (the forms with an
+  ``onsubmit`` that calls a function that no script read of the page declares: they have no entry in
+  ``validation-rules.json``; a handler that calls nothing, like ``return false``, is not one) and the declaration
+  that the runtime half of the spec (``as-is/fe/aria/``, ``tokens.json``) was not produced.
 
 Which files are read (DP04b-2): the rows of ``inventory.inventory_rows(snapshot, repo, {})`` with language ``jsp``,
 ``html`` or ``javascript``, read with ``RepoSnapshot.read_text``; the language ``typescript`` and the extensions of
@@ -59,6 +66,8 @@ from .fe_graph import (
     SCRIPT_LANGUAGE,
     FrontendFile,
     LayerResult,
+    _script_file,
+    _ScriptIndex,
     build_layer,
     function_id,
     read_frontend_file,
@@ -77,10 +86,18 @@ __all__ = [
     "EXTRACTOR",
     "EXTRACTOR_VERSION",
     "ExtractRun",
+    "FIELDS_PATH",
     "FIELD_COLUMNS",
+    "FRONTIER_COLUMNS",
     "FRONTIER_HEADER",
+    "FRONTIER_PATH",
+    "GRAPHML_PATH",
+    "NAVIGATION_PATH",
     "NOT_PRODUCED",
+    "REPORT_PATH",
     "RUNTIME_LAYER",
+    "SCREENS_PATH",
+    "VALIDATION_PATH",
     "extract",
     "fields_bytes",
     "fields_rows",
@@ -106,7 +123,7 @@ VALIDATION_PATH = "as-is/fe/validation-rules.json"
 REPORT_PATH = "as-is/fe/extraction-report.json"
 FRONTIER_PATH = "as-is/graph/layers/frontend.frontier.csv"
 FRONTIER_COLUMNS = ("node", "reason", "evidence")
-FRONTIER_HEADER = "node,reason,evidence\n"
+FRONTIER_HEADER = ",".join(FRONTIER_COLUMNS) + "\n"
 FIELD_COLUMNS = ("screen", "form", "field", "type", "required", "maxlength", "pattern", "line")
 NOT_PRODUCED = ("as-is/fe/aria/", "as-is/fe/tokens.json")
 RUNTIME_LAYER = "not run: static analysis only"
@@ -152,8 +169,10 @@ def fields_bytes(rows: Iterable[tuple]) -> bytes:
 
 
 def _by_path(files: _Files) -> dict[tuple[str, str], FrontendFile]:
-    """The files by ``(repo, path)``; of two files with one key the first in the order of ``(repo, path)`` wins, as in
-    ``build_layer``."""
+    """The files by ``(repo, path)``; of two files with one key the first in the order of ``(repo, path)`` wins.
+
+    This is the rule of ``fe_graph._unique``, which ``build_layer`` applies: the documents must describe the files
+    that the layer describes. Keep the two equal (``test_the_first_file_with_a_path_wins_in_every_document``)."""
     found: dict[tuple[str, str], FrontendFile] = {}
     for file in sorted(files, key=lambda item: (item.repo, item.path)):
         found.setdefault((file.repo, file.path), file)
@@ -202,7 +221,7 @@ def _screen_entry(file: FrontendFile, page_keys: set[tuple[str, str]], result: L
         "repo": file.repo,
         "path": file.path,
         "title": None,
-        "error": file.error,
+        "read_error": file.error,
         "forms": [],
         "links": [],
         "scripts": [repo_source(repo, path) for repo, path in result.includes.get((file.repo, file.path), ())],
@@ -306,23 +325,32 @@ def fields_rows(files: _Files) -> list[tuple]:
 
 
 class _PageScripts:
-    """What the scripts of one page declare, in the order that decides a name: the inline blocks of the page, then the
-    scripts it includes, in the order of its ``<script src>``. The first declaration of a name wins."""
+    """What the scripts of one page declare, in the order of the document: the inline blocks and the ``<script src>``
+    of the page ordered by line, each declaration with the line of its block (an included script has the line of its
+    tag). A browser runs them in that order, so of two declarations of one name (a function, a constant) the LAST one
+    wins; a script included twice counts where it is included last."""
 
     def __init__(
-        self, page: FrontendFile, by_path: Mapping[tuple[str, str], FrontendFile], result: LayerResult
+        self, page: FrontendFile, by_path: Mapping[tuple[str, str], FrontendFile], index: _ScriptIndex,
+        includes: Mapping[tuple[str, str], Any],
     ) -> None:
+        events: list[tuple[int, int, FrontendFile, Function | Constant]] = []
+        for script in page.scripts:  # the blocks: a declaration is at its own line of the page
+            for declaration in (*script.functions, *script.constants):
+                events.append((declaration.line, declaration.line, page, declaration))
+        references = page.page.scripts if page.page is not None and (page.repo, page.path) in includes else ()
+        for reference in references:
+            included = _script_file(page, reference.src, by_path, index)  # the resolution of ``fe_graph.scripts_of``
+            for script in included.scripts if included is not None else ():
+                for declaration in (*script.functions, *script.constants):
+                    events.append((reference.line, declaration.line, included, declaration))
         self.functions: dict[str, tuple[FrontendFile, Function]] = {}
         self.constants: dict[str, tuple[FrontendFile, Constant]] = {}
-        owners = [page] + [
-            by_path[key] for key in result.includes.get((page.repo, page.path), ()) if key in by_path
-        ]
-        for owner in owners:
-            for script in owner.scripts:
-                for function in script.functions:
-                    self.functions.setdefault(function.name, (owner, function))
-                for constant in script.constants:
-                    self.constants.setdefault(constant.name, (owner, constant))
+        for _position, _line, owner, declaration in sorted(events, key=lambda event: event[:2]):
+            if isinstance(declaration, Function):
+                self.functions[declaration.name] = (owner, declaration)
+            else:
+                self.constants[declaration.name] = (owner, declaration)
 
     def entry(self, owner: FrontendFile, function: Function) -> dict[str, Any]:
         """A function with its conditions and the constants it reads (``Function.identifiers`` against the constants
@@ -348,20 +376,25 @@ class _PageScripts:
         }
 
 
-def validation_document(files: _Files, result: LayerResult) -> dict[str, Any]:
-    """``validation-rules.json``: ``{"forms": [...]}``, one entry per form with an ``onsubmit`` handler that is a
-    function of the scripts of its page, in the order of the screens and then of the forms (see the module
-    docstring)."""
+def _validation(files: _Files, result: LayerResult) -> tuple[list[dict[str, Any]], int]:
+    """The entries of ``validation-rules.json`` and the number of forms whose handler is not found."""
     by_path = _by_path(files)
+    index = _ScriptIndex(by_path)
     forms: list[dict[str, Any]] = []
+    unresolved = 0
     for page in _pages(by_path):
         if page.page is None:
             continue
-        scripts = _PageScripts(page, by_path, result)
+        scripts: _PageScripts | None = None
         for form in page.page.forms:
             name = handler_function(form.onsubmit)
-            found = scripts.functions.get(name) if name else None
+            if name is None:  # no handler, or one that calls nothing (``return false``): nothing to look for
+                continue
+            if scripts is None:
+                scripts = _PageScripts(page, by_path, index, result.includes)
+            found = scripts.functions.get(name)
             if found is None:
+                unresolved += 1
                 continue
             handler = scripts.entry(*found)
             handler["calls"] = [
@@ -373,17 +406,26 @@ def validation_document(files: _Files, result: LayerResult) -> dict[str, Any]:
                 "screen": screen_id(page.repo, page.path), "form": form.key, "line": form.line,
                 "onsubmit": form.onsubmit, "handler": handler,
             })  # fmt: skip
-    return {"forms": forms}
+    return forms, unresolved
+
+
+def validation_document(files: _Files, result: LayerResult) -> dict[str, Any]:
+    """``validation-rules.json``: ``{"forms": [...]}``, one entry per form with an ``onsubmit`` handler that is a
+    function of the scripts of its page, in the order of the screens and then of the forms (see the module
+    docstring)."""
+    return {"forms": _validation(files, result)[0]}
 
 
 # -- extraction-report.json ------------------------------------------------------------------------------------------
 
 
-def report_document(result: LayerResult) -> dict[str, Any]:
-    """``extraction-report.json`` (DP04b-8): the counts of the layer, what was not produced and why."""
+def report_document(files: _Files, result: LayerResult) -> dict[str, Any]:
+    """``extraction-report.json`` (DP04b-8): the counts of the layer, ``unresolved_handlers``, what was not produced
+    and why."""
     return {
         "schema_version": SCHEMA_VERSION,
         **copy.deepcopy(result.counts),
+        "unresolved_handlers": _validation(files, result)[1],
         "not_produced": list(NOT_PRODUCED),
         "runtime_layer": RUNTIME_LAYER,
     }
@@ -456,7 +498,7 @@ def _rendered(files: _Files, result: LayerResult) -> dict[str, bytes]:
         GRAPHML_PATH: navigation_graphml(result).encode("utf-8"),
         FIELDS_PATH: fields_bytes(fields_rows(files)),
         VALIDATION_PATH: json_bytes(validation_document(files, result)),
-        REPORT_PATH: json_bytes(report_document(result)),
+        REPORT_PATH: json_bytes(report_document(files, result)),
     }
 
 

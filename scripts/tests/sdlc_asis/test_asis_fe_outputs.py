@@ -13,8 +13,10 @@ import json
 import random
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from sdlc_asis import fe_outputs
-from sdlc_asis.fe_graph import FrontendFile, LayerResult, build_layer, read_frontend_file
+from sdlc_asis.fe_graph import FrontendFile, build_layer, read_frontend_file
 from sdlc_asis.fe_outputs import (
     FIELD_COLUMNS,
     FRONTIER_HEADER,
@@ -30,7 +32,8 @@ from sdlc_asis.fe_outputs import (
     screens_document,
     validation_document,
 )
-from sdlc_asis.graph import Node
+from sdlc_asis.graph import Node, read_layer, write_layer
+from sdlc_asis.scan import ScanEnvironmentError
 
 REPO = "r"
 LANGUAGES = {".jsp": "jsp", ".html": "html", ".js": "javascript", ".ts": "typescript"}
@@ -98,12 +101,17 @@ OTHER_PAGE = _lines(
     '<form name="d"></form>',  # 4: no handler
     "<script>function later(f) { return f.ok; }</script>",  # 5
 )
-DUP_PAGE = _lines(
+DUP_PAGE = _lines(  # the inline block comes after the script that it declares the same names as
     '<script src="a.js"></script>',  # 1
-    "<script>function f(x) { if (x > 1) { return 1; } return 0; }</script>",  # 2
+    "<script>var CAP = 1; function f(x) { if (x > CAP) { return 1; } return 0; }</script>",  # 2
     '<form name="d" onsubmit="return f(this)"></form>',  # 3
 )
-DUP_JS = "function f(x) { if (x > 2) { return 2; } return 3; }\n"
+LATE_PAGE = _lines(  # the same blocks the other way round: the included script comes last
+    "<script>var CAP = 1; function f(x) { if (x > CAP) { return 1; } return 0; }</script>",  # 1
+    '<script src="a.js"></script>',  # 2
+    '<form name="d" onsubmit="return f(this)"></form>',  # 3
+)
+DUP_JS = _lines("var CAP = 3;", "function f(x) { if (x > CAP) { return 2; } return 3; }")
 
 
 def _project() -> list[FrontendFile]:
@@ -123,7 +131,7 @@ def _documents(files: list[FrontendFile], endpoints: list[Node] | None = None) -
         "graphml": navigation_graphml(result).encode("utf-8"),
         "fields": fields_bytes(fields_rows(files)),
         "validation": json_bytes(validation_document(files, result)),
-        "report": json_bytes(report_document(result)),
+        "report": json_bytes(report_document(files, result)),
     }
 
 
@@ -143,8 +151,8 @@ def test_fields_bytes_are_utf8_csv_with_lf_and_the_header_of_the_contract():
     assert fields_bytes([]) == b"screen,form,field,type,required,maxlength,pattern,line\n"
 
 
-def test_the_frontier_header_is_the_one_of_the_contract():
-    assert FRONTIER_HEADER == "node,reason,evidence\n"
+def test_the_frontier_header_is_the_one_of_the_contract_and_is_made_of_its_columns():
+    assert FRONTIER_HEADER == "node,reason,evidence\n" == ",".join(fe_outputs.FRONTIER_COLUMNS) + "\n"
 
 
 # -- screens.json ---------------------------------------------------------------------------------------------------
@@ -157,13 +165,13 @@ def test_screens_document_describes_every_page_with_forms_links_scripts_and_erro
     assert [screen["id"] for screen in document["screens"]] == [MENU_ID, ORDERS_ID]  # no screen for the .js file
     menu, orders = document["screens"]
     assert menu == {
-        "id": MENU_ID, "repo": "r", "path": "fe/menu.jsp", "title": None, "error": None,
+        "id": MENU_ID, "repo": "r", "path": "fe/menu.jsp", "title": None, "read_error": None,
         "forms": [], "links": [], "scripts": [], "errors": [], "states": [],
     }
     assert orders == {
         "id": ORDERS_ID, "repo": "r", "path": "fe/orders.jsp",
         "title": "Orders *",  # a JSP expression is a star
-        "error": None,
+        "read_error": None,  # how the page was read; `errors` are the sendError responses of the page
         "forms": [
             {"key": "f1", "action": "orders.jsp", "method": "POST", "onsubmit": "return check(this)", "line": 15},
             {"key": "form@L19", "action": "menu.jsp", "method": "GET", "onsubmit": None, "line": 19},
@@ -180,11 +188,16 @@ def test_screens_document_describes_every_page_with_forms_links_scripts_and_erro
 
 
 def test_a_link_that_is_not_a_page_of_the_graph_has_no_screen():
-    page = _lines('<a href="gone.jsp">1</a>', '<a href="https://x.test/a.jsp">2</a>', '<a href="#top">3</a>')
-    files = [_read("fe/p.jsp", page), _read("fe/menu.jsp", "<b/>\n"), _read("fe/menu.jsp", "<b/>\n", repo="q")]
+    page = _lines(
+        '<a href="gone.jsp">1</a>', '<a href="https://x.test/a.jsp">2</a>', '<a href="#top">3</a>',
+        '<a href="menu.jsp">4</a>', '<a href="other.jsp">5</a>',
+    )
+    files = [  # `other.jsp` is a page of the repo q only: from a page of the repo r it is not a page of the graph
+        _read("fe/p.jsp", page), _read("fe/menu.jsp", "<b/>\n"), _read("fe/other.jsp", "<b/>\n", repo="q"),
+    ]
     (screen,) = [s for s in screens_document(files, build_layer(files, []))["screens"] if s["id"].endswith("/p.jsp")]
     assert [(link["target"], link["screen"]) for link in screen["links"]] == [
-        ("gone.jsp", None), ("https://x.test/a.jsp", None), ("#top", None),
+        ("gone.jsp", None), ("https://x.test/a.jsp", None), ("#top", None), ("menu.jsp", MENU_ID), ("other.jsp", None),
     ]
 
 
@@ -199,13 +212,13 @@ def test_screens_are_sorted_by_id_across_repos_and_a_page_of_another_repo_is_ano
     assert ids == sorted(ids) == ["SC:@a-b/p.jsp", "SC:@a/p.jsp", "SC:@a/q.jsp", "SC:@b/p.jsp"]
 
 
-def test_a_page_that_could_not_be_read_is_a_screen_with_its_error_and_nothing_else():
+def test_a_page_that_could_not_be_read_is_a_screen_with_its_read_error_and_nothing_else():
     files = [_read("fe/broken.jsp", "<% never closed\n<a href=\"x.jsp\">x</a>\n"), _read("fe/x.jsp", "<b/>\n")]
     result = build_layer(files, [])
     (broken,) = [s for s in screens_document(files, result)["screens"] if s["path"] == "fe/broken.jsp"]
     assert broken == {
-        "id": "SC:@r/fe/broken.jsp", "repo": "r", "path": "fe/broken.jsp", "title": None, "error": "page-parse-error",
-        "forms": [], "links": [], "scripts": [], "errors": [], "states": [],
+        "id": "SC:@r/fe/broken.jsp", "repo": "r", "path": "fe/broken.jsp", "title": None,
+        "read_error": "page-parse-error", "forms": [], "links": [], "scripts": [], "errors": [], "states": [],
     }
     assert validation_document(files, result) == {"forms": []}
     assert fields_rows(files) == []
@@ -214,7 +227,25 @@ def test_a_page_that_could_not_be_read_is_a_screen_with_its_error_and_nothing_el
 def test_a_page_that_is_not_utf8_text_is_a_screen_too():
     files = [_read("fe/old.jsp", None)]
     (screen,) = screens_document(files, build_layer(files, []))["screens"]
-    assert screen["error"] == "not-utf8" and screen["title"] is None and screen["forms"] == screen["links"] == []
+    assert screen["read_error"] == "not-utf8" and screen["title"] is None and screen["forms"] == screen["links"] == []
+
+
+def test_a_page_with_a_script_that_was_refused_is_read_all_the_same_without_the_functions_of_that_script():
+    page = _lines(
+        "<title>T</title>",  # 1
+        '<a href="menu.jsp">menu</a>',  # 2
+        "<script>function good(f) { return true; }</script>",  # 3
+        "<script>var s = 'never closed;</script>",  # 4: the reader of the scripts refuses this block
+        '<form name="f" onsubmit="return good(this)"><input name="x"></form>',  # 5
+        '<form name="g" onsubmit="return lost(this)"></form>',  # 6
+    )
+    files = [_read("fe/p.jsp", page), _read("fe/menu.jsp", "<b/>\n")]
+    result = build_layer(files, [])
+    (screen,) = [s for s in screens_document(files, result)["screens"] if s["path"] == "fe/p.jsp"]
+    assert screen["read_error"] == "script-parse-error" and screen["title"] == "T"  # the page itself is read
+    assert [form["key"] for form in screen["forms"]] == ["f", "g"] and len(screen["links"]) == 1
+    assert [row[2] for row in fields_rows(files)] == ["x"]
+    assert [entry["form"] for entry in validation_document(files, result)["forms"]] == ["f"]  # `good` is still there
 
 
 # -- navigation.json and navigation.graphml -------------------------------------------------------------------------
@@ -352,8 +383,8 @@ def test_validation_document_follows_the_onsubmit_handler_one_level_with_conditi
         {"line": 9, "text": "qty(form.q.value) > LIMIT"},
         {"line": 10, "text": "!ON"},
     ]
-    # the constants are resolved on every script of the page: the page's own LIMIT wins over the one of common.js
-    # (inline blocks first, then the included scripts); a boolean is not a constant
+    # the constants are resolved on every script of the page: the LIMIT of the inline block wins over the one of
+    # common.js because the block comes after the `<script src>` in the document; a boolean is not a constant
     assert handler["constants"] == [{"name": "LIMIT", "value": 10, "path": ORDERS, "line": 5}]
     ok, qty = handler["calls"]  # sorted by name; `deep` is two calls away; `parseInt` is no function of the page
     assert (ok["name"], qty["name"]) == ("ok", "qty")
@@ -373,11 +404,42 @@ def test_a_handler_that_is_not_a_function_of_the_page_gives_no_entry():
     ]
 
 
-def test_the_first_function_with_a_name_wins_inline_blocks_before_included_scripts():
-    files = [_read("fe/dup.jsp", DUP_PAGE), _read("fe/a.js", DUP_JS)]
+def test_the_last_declaration_in_document_order_wins_for_inline_blocks_and_included_scripts_alike():
+    files = [_read("fe/dup.jsp", DUP_PAGE), _read("fe/late.jsp", LATE_PAGE), _read("fe/a.js", DUP_JS)]
+    handlers = {e["screen"]: e["handler"] for e in validation_document(files, build_layer(files, []))["forms"]}
+    # the browser runs the blocks and the scripts in the order of the page; of two declarations the later one stays
+    inline_last, included_last = handlers["SC:@r/fe/dup.jsp"], handlers["SC:@r/fe/late.jsp"]
+    assert (inline_last["path"], inline_last["line"]) == ("@r/fe/dup.jsp", 2)
+    assert inline_last["constants"] == [{"name": "CAP", "value": 1, "path": "@r/fe/dup.jsp", "line": 2}]
+    assert (included_last["path"], included_last["line"]) == ("@r/fe/a.js", 2)
+    assert included_last["constants"] == [{"name": "CAP", "value": 3, "path": "@r/fe/a.js", "line": 1}]
+
+
+def test_a_script_included_twice_counts_where_it_is_included_last():
+    page = _lines(
+        '<script src="a.js"></script>',  # 1
+        "<script>var CAP = 1;</script>",  # 2
+        '<script src="a.js"></script>',  # 3: the same file runs again, after the block: CAP is 3 again
+        '<form name="d" onsubmit="return f(this)"></form>',  # 4
+    )
+    files = [_read("fe/p.jsp", page), _read("fe/a.js", DUP_JS)]
     (entry,) = validation_document(files, build_layer(files, []))["forms"]
-    assert entry["handler"]["path"] == "@r/fe/dup.jsp"
-    assert entry["handler"]["conditions"] == [{"line": 2, "text": "x > 1"}]
+    assert entry["handler"]["constants"] == [{"name": "CAP", "value": 3, "path": "@r/fe/a.js", "line": 1}]
+
+
+def test_a_name_that_the_function_declares_does_not_take_the_constant_of_the_page():
+    page = _lines(
+        "<script>var MAX = 10; var STEP = 2;",  # 1
+        "function check(f) { var MAX = parseInt(f.limit.value, 10); if (f.qta.value > MAX) { return false; } return 1; }",
+        "function by(f, STEP) { if (f.v > STEP) { return false; } return true; }",  # 3: a parameter of the same name
+        "function plain(f) { if (f.v > MAX) { return false; } return true; }",  # 4: reads the constant of the page
+        "function all(f) { return check(f) && by(f, 1) && plain(f); }</script>",  # 5
+        '<form name="a" onsubmit="return all(this)"></form>',
+    )
+    files = [_read("fe/p.jsp", page)]
+    (entry,) = validation_document(files, build_layer(files, []))["forms"]
+    used = {call["name"]: [constant["name"] for constant in call["constants"]] for call in entry["handler"]["calls"]}
+    assert used == {"check": [], "by": [], "plain": ["MAX"]}
 
 
 def test_a_handler_that_calls_itself_does_not_list_itself_among_its_calls():
@@ -428,7 +490,7 @@ def test_report_carries_the_figures_of_the_layer_and_declares_what_it_did_not_do
         _read("fe/old.jsp", None),
     ]
     result = build_layer(files, [endpoint])
-    report = report_document(result)
+    report = report_document(files, result)
     assert report == {
         "schema_version": 1,
         "files": {"javascript": 2, "jsp": 2},
@@ -440,6 +502,7 @@ def test_report_carries_the_figures_of_the_layer_and_declares_what_it_did_not_do
         "self_links": 1,
         "external_links": 0,
         "unresolved_calls": 1,
+        "unresolved_handlers": 0,  # the one form of the project that has an `onsubmit` finds its function
         "partial_parse": {"not-utf8": 1},
         "language_inventory_only": {"tsx": 1},
         "not_produced": ["as-is/fe/aria/", "as-is/fe/tokens.json"],
@@ -449,9 +512,24 @@ def test_report_carries_the_figures_of_the_layer_and_declares_what_it_did_not_do
     assert RUNTIME_LAYER == report["runtime_layer"]
 
 
+def test_report_counts_the_forms_whose_handler_is_not_a_function_of_the_page():
+    refused = _lines(  # the block that declares `lost` is refused by the reader of the scripts
+        "<script>function lost(f) { return 1; } var s = 'never closed;</script>",
+        '<form name="a" onsubmit="return lost(this)"></form>',
+        '<form name="b" onsubmit="return false"></form>',  # no function to look for
+    )
+    files = [_read("fe/other.jsp", OTHER_PAGE), _read("fe/refused.jsp", refused), _read("fe/ok.jsp", DUP_PAGE)]
+    files.append(_read("fe/a.js", DUP_JS))
+    result = build_layer(files, [])
+    # `missing` of other.jsp and `lost` of refused.jsp; `later` and `f` are found, `return false` is no handler
+    assert report_document(files, result)["unresolved_handlers"] == 2
+    assert [entry["form"] for entry in validation_document(files, result)["forms"]] == ["d", "c"]  # none for those two
+
+
 def test_report_document_does_not_share_the_counts_of_the_result():
-    result = build_layer(_project(), [])
-    report = report_document(result)
+    files = _project()
+    result = build_layer(files, [])
+    report = report_document(files, result)
     report["files"]["jsp"] = 99
     assert result.counts["files"]["jsp"] == 2
 
@@ -536,6 +614,9 @@ def test_frontend_files_reads_jsp_html_and_js_and_only_inventories_the_rest():
         _row("d.ts", "typescript"), _row("e.TSX", None), _row("f.vue", None), _row("g.jspf", None),
         _row("h.htm", None), _row("i.xhtml", None), _row("j.mjs", None), _row("k.cjs", None), _row("l.jsx", None),
         _row("m.tag", None),
+        # the views of other engines, and the rows that are no frontend file
+        _row("s.jspx", None), _row("t.tagx", None), _row("u.ftl", None), _row("v.vm", None), _row("w.EJS", None),
+        _row("x.php", None), _row("y.aspx", None),
         _row("n.java", "java"), _row("o.css", "css"), _row("p.json", "json"), _row("q", None), _row("r.png", None),
     ]
     files = frontend_files(snapshot, "r", rows)
@@ -543,13 +624,16 @@ def test_frontend_files_reads_jsp_html_and_js_and_only_inventories_the_rest():
         ("a.jsp", "jsp", None), ("b.html", "html", None), ("c.js", "javascript", None),
         ("d.ts", "typescript", None), ("e.TSX", None, None), ("f.vue", None, None), ("g.jspf", None, None),
         ("h.htm", None, None), ("i.xhtml", None, None), ("j.mjs", None, None), ("k.cjs", None, None),
-        ("l.jsx", None, None), ("m.tag", None, None),
+        ("l.jsx", None, None), ("m.tag", None, None), ("s.jspx", None, None), ("t.tagx", None, None),
+        ("u.ftl", None, None), ("v.vm", None, None), ("w.EJS", None, None), ("x.php", None, None),
+        ("y.aspx", None, None),
     ]
     assert all(file.repo == "r" for file in files)
     assert snapshot.read == ["a.jsp", "b.html", "c.js"]  # a file that is only inventoried is not read
     result = build_layer(files, [])
     assert result.counts["language_inventory_only"] == {
         "cjs": 1, "htm": 1, "jsx": 1, "jspf": 1, "mjs": 1, "tag": 1, "ts": 1, "tsx": 1, "vue": 1, "xhtml": 1,
+        "jspx": 1, "tagx": 1, "ftl": 1, "vm": 1, "ejs": 1, "php": 1, "aspx": 1,
     }
 
 
@@ -577,10 +661,9 @@ def test_the_module_names_its_extractor_and_every_output_path():
         "as-is/fe/validation-rules.json", "as-is/fe/extraction-report.json",
     ]
     assert fe_outputs.FRONTIER_PATH == "as-is/graph/layers/frontend.frontier.csv"
-
-
-def test_layer_result_is_what_the_documents_read():
-    assert isinstance(build_layer(_project(), []), LayerResult)
+    for name in ("SCREENS_PATH", "NAVIGATION_PATH", "GRAPHML_PATH", "FIELDS_PATH", "VALIDATION_PATH", "REPORT_PATH",
+                 "FRONTIER_PATH", "FRONTIER_COLUMNS"):
+        assert name in fe_outputs.__all__, name  # the paths are part of what the module produces
 
 
 # -- the command, on a repo with no frontend file ---------------------------------------------------------------------
@@ -617,3 +700,55 @@ def test_extract_on_a_repo_without_frontend_files_writes_an_empty_layer_and_keep
     first = {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "as-is").rglob("*") if p.is_file()}
     fe_outputs.extract(root)
     assert {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "as-is").rglob("*") if p.is_file()} == first
+
+
+# -- the layers that the command reads, and what it writes when the frontend has something to say ----------------------
+
+
+def test_read_layers_gives_the_endpoints_of_the_backend_layer_and_says_whether_it_is_there(tmp_path):
+    asis = tmp_path / "as-is"
+    with pytest.raises(ScanEnvironmentError, match="the scan layer of the graph is missing: run `scan` first"):
+        fe_outputs._read_layers(asis)
+    write_layer(asis, "scan", [Node("F:@r/a.js", "file", "a.js", "r", "a.js", None, 1)], [])
+    assert fe_outputs._read_layers(asis) == ([], False)  # no backend layer: no endpoint, and the command warns
+    endpoint = Node("EP:GET /api/orders", "endpoint", "GET /api/orders", "be", "Api.java", 10)
+    other = [Node("T:a.B", "type", "B", "be", "B.java", 1, 5), Node("JOB:cron:nightly", "job", "nightly", "be", "c", 1)]
+    write_layer(asis, "backend", [*other, endpoint], [])
+    assert fe_outputs._read_layers(asis) == ([endpoint], True)
+
+
+def _csv_rows(path):
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.reader(handle))
+
+
+def test_extract_gives_the_endpoints_to_the_layer_and_writes_the_frontier_and_the_merged_graph(
+    make_backend_project, monkeypatch
+):
+    root, asis = make_backend_project, make_backend_project / "as-is"
+    nodes, edges = read_layer(asis, "backend")
+    endpoint = Node("EP:GET /api/orders", "endpoint", "GET /api/orders", "ba-back-end", "Api.java", 10)
+    write_layer(asis, "backend", [*nodes, endpoint], edges)
+    files = [
+        _read("fe/app.js", _lines("function load() {", "  fetch('/api/orders');", "  fetch('/api/none');", "}"), "ba-back-end"),
+        _read("fe/old.jsp", None, "ba-back-end"),  # not text
+        _read("fe/page.tsx", None, "ba-back-end", language=None),  # a language that is only inventoried
+    ]
+    monkeypatch.setattr(fe_outputs, "_read_perimeter", lambda *_arguments: files)
+    run = fe_outputs.extract(root)
+    assert not any("layer of the graph is missing" in warning for warning in run.warnings)
+    consumes = ["M:@ba-back-end/fe/app.js#load/0", "EP:GET /api/orders", "CONSUMES", "0.9", "@ba-back-end/fe/app.js#L2"]
+    assert _csv_rows(asis / "graph/layers/frontend.edges.csv")[1:] == [consumes]
+    assert (asis / "graph/layers/frontend.frontier.csv").read_bytes().decode("utf-8") == (
+        "node,reason,evidence\n"
+        "F:@ba-back-end/fe/old.jsp,partial-parse,@ba-back-end/fe/old.jsp#L1\n"
+        "F:@ba-back-end/fe/page.tsx,language-inventory-only:tsx,@ba-back-end/fe/page.tsx#L1\n"
+        "M:@ba-back-end/fe/app.js#load/0,unresolved-call,@ba-back-end/fe/app.js#L3\n"
+    )
+    # the merged graph holds the layer: the function, the endpoint it consumes (from the backend) and the edge
+    merged_nodes = {row[0] for row in _csv_rows(asis / "graph/nodes.csv")[1:]}
+    assert {"M:@ba-back-end/fe/app.js#load/0", "EP:GET /api/orders"} <= merged_nodes
+    assert consumes in _csv_rows(asis / "graph/edges.csv")
+    report = json.loads((asis / "fe/extraction-report.json").read_bytes())
+    assert (report["consumes"], report["unresolved_calls"], report["partial_parse"]) == (1, 1, {"not-utf8": 1})
+    assert report["language_inventory_only"] == {"tsx": 1} and report["edges"] == 1

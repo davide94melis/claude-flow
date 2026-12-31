@@ -11,14 +11,12 @@ import csv
 import io
 import json
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import pytest
 
 from phase4_helpers import (
-    FE_FILES, FIELDS, FRONTIER, GRAPHML, LAYER_FILES, NAVIGATION, REPORT, SCREENS, VALIDATION, WRITTEN,
-    as_is_snapshot, copy_project, extracted_copy, field_rows, navigation, report, run_cli, screens, text_of,
-    validation,
+    FIELDS, FRONTIER, GRAPHML, WRITTEN, as_is_snapshot, copy_project, extracted_copy, field_rows, navigation, report,
+    run_cli, screens, text_of, validation,
 )
 from sdlc_asis.graph import dangling_targets, read_layer
 from test_ctx_phase_outputs import CONTRACTS, missing_exits, undeclared_files
@@ -59,7 +57,7 @@ def test_extract_writes_the_layer_the_files_and_the_report(extract_output):
         "fe/webapp/clienti-admin.jsp", "fe/webapp/fatture.jsp", "fe/webapp/menu.jsp",
         "fe/webapp/ordine-dettaglio.jsp", "fe/webapp/ordini.jsp",
     ]
-    assert all(screen["states"] == [] and screen["error"] is None for screen in screens(root)["screens"])
+    assert all(screen["states"] == [] and screen["read_error"] is None for screen in screens(root)["screens"])
     assert len(navigation(root)["edges"]) == 11 and len(navigation(root)["screens"]) == 5
     assert len(ET.fromstring((root / GRAPHML).read_bytes()).findall(".//{*}edge")) == 11
     rows = field_rows(root)
@@ -73,6 +71,7 @@ def test_extract_writes_the_layer_the_files_and_the_report(extract_output):
     )
     assert done_report["edges"] == len(edges) == 11
     assert done_report["self_links"] == 9 and done_report["unresolved_calls"] == 0
+    assert done_report["unresolved_handlers"] == 0  # the six forms with an `onsubmit` find their function
     assert done_report["not_produced"] == ["as-is/fe/aria/", "as-is/fe/tokens.json"]
     assert done_report["runtime_layer"] == "not run: static analysis only"
     # nothing from the runtime half of the spec
@@ -123,6 +122,27 @@ def test_the_layer_has_no_dangling_target_and_a_screen_has_the_loc_of_its_file(e
     for node in screens_found:
         assert node.id == f"SC:@{node.repo}/{node.path}" and node.line == 1
         assert node.loc == loc_of_file[f"F:@{node.repo}/{node.path}"], node.id
+
+
+def test_the_merged_graph_holds_the_layer_and_the_manifest_the_engine(extracted4):
+    asis = extracted4 / "as-is"
+    layer_nodes, layer_edges = read_layer(asis, "frontend")
+    with (asis / "graph/nodes.csv").open(encoding="utf-8", newline="") as handle:
+        merged_nodes = {row["id"]: row for row in csv.DictReader(handle)}
+    with (asis / "graph/edges.csv").open(encoding="utf-8", newline="") as handle:
+        merged_edges = list(csv.DictReader(handle))
+    assert sum(1 for id_ in merged_nodes if id_.startswith("SC:@")) == 5
+    assert sum(1 for id_ in merged_nodes if id_.startswith("M:@")) == 27
+    assert {node.id for node in layer_nodes} <= set(merged_nodes)
+    assert all(merged_nodes[node.id]["kind"] == node.kind and merged_nodes[node.id]["path"] == node.path for node in layer_nodes)
+    navigates = [row for row in merged_edges if row["rel"] == "NAVIGATES"]
+    assert sorted((row["src"], row["dst"], row["evidence"]) for row in navigates) == sorted(
+        (edge.src, edge.dst, edge.evidence) for edge in layer_edges
+    )
+    assert len(navigates) == 11
+    assert any(row["id"].startswith("T:") for row in merged_nodes.values())  # the layers of the earlier phases stay
+    manifest = json.loads((asis / "manifest.json").read_bytes().decode("utf-8"))
+    assert manifest["extractor_versions"]["frontend-static"] == "1.0"
 
 
 def test_extract_records_the_engine_in_the_manifest_with_one_refresh(post_phase3_project, tmp_path, monkeypatch):
@@ -257,7 +277,6 @@ def test_the_entry_of_frontend_is_what_the_command_needs_and_exists(extracted4):
         "as-is/graph/layers/scan.nodes.csv", "as-is/graph/layers/scan.edges.csv",
     ]
     assert all((extracted4 / path).is_file() for path in entry)
-    assert CONTRACTS["frontend"]["commands"] == ["validate"]  # the skill cites the commands: Task 7 changes them
 
 
 def test_validate_is_ok_after_the_extract(extracted4):
@@ -273,9 +292,3 @@ def test_the_fields_of_fatture_have_one_row_per_form_and_field(extracted4):
     assert len({(row["form"], row["field"]) for row in rows}) == len(rows)
     parsed = list(csv.reader(io.StringIO(text_of(extracted4 / FIELDS), newline="")))
     assert len(parsed) == len(field_rows(extracted4)) + 1
-
-
-def test_the_named_files_are_the_ones_of_the_contract_and_of_the_helpers():
-    assert set(FE_FILES) == {SCREENS, NAVIGATION, GRAPHML, FIELDS, VALIDATION, REPORT}
-    assert set(LAYER_FILES) | set(FE_FILES) | {"as-is/graph/nodes.csv", "as-is/graph/edges.csv"} == set(WRITTEN)
-    assert len(WRITTEN) == 11 and Path(WRITTEN[0]).name == "frontend.nodes.csv"

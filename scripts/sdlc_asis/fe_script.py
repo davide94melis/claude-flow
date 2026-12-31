@@ -38,9 +38,10 @@ functions with the same name and arity are the same id: the first one stays.
 What a constant is. A top-level ``var|let|const NAME = <literal>`` where the literal is a number (decimal,
 hexadecimal, with a sign) or a string; booleans, ``null`` and every other expression are not constants. A
 declaration list (``var a = 1, b = "x";``) is read declarator by declarator. ``Function.constants_used`` holds
-the constants of THIS script that the body names (a parameter with the same name hides the constant).
-``Function.identifiers`` holds every name that the body reads (not after a dot, not a keyword, not a parameter),
-so that a caller resolves a constant that another script of the page declares: the intersection of the
+the constants of THIS script that the body names (a parameter, or a name that the body declares, hides the constant).
+``Function.identifiers`` holds every name that the body reads (not after a dot, not a keyword, not a parameter, not a
+name that the body declares: a ``var``, ``let`` or ``const``, the parameter of a ``catch``, a nested function and its
+parameters), so that a caller resolves a constant that another script of the page declares: the intersection of the
 identifiers with the constants of all the scripts of the page.
 
 What a call is. ``Function.calls`` holds the names called as ``name(...)`` (not ``obj.name(...)``, not a
@@ -59,8 +60,9 @@ is not a node, and the constants after a declarator without a value (``var a, b 
 character that is not ASCII (``function été()``) is not read; a regular expression after ``)`` is read as a
 division, and a regular expression inside a ``${ }`` of a template is not recognised; ``.open`` is an HTTP call
 only when its first argument is an HTTP method or its receiver is named like an ``XMLHttpRequest``; a function
-of the script called ``fetch`` counts as an HTTP call; a ``var`` inside a function with the name of a constant
-counts as a use of the constant; a ``<method>`` given by a variable gives ``None``.
+of the script called ``fetch`` counts as an HTTP call; a name is hidden in the whole function once the body declares it
+anywhere (a ``let`` in a nested block hides it outside the block too), and a destructuring declaration or the
+parameter of an arrow function hides nothing; a ``<method>`` given by a variable gives ``None``.
 """
 from __future__ import annotations
 
@@ -115,6 +117,9 @@ _ASSIGNED = re.compile(
 )
 _DECLARATION = re.compile(r"(?<![\w$.])(?:var|let|const)\s+")
 _DECLARATOR = re.compile(rf"\s*(?P<name>{_NAME})\s*=")
+_LOCAL_DECLARATOR = re.compile(rf"\s*(?P<name>{_NAME})")  # a name that a body declares, with or without a value
+_CATCH = re.compile(rf"(?<![\w$.])catch\s*\(\s*(?P<name>{_NAME})")
+_NESTED_FUNCTION = re.compile(rf"(?<![\w$.])function\b\s*\*?\s*(?P<name>{_NAME})?\s*\(")
 _SPACE = re.compile(r"\s*")
 _EXPRESSION_BEFORE = frozenset("=,:?&|+-*/%<>~^!")
 # A JSP element that read_page turned into spaces (only in a script that comes from a page): four blanks or more
@@ -555,6 +560,32 @@ def _constants(src: _Source) -> list[Constant]:
     return found_constants
 
 
+def _declared_names(src: _Source, begin: int, end: int) -> set[str]:
+    """The names that the body between ``begin`` and ``end`` declares itself: every declarator of a ``var``, ``let`` or
+    ``const`` (a list, a loop head, with or without a value), the parameter of a ``catch``, a nested function and the
+    parameters of the nested functions. They hide a constant of the same name; a destructuring declaration
+    (``var {a} = o``) declares nothing here."""
+    names: set[str] = set()
+    for declaration in _DECLARATION.finditer(src.clean, begin, end):
+        pos = declaration.end()
+        while True:
+            head = _LOCAL_DECLARATOR.match(src.clean, pos, end)
+            if head is None:
+                break
+            names.add(head.group("name"))
+            after = _SPACE.match(src.clean, head.end()).end()
+            stop = _value_end(src, after + 1) if src.clean[after : after + 1] == "=" else after
+            if stop >= end or src.clean[stop] != ",":
+                break
+            pos = stop + 1
+    names.update(found.group("name") for found in _CATCH.finditer(src.clean, begin, end))
+    for found in _NESTED_FUNCTION.finditer(src.clean, begin, end):
+        if found.group("name"):
+            names.add(found.group("name"))
+        names |= _arity(src, found.end() - 1)[1]
+    return names
+
+
 def _collapse(text: str) -> str:
     return " ".join(text.split())
 
@@ -571,7 +602,8 @@ def _function(src: _Source, header: _Header, body: tuple[int, int], constants: f
         Condition(_collapse(src.text[found.end() : src.close_of[found.end() - 1]]), src.lines.line_at(found.start()))
         for found in _IF.finditer(src.clean, brace, close)
     )
-    named = {found.group() for found in _IDENTIFIER.finditer(src.clean, brace, close)} - _KEYWORDS - parameters
+    read = {found.group() for found in _IDENTIFIER.finditer(src.clean, brace, close)}
+    named = read - _KEYWORDS - parameters - _declared_names(src, brace, close)
     return Function(
         header.name,
         arity,

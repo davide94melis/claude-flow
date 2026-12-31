@@ -85,8 +85,12 @@ __all__ = [
 PAGE_LANGUAGES = ("jsp", "html")
 SCRIPT_LANGUAGE = "javascript"
 # The extensions of frontend files that the engine cannot read and that the inventory gives language ``None``
-# (DP04b-2); the language ``typescript`` of the inventory is the other case.
-FRONTEND_ONLY_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue", ".mjs", ".cjs", ".jspf", ".tag", ".htm", ".xhtml"})
+# (DP04b-2, with the views of other engines: ``.jspx``, ``.tagx``, ``.ftl``, ``.vm``, ``.ejs``, ``.php``, ``.aspx``);
+# the language ``typescript`` of the inventory is the other case.
+FRONTEND_ONLY_EXTENSIONS = frozenset({
+    ".jsx", ".tsx", ".vue", ".mjs", ".cjs", ".jspf", ".tag", ".htm", ".xhtml",
+    ".jspx", ".tagx", ".ftl", ".vm", ".ejs", ".php", ".aspx",
+})  # fmt: skip
 # A link to one of these is not navigation and not a call (DP04b-4).
 STATIC_EXTENSIONS = frozenset({".css", ".png", ".jpg", ".gif", ".svg", ".ico", ".pdf"})
 

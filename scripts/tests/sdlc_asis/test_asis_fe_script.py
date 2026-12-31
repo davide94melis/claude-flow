@@ -567,6 +567,30 @@ def test_identifiers_let_the_caller_resolve_constants_of_other_scripts():
     assert {constant.name for constant in shared.constants} & set(check.identifiers) == {"LIMITE"}
 
 
+def test_a_name_that_the_body_declares_is_not_a_use_of_the_constant_of_the_same_name():
+    script = read_script(
+        "var MAX = 10;\nvar LIMIT = 5;\nvar STEP = 2;\nvar NAME = 'n';\nvar TOP = 1;\nvar EACH = 7;\nvar OTHER = 8;\n"
+        "function check(f) {\n"
+        "    var MAX = parseInt(f.limit.value, 10);\n"  # a local of the same name as a constant
+        "    if (f.qta.value > MAX) { return false; }\n"
+        "    for (var i = 0, LIMIT = 3; i < LIMIT; i++) { step(i); }\n"  # a declaration list, in a loop head
+        "    let a, STEP = 4;\n"  # a name without a value, then one with a value
+        "    try { run(); } catch (NAME) { return NAME; }\n"  # the parameter of a catch
+        "    function TOP() { return 1; }\n"  # a function declared inside
+        "    return a + STEP + TOP() + list.map(function (EACH) { return EACH + OTHER; });\n"
+        "}\n"
+        "function use() { return MAX + LIMIT + STEP + NAME + TOP; }\n"  # the same names, never declared there
+        "function late(n) { var n = MAX; return n + MAX; }\n"  # the parameter and the local are one name
+    )
+    check, use, late = (_function(script, name) for name in ("check", "use", "late"))
+    # MAX, LIMIT, STEP, NAME, TOP and EACH are names of the function itself; OTHER is the constant it reads
+    assert check.constants_used == ("OTHER",)
+    assert check.identifiers == ("OTHER", "list", "parseInt", "run", "step")
+    assert use.constants_used == ("LIMIT", "MAX", "NAME", "STEP", "TOP")
+    assert late.constants_used == ("MAX",) and late.identifiers == ("MAX",)
+    assert script.constants[0] == Constant("MAX", 10, 1)  # the constant itself is still a constant of the script
+
+
 def test_a_template_closed_by_the_last_character_is_closed():
     read_script("var t = `abc`")
     read_script("var t = `a${`b`}c`")
