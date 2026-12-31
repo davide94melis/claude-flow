@@ -5,7 +5,8 @@
   "slash": "/sdlc-asis-frontend",
   "label": "fase 4 as-is",
   "commands": [
-    "validate"
+    "validate",
+    "frontend-extract"
   ],
   "work_dir": "as-is/.work/frontend/",
   "entry": [
