@@ -2,19 +2,30 @@
 
 ``read_script(text, first_line)`` turns the text of one script (a ``.js`` file, or the body of an inline
 ``<script>``) into a :class:`Script`: the top-level functions with their arity, lines, conditions, calls and
-constants, the top-level constants, and the HTTP calls of the client. It is a pure function: it reads no file
+identifiers, the top-level constants, and the HTTP calls of the client. It is a pure function: it reads no file
 and writes nothing. ``handler_function(attribute)`` gives the function that the text of an inline handler
 (``onsubmit="return f(this)"``) calls.
 
-How it reads. The reader first blanks comments, string literals, template literals and regular expression
-literals, with the same length and the same line breaks as the text (so an offset or a line found in the blanked
-text is valid in the text), and then matches brackets and finds the declarations on the blanked text. It does
-NOT lean on ``lexing.mask(text, "javascript")``, for two reasons: that mask does not know regular expression
-literals (a quote or a ``//`` inside one blanks the rest of the line, and a ``{`` or ``)`` inside one is left
-visible, so a brace count is wrong), and it ends an unterminated string at the end of its line without a word,
-which would lose code in silence (invariant 7). The tokenizer here is the one of ``lexing`` plus two things: a
-``/`` after one of ``( , = : [ ! & | ? { } ;`` or after ``return`` (and a few other keywords) opens a regular
-expression, and a literal or a comment that is not closed raises :class:`ScriptParseError`.
+How it reads. The reader first blanks comments and literals, with the same length and the same line breaks as
+the text (so an offset or a line found in the blanked text is valid in the text), and then matches brackets and
+finds the declarations on the blanked text. A comment becomes spaces. A string, a template and a regular
+expression become runs of a placeholder character (NUL): a literal is not white space, so a declaration
+that follows one without a ``;`` (``var S = "x"`` and a ``function`` on the next line) is a declaration, not the
+value of ``S``. The text is read as ``lexing.mask(text, "javascript")`` reads it (same rules for comments,
+strings and templates; a template is delimited by ``lexing._template_end``; a test compares the two), with two
+differences, which are why ``mask`` alone is not enough: it does not know regular expression literals (a quote
+or a ``//`` inside one blanks the rest of the line, and a ``{`` or ``)`` inside one stays visible and spoils the
+bracket count), and it ends an unterminated string at the end of its line without a word, which would lose code
+in silence (invariant 7). Here a ``/`` opens a regular expression after one of ``( , = : [ ! & | ? { } ;``, after
+an operator (``+ - * % < > ~ ^``, but not after a postfix ``++`` or ``--``), at the start of the text, and after
+one of the words ``return typeof case throw in of else do void delete new instanceof yield await``; anywhere
+else it divides. A string, a template or a block comment that is not closed raises :class:`ScriptParseError`.
+
+A JSP element that ``read_page`` blanked. An inline script reaches this reader with every ``<% %>`` element
+turned into spaces, which cannot be told from white space. Two rules stand for what was there: a run of four
+blanks or more at the end of a line, after ``=`` or another operator, is a missing value (``var ctx = <element>``
+followed by a ``function`` is not an assignment of the function to ``ctx``); a string that holds ``<%`` or a run
+of four blanks is not a literal (its value is unknown), so it is not a constant and it is not an url.
 
 What is a node. A top-level function is ``function f(...) { }`` (also ``async`` and generators) or
 ``var|let|const f = function [name](...) { }``; "top level" means outside every ``(...)``, ``[...]`` and
@@ -25,19 +36,27 @@ functions with the same name and arity are the same id: the first one stays.
 What a constant is. A top-level ``var|let|const NAME = <literal>`` where the literal is a number (decimal,
 hexadecimal, with a sign) or a string; booleans, ``null`` and every other expression are not constants. A
 declaration list (``var a = 1, b = "x";``) is read declarator by declarator. ``Function.constants_used`` holds
-the constants of THIS script that the body names (a parameter with the same name hides the constant): resolving
-a constant across the scripts of one page is the job of the caller.
+the constants of THIS script that the body names (a parameter with the same name hides the constant).
+``Function.identifiers`` holds every name that the body reads (not after a dot, not a keyword, not a parameter),
+so that a caller resolves a constant that another script of the page declares: the intersection of the
+identifiers with the constants of all the scripts of the page.
 
 What a call is. ``Function.calls`` holds the names called as ``name(...)`` (not ``obj.name(...)``, not a
 keyword, not the declaration of a nested function). ``Function.conditions`` holds the text of every ``if (...)``
 (``else if`` included) with the line of its ``if``, spaces collapsed. The HTTP calls are ``fetch(...)``,
 ``<xhr>.open(<method>, <url>)`` and ``$.ajax``, ``$.get``, ``$.post``, ``$.getJSON`` (also ``jQuery.``); the url
-and the method are read when they are literals and are ``None`` otherwise. ``window.open(url, ...)`` is not one.
+and the method are read when they are literals and are ``None`` otherwise; a key of an options object
+(``method``, ``type``, ``url``) is looked for among its own members, never in an object nested in it.
+``window.open(url, ...)`` is not an HTTP call. ``HttpCall.function`` and ``HttpCall.arity`` are the id of the
+function that holds the call.
 
-Known limits: an arrow function is not a node; a regular expression after ``)`` is read as a division; a
-regular expression inside a ``${ }`` of a template is not recognised; ``.open`` is an HTTP call only when its
-first argument is an HTTP method or its receiver is named like an ``XMLHttpRequest``; a ``<method>`` given by a
-variable gives ``None``.
+Known limits: an arrow function is not a node; a function in a declaration list (``var a = 1, f = function () {}``)
+is not a node, and the constants after a declarator without a value (``var a, b = 1``) are lost; a name with a
+character that is not ASCII (``function été()``) is not read; a regular expression after ``)`` is read as a
+division, and a regular expression inside a ``${ }`` of a template is not recognised; ``.open`` is an HTTP call
+only when its first argument is an HTTP method or its receiver is named like an ``XMLHttpRequest``; a function
+of the script called ``fetch`` counts as an HTTP call; a ``var`` inside a function with the name of a constant
+counts as a use of the constant; a ``<method>`` given by a variable gives ``None``.
 """
 from __future__ import annotations
 
@@ -46,6 +65,8 @@ import html
 import math
 import re
 from dataclasses import dataclass
+
+from .lexing import _template_end
 
 __all__ = [
     "Condition",
@@ -59,7 +80,9 @@ __all__ = [
 ]
 
 _NOT_A_BREAK = re.compile(r"[^\n]")
-_LITERAL = "\x00"  # what stands before the cursor when the last token was a string or a regular expression
+# In the blanked text a literal is a run of this character: not white space, not a word character, not an operator.
+_PLACEHOLDER = "\x00"
+_OPERAND = "\x01"  # what stands before the cursor when the last token was a literal: a `/` after it divides
 
 # The opener of a comment or of a literal. `/` alone may be a division or the start of a regular expression.
 _OPENER = re.compile(r"//[^\n]*|/\*|[\"'`]|/")
@@ -67,11 +90,6 @@ _STRING = {
     '"': re.compile(r'"(?:\\(?:\r\n|.)|[^"\\\n])*"', re.DOTALL),
     "'": re.compile(r"'(?:\\(?:\r\n|.)|[^'\\\n])*'", re.DOTALL),
 }
-_TEMPLATE_TEXT = re.compile(r"\\.?|`|\$\{", re.DOTALL)
-_TEMPLATE_CODE = re.compile(
-    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|(?P<tpl>`)|(?P<open>\{)|(?P<close>\})",
-    re.DOTALL,
-)
 _TRAILING_WORD = re.compile(r"[\w$]+$")
 
 # A `/` after one of these characters, or after one of these words, opens a regular expression. The arithmetic and
@@ -88,12 +106,16 @@ _OPENING = {")": "(", "]": "[", "}": "{"}
 _NAME = r"[A-Za-z_$][\w$]*"
 _FUNCTION = re.compile(rf"(?<![\w$.])(?:async\s+)?function\b\s*\*?\s*(?P<name>{_NAME})\s*\(")
 _ASSIGNED = re.compile(
-    rf"(?<![\w$.])(?:var|let|const)\s+(?P<name>{_NAME})\s*=\s*(?:async\s+)?function\b\s*\*?\s*(?:{_NAME})?\s*\("
+    rf"(?<![\w$.])(?:var|let|const)\s+(?P<name>{_NAME})\s*=(?P<gap>\s*)"
+    rf"(?:async\s+)?function\b\s*\*?\s*(?:{_NAME})?\s*\("
 )
 _DECLARATION = re.compile(r"(?<![\w$.])(?:var|let|const)\s+")
 _DECLARATOR = re.compile(rf"\s*(?P<name>{_NAME})\s*=")
 _SPACE = re.compile(r"\s*")
 _EXPRESSION_BEFORE = frozenset("=,:?&|+-*/%<>~^!")
+# A JSP element that read_page turned into spaces: four blanks or more before a line break, after an operator.
+_SWITCHED_OFF = re.compile(r"[ \t]{4,}\n")
+_BLANK_RUN = re.compile(r" {4,}")
 
 _IF = re.compile(r"(?<![\w$.])if\s*\(")
 _CALL = re.compile(rf"(?<![\w$.])(?:function\b\s*\*?\s*(?:{_NAME})?|(?P<name>{_NAME}))\s*\(")
@@ -104,6 +126,14 @@ _NOT_A_CALL = frozenset(
         "throw", "in", "of", "new", "await", "yield", "else", "do", "instanceof",
     }
 )  # fmt: skip
+_KEYWORDS = _NOT_A_CALL | frozenset(
+    {
+        "var", "let", "const", "break", "continue", "default", "try", "finally", "class", "extends", "super",
+        "import", "export", "debugger", "this", "null", "true", "false",
+    }
+)  # fmt: skip
+# The dialogs of the browser: a handler that calls one of them and then a validator is the validator's.
+_BROWSER_DIALOGS = frozenset({"confirm", "alert", "prompt"})
 
 _FETCH = re.compile(r"(?<![\w$.])(?:window\s*\.\s*)?fetch\s*\(")
 _OPEN = re.compile(rf"(?<![\w$])(?P<receiver>{_NAME})\s*\.\s*open\s*\(")
@@ -111,9 +141,10 @@ _JQUERY = re.compile(r"(?<![\w$.])(?:\$|jQuery)\s*\.\s*(?P<verb>ajax|getJSON|get
 _METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 _XHR_LIKE = re.compile(r"xhr|xmlhttp|request|req|http|ajax", re.IGNORECASE)
 _NOT_AN_XHR = frozenset({"window", "document", "top", "parent", "self", "this", "opener"})
-_METHOD_KEY = re.compile(r"""(?<![\w$.])["']?method["']?\s*:\s*""")
-_TYPE_KEY = re.compile(r"""(?<![\w$.])["']?(?:type|method)["']?\s*:\s*""")
-_URL_KEY = re.compile(r"""(?<![\w$.])["']?url["']?\s*:\s*""")
+_MEMBER = re.compile(r"""\s*(?:"([\w$]+)"|'([\w$]+)'|([\w$]+))\s*:\s*""")
+_METHOD_KEYS = frozenset({"method"})
+_TYPE_KEYS = frozenset({"type", "method"})
+_URL_KEYS = frozenset({"url"})
 
 _INTEGER = re.compile(r"[+-]?\d+")
 _HEXADECIMAL = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]+)")
@@ -147,7 +178,12 @@ class Condition:
 
 @dataclass(frozen=True)
 class Function:
-    """A top-level function. ``calls`` and ``constants_used`` are sorted tuples of distinct names."""
+    """A top-level function. ``calls``, ``constants_used`` and ``identifiers`` are sorted tuples of distinct names.
+
+    ``constants_used`` holds the constants of the SAME script that the body names. ``identifiers`` holds every
+    name that the body reads, so that a caller can resolve a constant declared in ANOTHER script of the page: the
+    names after a dot (``obj.name``), the keywords and the parameters are not in it.
+    """
 
     name: str
     arity: int
@@ -156,19 +192,23 @@ class Function:
     calls: tuple[str, ...]
     conditions: tuple[Condition, ...]
     constants_used: tuple[str, ...]
+    identifiers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class HttpCall:
     """A call to the server; ``method`` and ``url`` are ``None`` when they are not literals.
 
-    ``function`` is the name of the top-level function that holds the call, ``None`` at the top level.
+    ``function`` and ``arity`` are the name and the arity of the top-level function that holds the call (together
+    they are the id of its node), both ``None`` at the top level. A call inside a duplicate that ``read_script``
+    dropped (same name and arity as an earlier function) stays, on the id of the function that survived.
     """
 
     method: str | None
     url: str | None
     line: int
     function: str | None
+    arity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -192,41 +232,9 @@ class _Lines:
         return self._first + bisect.bisect_right(self._starts, offset) - 1
 
 
-def _blank(text: str) -> str:
-    return _NOT_A_BREAK.sub(" ", text)
-
-
-def _template_end(text: str, pos: int) -> int:
-    """The offset after the template literal whose text starts at ``pos``; ``-1`` if it is not closed.
-
-    Iterative, with a stack: ``None`` is template text, an integer is the brace depth inside a ``${ }``.
-    """
-    stack: list[int | None] = [None]
-    while stack:
-        if stack[-1] is None:
-            found = _TEMPLATE_TEXT.search(text, pos)
-            if found is None:
-                return -1
-            pos = found.end()
-            if found.group() == "`":
-                stack.pop()
-            elif found.group() == "${":
-                stack.append(0)
-            continue
-        found = _TEMPLATE_CODE.search(text, pos)
-        if found is None:
-            return -1
-        pos = found.end()
-        if found.lastgroup == "tpl":
-            stack.append(None)
-        elif found.lastgroup == "open":
-            stack[-1] += 1
-        elif found.lastgroup == "close":
-            if stack[-1] == 0:
-                stack.pop()
-            else:
-                stack[-1] -= 1
-    return pos
+def _blank(text: str, fill: str = " ") -> str:
+    """``text`` with every character but the line breaks replaced by ``fill``."""
+    return _NOT_A_BREAK.sub(fill, text)
 
 
 def _regex_end(text: str, start: int) -> int:
@@ -271,11 +279,18 @@ def _regex_allowed(previous: str) -> bool:
 
 
 def _clean(text: str, lines: _Lines) -> str:
-    """``text`` with comments, strings, templates and regular expressions blanked; the same length and lines."""
+    """``text`` with comments, strings, templates and regular expressions blanked; the same length and lines.
+
+    A comment becomes spaces. A literal (a string, a template, a regular expression) becomes ``_PLACEHOLDER``
+    characters: it is not white space, so a literal is never mistaken for the gap between two tokens.
+    """
     pieces: list[str] = []
     copied = 0  # text[:copied] is in `pieces`
     scan = 0
     previous = ""  # the last significant token before the cursor
+    # `_template_end` answers `len(text)` for a template that is not closed, and for one that the last character
+    # closes: the line break of the sentinel tells them apart (a closed template ends inside `text`).
+    sentinel = text + "\n"
     while True:
         found = _OPENER.search(text, scan)
         if found is None:
@@ -299,8 +314,8 @@ def _clean(text: str, lines: _Lines) -> str:
                 scan = start + 1
                 continue
         elif opener == "`":
-            end = _template_end(text, start + 1)
-            if end < 0:
+            end = _template_end(sentinel, start + 1)
+            if end > len(text):
                 raise ScriptParseError(f"unterminated template literal at line {lines.line_at(start)}")
         else:
             string = _STRING[opener].match(text, start)
@@ -308,9 +323,9 @@ def _clean(text: str, lines: _Lines) -> str:
                 raise ScriptParseError(f"unterminated string at line {lines.line_at(start)}")
             end = string.end()
         if literal:
-            previous = _LITERAL
+            previous = _OPERAND
         pieces.append(text[copied:start])
-        pieces.append(_blank(text[start:end]))
+        pieces.append(_blank(text[start:end], _PLACEHOLDER if literal else " "))
         copied = scan = end
 
 
@@ -380,7 +395,11 @@ class _Source:
         pos = offset - 1
         while pos >= 0 and self.clean[pos].isspace():
             pos -= 1
-        return pos >= 0 and self.clean[pos] in _EXPRESSION_BEFORE
+        return pos >= 0 and self.clean[pos] in _EXPRESSION_BEFORE and not self.switched_off(pos + 1, offset)
+
+    def switched_off(self, start: int, end: int) -> bool:
+        """``True`` if ``text[start:end]`` ends a line with a run of blanks: a JSP element that was blanked there."""
+        return _SWITCHED_OFF.search(self.text, start, end) is not None
 
     def args(self, open_at: int) -> list[tuple[int, int]]:
         """The ``(start, end)`` of each argument of the call whose ``(`` is at ``open_at``."""
@@ -401,32 +420,43 @@ class _Source:
         return spans
 
     def literal(self, start: int, end: int) -> str | None:
-        """The value of ``text[start:end]`` if it is exactly one string literal (a template without ``${``)."""
-        if self.clean[start:end].strip():
+        """The value of ``text[start:end]`` if it is exactly one string literal (a template without ``${``).
+
+        Comments around the literal do not matter. A string with a ``<%`` in it, or with a run of four blanks or
+        more (a JSP element that ``read_page`` turned into spaces), is not a literal: its value is not known.
+        """
+        part = self.clean[start:end]
+        inner = part.strip()
+        if not inner or inner.strip(_PLACEHOLDER):  # nothing, or something else than one literal
             return None
-        raw = self.text[start:end].strip()
-        if len(raw) < 2 or raw[0] != raw[-1]:
+        first = start + len(part) - len(part.lstrip())
+        raw = self.text[first : first + len(inner)]
+        if len(raw) < 2 or raw[0] != raw[-1] or "<%" in raw or _BLANK_RUN.search(raw):
             return None
         if raw[0] in _STRING:
             return _unescape(raw[1:-1]) if _STRING[raw[0]].fullmatch(raw) else None
-        if raw[0] == "`" and "${" not in raw and _template_end(raw, 1) == len(raw):
+        # a template: closed by its last character (the sentinel line break tells it from one that is not closed)
+        if raw[0] == "`" and "${" not in raw and _template_end(raw + "\n", 1) == len(raw):
             return _unescape(raw[1:-1])
         return None
 
     def is_object(self, span: tuple[int, int]) -> bool:
         return self.clean[span[0] : span[1]].strip().startswith("{")
 
-    def property(self, span: tuple[int, int], key: re.Pattern[str]) -> tuple[bool, str | None]:
-        """``(key found, its value)`` in the object literal at ``span``; the value is ``None`` unless a literal."""
-        found = key.search(self.text, *span)
-        if found is None:
+    def object_property(self, span: tuple[int, int], keys: frozenset[str]) -> tuple[bool, str | None]:
+        """``(a key of keys is there, its value)`` among the members of the object literal at ``span``.
+
+        Only the members of the object itself are read, never those of an object nested in it. The value is
+        ``None`` unless it is a string literal.
+        """
+        if not self.is_object(span):
             return False, None
-        quote = self.text[found.end() : found.end() + 1]
-        if quote in _STRING:
-            string = _STRING[quote].match(self.text, found.end(), span[1])
-            if string is not None and self.text[string.end() : span[1]].lstrip()[:1] in ("", ",", "}"):
-                return True, _unescape(string.group()[1:-1])
-        return True, None
+        part = self.clean[span[0] : span[1]]
+        for begin, end in self.args(span[0] + len(part) - len(part.lstrip())):
+            head = _MEMBER.match(self.text, begin, end)
+            if head is not None and (head.group(1) or head.group(2) or head.group(3)) in keys:
+                return True, self.literal(head.end(), end)
+        return False, None
 
 
 # -- declarations ------------------------------------------------------------------------------------------------
@@ -446,7 +476,7 @@ def _headers(src: _Source) -> list[_Header]:
         if src.at_top(found.start()) and not src.after_operator(found.start()):
             headers.append(_Header(found.group("name"), found.start(), found.end() - 1))
     for found in _ASSIGNED.finditer(src.clean):
-        if src.at_top(found.start()):
+        if src.at_top(found.start()) and not src.switched_off(*found.span("gap")):
             headers.append(_Header(found.group("name"), found.start(), found.end() - 1))
     return sorted(headers, key=lambda header: header.start)
 
@@ -485,11 +515,15 @@ def _constants(src: _Source) -> list[Constant]:
             head = _DECLARATOR.match(src.clean, pos)
             if head is None:
                 break
-            begin = _SPACE.match(src.text, head.end()).end()  # in the text: in `clean` a string is blank
-            end = _value_end(src, begin)
-            value: int | float | str | None = src.literal(begin, end)
-            if value is None:
-                value = _number(src.clean[begin:end].strip())
+            begin = _SPACE.match(src.text, head.end()).end()  # in the text, to find a string that opens the value
+            value: int | float | str | None = None
+            if src.switched_off(head.end(), begin):  # `var x = <element>`: the value is not there
+                end = head.end()
+            else:
+                end = _value_end(src, begin)
+                value = src.literal(begin, end)
+                if value is None:
+                    value = _number(src.clean[begin:end].strip())
             if value is not None:
                 found_constants.append(Constant(head.group("name"), value, src.lines.line_at(head.start("name"))))
             if end >= len(src.clean) or src.clean[end] != ",":
@@ -514,8 +548,7 @@ def _function(src: _Source, header: _Header, body: tuple[int, int], constants: f
         Condition(_collapse(src.text[found.end() : src.close_of[found.end() - 1]]), src.lines.line_at(found.start()))
         for found in _IF.finditer(src.clean, brace, close)
     )
-    named = {found.group() for found in _IDENTIFIER.finditer(src.clean, brace, close)}
-    used = (named & constants) - parameters
+    named = {found.group() for found in _IDENTIFIER.finditer(src.clean, brace, close)} - _KEYWORDS - parameters
     return Function(
         header.name,
         arity,
@@ -523,7 +556,8 @@ def _function(src: _Source, header: _Header, body: tuple[int, int], constants: f
         src.lines.line_at(close),
         tuple(sorted(calls)),
         conditions,
-        tuple(sorted(used)),
+        tuple(sorted(named & constants)),
+        tuple(sorted(named)),
     )
 
 
@@ -547,7 +581,7 @@ def _fetch(src: _Source, open_at: int) -> tuple[str | None, str | None]:
     url = src.literal(*args[0]) if args else None
     if len(args) < 2:
         return "GET", url
-    found, value = src.property(args[1], _METHOD_KEY)
+    found, value = src.object_property(args[1], _METHOD_KEYS)
     if found:
         return _verb(value), url
     return ("GET" if src.is_object(args[1]) else None), url
@@ -559,14 +593,14 @@ def _jquery(src: _Source, verb: str, open_at: int) -> tuple[str | None, str | No
     if args and not src.is_object(args[0]):
         url = src.literal(*args[0])
     else:
-        url = src.property(options, _URL_KEY)[1] if options is not None else None
+        url = src.object_property(options, _URL_KEYS)[1] if options is not None else None
     if verb in ("get", "getJSON"):
         return "GET", url
     if verb == "post":
         return "POST", url
     if options is None:
         return ("GET" if len(args) < 2 else None), url
-    found, value = src.property(options, _TYPE_KEY)
+    found, value = src.object_property(options, _TYPE_KEYS)
     return (_verb(value) if found else "GET"), url
 
 
@@ -605,13 +639,13 @@ def read_script(text: str, first_line: int = 1) -> Script:
     src = _Source(text.replace("\r\n", "\n").replace("\r", "\n"), first_line)
     constants = _constants(src)
     names = frozenset(constant.name for constant in constants)
-    spans: list[tuple[int, int, str]] = []  # (offset of the declaration, offset of the closing brace, name)
+    spans: list[tuple[int, int, str, int]] = []  # (offset of the declaration, of the closing brace, name, arity)
     functions: list[Function] = []
     seen: set[tuple[str, int]] = set()
     for header in _headers(src):
         body = _body_of(src, header)
-        spans.append((header.start, body[1], header.name))
         function = _function(src, header, body, names)
+        spans.append((header.start, body[1], header.name, function.arity))
         if (function.name, function.arity) not in seen:
             seen.add((function.name, function.arity))
             functions.append(function)
@@ -619,18 +653,25 @@ def read_script(text: str, first_line: int = 1) -> Script:
     http_calls: list[HttpCall] = []
     for offset, method, url in _http_calls(src):
         index = bisect.bisect_right(starts, offset) - 1
-        holder = spans[index][2] if index >= 0 and offset < spans[index][1] else None
-        http_calls.append(HttpCall(method, url, src.lines.line_at(offset), holder))
+        inside = index >= 0 and offset < spans[index][1]
+        holder = spans[index][2:] if inside else (None, None)
+        http_calls.append(HttpCall(method, url, src.lines.line_at(offset), *holder))
     return Script(tuple(functions), tuple(constants), tuple(http_calls))
 
 
-def handler_function(attribute: str) -> str | None:
+def handler_function(attribute: str | None) -> str | None:
     """The name of the first function that the text of an inline handler calls, or ``None``.
 
     ``return controllaOrdine(this)`` gives ``controllaOrdine``. The text is the raw attribute: a JSP element
     in it is ignored, an HTML entity is decoded, a string may hold escaped quotes (``'l\\'ordine'``). A method
-    call (``this.form.check()``) is not a function of the script; a text that does not read gives ``None``.
+    call (``this.form.check()``) is not a function of the script, and neither are the dialogs of the browser
+    (``confirm``, ``alert``, ``prompt``): ``if (!confirm('x')) return false; return controllaOrdine(this);`` gives
+    ``controllaOrdine``. ``None`` means no function: no attribute, no call (``return false``), only dialogs, or a
+    text that does not read (an unterminated string); a caller that must tell them apart counts a non-empty
+    attribute that gives ``None`` and is not a plain ``return false`` as unreadable.
     """
+    if not attribute:
+        return None
     text = html.unescape(_JSP_ELEMENT.sub(lambda found: _blank(found.group()), attribute))
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
@@ -639,6 +680,6 @@ def handler_function(attribute: str) -> str | None:
         return None
     for found in _CALL.finditer(clean):
         name = found.group("name")
-        if name and name not in _NOT_A_CALL:
+        if name and name not in _NOT_A_CALL and name not in _BROWSER_DIALOGS:
             return name
     return None

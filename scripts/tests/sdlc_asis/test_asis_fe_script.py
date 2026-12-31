@@ -7,10 +7,12 @@ then read the two scripts of the demo, in read-only mode.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from sdlc_asis import fe_script
 from sdlc_asis.fe_markup import read_page
 from sdlc_asis.fe_script import (
     Condition,
@@ -22,6 +24,7 @@ from sdlc_asis.fe_script import (
     handler_function,
     read_script,
 )
+from sdlc_asis.lexing import mask
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 JS = PLUGIN_ROOT / "examples" / "ordini-fatturazione-brownfield" / "code" / "fe" / "webapp" / "js"
@@ -78,7 +81,7 @@ def test_first_line_shifts_every_line_number():
     assert script.constants == (Constant("N", 7, 40),)
     assert _signatures(script) == [("f", 1, 41, 45)]
     assert script.functions[0].conditions == (Condition("a > N", 42),)
-    assert script.http_calls == (HttpCall("GET", "/x", 43, "f"),)
+    assert script.http_calls == (HttpCall("GET", "/x", 43, "f", 1),)
     assert read_script(text) == read_script(text, 1)
 
 
@@ -212,21 +215,21 @@ def test_http_calls_with_literal_and_variable_urls():
     )
     script = read_script(text)
     assert script.http_calls == (
-        HttpCall("GET", "/api/ordini", 1, None),
-        HttpCall("POST", None, 4, "salva"),
-        HttpCall("PUT", None, 5, "salva"),
-        HttpCall(None, "/api/x", 6, "salva"),
-        HttpCall("DELETE", None, 7, "salva"),
-        HttpCall("GET", "/api/y", 8, "salva"),
-        HttpCall(None, "/api/z", 9, "salva"),
-        HttpCall("GET", "/api/clienti", 10, "salva"),
-        HttpCall("POST", "/api/clienti", 11, "salva"),
-        HttpCall("POST", "/api/fatture", 12, "salva"),
-        HttpCall("PATCH", None, 13, "salva"),
-        HttpCall("GET", "/api/doc", 14, "salva"),
-        HttpCall("GET", "/api/tpl", 20, "other"),
-        HttpCall("GET", None, 20, "other"),
-        HttpCall("GET", "/api/top", 21, None),
+        HttpCall("GET", "/api/ordini", 1, None, None),
+        HttpCall("POST", None, 4, "salva", 3),
+        HttpCall("PUT", None, 5, "salva", 3),
+        HttpCall(None, "/api/x", 6, "salva", 3),
+        HttpCall("DELETE", None, 7, "salva", 3),
+        HttpCall("GET", "/api/y", 8, "salva", 3),
+        HttpCall(None, "/api/z", 9, "salva", 3),
+        HttpCall("GET", "/api/clienti", 10, "salva", 3),
+        HttpCall("POST", "/api/clienti", 11, "salva", 3),
+        HttpCall("POST", "/api/fatture", 12, "salva", 3),
+        HttpCall("PATCH", None, 13, "salva", 3),
+        HttpCall("GET", "/api/doc", 14, "salva", 3),
+        HttpCall("GET", "/api/tpl", 20, "other", 0),
+        HttpCall("GET", None, 20, "other", 0),
+        HttpCall("GET", "/api/top", 21, None, None),
     )
 
 
@@ -243,11 +246,15 @@ def test_http_calls_with_literal_and_variable_urls():
         ("return confermaAzione('Emettere la fattura per l\\'ordine <%= h(o.getNumOrdine()) %>?')", "confermaAzione"),
         ("return confermaAzione(\"Un \\\"ordine\\\" <%= \"x\" %>\")", "confermaAzione"),
         ("return f(&quot;a&quot;)", "f"),
-        ("return confirm('a(b)')", "confirm"),
-        ("return confirm('http://x/y') && go(this)", "confirm"),
+        ("return confirm('a(b)')", None),
+        ("return confirm('http://x/y') && go(this)", "go"),
+        # the dialogs of the browser are not the validator: the first call that is not one of them
+        ("if (!confirm('x')) return false; return controllaOrdine(this);", "controllaOrdine"),
+        ("alert('x'); prompt('y'); return f(this)", "f"),
         ("return false", None),
         ("", None),
         ("   ", None),
+        (None, None),
         ("return this.form.check(this)", None),
         ("return Validator.check(this)", None),
         ("return f('unterminated", None),
@@ -298,15 +305,7 @@ def test_regex_literal_with_a_quote_or_a_brace():
 
 
 def test_comments_strings_and_templates_hide_braces():
-    text = (
-        "// it's a comment with { an open brace\n"
-        "/* a block ' \" ` {\n"
-        "   over two lines */\n"
-        "var msg = `a ${ \"}\" + `n${ '{' }` } { b`;\n"
-        "function f() { return 'it\\'s {' + \"}\\\"\" + `}`; }\n"
-        "function g() { return 1; } // } trailing\n"
-    )
-    script = read_script(text)
+    script = read_script(_COMMENTS_AND_STRINGS)
     assert _signatures(script) == [("f", 0, 5, 5), ("g", 0, 6, 6)]
     assert script.constants == ()
 
@@ -377,6 +376,176 @@ def test_a_truncated_script_never_raises_anything_but_script_parse_error(name):
             pass
 
 
+@pytest.mark.parametrize("keyword", ["var", "let", "const"])
+@pytest.mark.parametrize("literal", ['"x"', "'x'", "`x`", "`a${1}b`", "`two\nlines`", "/x/g", "/[/]'/"])
+def test_a_literal_is_not_a_space_before_the_next_declaration(keyword, literal):
+    # without a `;` the function of the next line is a declaration: S holds the literal, not the function
+    for tail in ("", ";"):
+        script = read_script(f"{keyword} S = {literal}{tail}\nfunction f(a) {{ return a; }}\n")
+        assert [(f.name, f.arity, f.line) for f in script.functions] == [("f", 1, 2 + literal.count("\n"))]
+
+
+def test_a_function_after_an_assignment_that_ends_with_a_literal():
+    text = 'window.x = "s"\nfunction f() {}\nwindow.y = `t`\nfunction g() {}\nwindow.z = /u/\nfunction h() {}\n'
+    assert [f.name for f in read_script(text).functions] == ["f", "g", "h"]
+
+
+def test_a_switched_off_jsp_element_is_not_a_value():
+    # read_page gives an inline script with every JSP element turned into spaces (`<%= x %>` is eight of them)
+    off = " " * 8
+    text = (
+        f"var ctx = {off}\n"  # 1: no `;`, and the value is gone
+        "function f(a) { return a; }\n"  # 2
+        f"var x = {off};\n"  # 3
+        f'var y = "{off}";\n'  # 4
+        f'var z = "{off}/app";\n'  # 5
+        'var w = "<%= x %>";\n'  # 6: the element is still there (a .js file)
+        "var LIMITE = 5;\n"  # 7
+        f'function g(a) {{ return fetch("{off}/api"); }}\n'  # 8
+    )
+    script = read_script(text)
+    assert [(f.name, f.line) for f in script.functions] == [("f", 2), ("g", 8)]
+    assert script.constants == (Constant("LIMITE", 5, 7),)
+    assert script.http_calls == (HttpCall("GET", None, 8, "g", 1),)
+
+
+def test_an_inline_script_of_a_page_with_a_switched_off_element():
+    page = read_page(
+        "<html><body>\n"
+        "<script>\n"
+        'var ctx = "<%= request.getContextPath() %>"\n'
+        "var MAX = 7\n"
+        "function f(a) { return a > MAX; }\n"
+        "</script>\n"
+        "</body></html>\n",
+        "jsp",
+    )
+    (inline,) = page.inline_scripts
+    script = read_script(inline.text, inline.first_line)
+    assert [(f.name, f.line, f.constants_used) for f in script.functions] == [("f", 5, ("MAX",))]
+    assert script.constants == (Constant("MAX", 7, 4),)
+
+
+def test_string_constants_next_to_comments_and_escapes():
+    text = (
+        'var A = "x" // note\n'  # 1
+        'var B = "y" /* note */;\n'  # 2
+        'var C = /* note */ "z";\n'  # 3
+        "var D = 'it\\'s';\n"  # 4
+        'var E = "\\u00e9\\x41\\n";\n'  # 5
+        "var F = 1e3, G = 1e999, H = .5;\n"  # 6
+        'var I = "a" + "b";\n'  # 7
+        'var J = "a" "b";\n'  # 8
+    )
+    assert read_script(text).constants == (
+        Constant("A", "x", 1),
+        Constant("B", "y", 2),
+        Constant("C", "z", 3),
+        Constant("D", "it's", 4),
+        Constant("E", "éA\n", 5),
+        Constant("F", 1000.0, 6),
+        Constant("H", 0.5, 6),
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ('$.ajax({url: "/a", data: {type: "POST", url: "/zzz"}});', ("GET", "/a")),
+        ("$.ajax({data: {url: '/zzz'}, url: u});", ("GET", None)),
+        ('$.ajax({headers: {method: "x"}, method: "PATCH", url: "/p"});', ("PATCH", "/p")),
+        ("$.ajax({'url': '/q', \"type\": 'delete'});", ("DELETE", "/q")),
+        ('$.ajax({url: "/c" + id, type: "POST"});', ("POST", None)),
+        ('fetch("/f", {body: {method: "PUT"}});', ("GET", "/f")),
+        ('fetch("/g", {body: "method: PUT"});', ("GET", "/g")),
+    ],
+)
+def test_object_options_are_read_at_the_first_level_only(call, expected):
+    (found,) = read_script(call + "\n").http_calls
+    assert (found.method, found.url) == expected
+
+
+def test_duplicate_function_keeps_the_first_and_its_http_calls():
+    text = 'function a(x) { fetch("/1"); }\nfunction a(x, y) { fetch("/2"); }\nfunction a(z) { fetch("/3"); }\n'
+    script = read_script(text)
+    assert _signatures(script) == [("a", 1, 1, 1), ("a", 2, 2, 2)]
+    # the call of the dropped duplicate stays, on the id that survived (same name, same arity)
+    assert [(c.url, c.function, c.arity) for c in script.http_calls] == [("/1", "a", 1), ("/2", "a", 2), ("/3", "a", 1)]
+
+
+def test_identifiers_let_the_caller_resolve_constants_of_other_scripts():
+    shared = read_script("var LIMITE = 9999;\nvar NOME = 'x';\n")
+    page = read_script(
+        "function check(q, NOME) {\n"
+        "    if (q > LIMITE && obj.LIMITE2 == NOME) { return this.q; }\n"
+        "    return typeof q == 'number' ? helper(q) : null;\n"
+        "}\n"
+    )
+    check = page.functions[0]
+    assert check.constants_used == ()  # LIMITE is not a constant of THIS script
+    # not the parameters, not a name after a dot, not a keyword, not a word of a string
+    assert check.identifiers == ("LIMITE", "helper", "obj")
+    assert {constant.name for constant in shared.constants} & set(check.identifiers) == {"LIMITE"}
+
+
+def test_a_template_closed_by_the_last_character_is_closed():
+    read_script("var t = `abc`")
+    read_script("var t = `a${`b`}c`")
+    for text in ("var t = `abc", "var t = `a${`b`}c", "var t = `a${ "):
+        with pytest.raises(ScriptParseError, match="template"):
+            read_script(text)
+
+
+# -- parity with lexing.mask ---------------------------------------------------------------------------------------
+
+_REGEX_LITERAL = re.compile(r"/.+/[a-z]*")
+_COMMENTS_AND_STRINGS = (
+    "// it's a comment with { an open brace\n"
+    "/* a block ' \" ` {\n"
+    "   over two lines */\n"
+    "var msg = `a ${ \"}\" + `n${ '{' }` } { b`;\n"
+    "function f() { return 'it\\'s {' + \"}\\\"\" + `}`; }\n"
+    "function g() { return 1; } // } trailing\n"
+)
+_ESCAPES_AND_SLASHES = (
+    'var u = "http://x\\\\" + \'a//b\' + "q\\"/*"; // tail\n'
+    "var v = `a\\`${ 1 / 2 }b` /* c */ + 'x';\n"
+    "function h(a) { return a / 2 / 3; }\n"
+)
+
+
+def _differences_with_lexing(text: str) -> tuple[list[int], list[str]]:
+    """``(offsets that lexing.mask blanks and fe_script keeps, the runs of text that only fe_script blanks)``."""
+    mine = fe_script._clean(text, fe_script._Lines(text, 1)).replace("\x00", " ")
+    theirs = mask(text, "javascript")
+    assert len(mine) == len(theirs) == len(text)
+    missed = [i for i, char in enumerate(text) if theirs[i] != char and mine[i] != theirs[i]]
+    runs: list[str] = []
+    previous = -2
+    for i, char in enumerate(text):
+        if mine[i] != char and theirs[i] == char:
+            if i == previous + 1:
+                runs[-1] += char
+            else:
+                runs.append(char)
+            previous = i
+    return missed, runs
+
+
+@pytest.mark.parametrize("text", [_COMMENTS_AND_STRINGS, _ESCAPES_AND_SLASHES], ids=["comments", "escapes"])
+def test_the_blanked_text_is_the_mask_of_lexing_without_regular_expressions(text):
+    # strings, templates and comments are lexing's; only a regular expression literal is fe_script's own
+    assert _differences_with_lexing(text) == ([], [])
+
+
+@pytest.mark.parametrize(("name", "regexes"), [("comune.js", 4), ("ordine.js", 3)])
+def test_the_blanked_text_of_the_demo_differs_from_lexing_only_in_regular_expressions(name, regexes):
+    missed, runs = _differences_with_lexing((JS / name).read_text(encoding="utf-8"))
+    assert missed == []
+    assert len(runs) == regexes
+    assert all(_REGEX_LITERAL.fullmatch(run) for run in runs), runs
+
+
 def test_demo_scripts():
     comune = _demo("comune.js")
     ordine = _demo("ordine.js")
@@ -430,6 +599,7 @@ def test_demo_scripts():
     )
     # the limits of the client (trap T-FE-01) sit under the functions that compare them
     assert _function(ordine, "quantitaOk").constants_used == ("MAX_QTA_RIGA",)
+    assert _function(ordine, "quantitaOk").identifiers == ("MAX_QTA_RIGA", "isNaN")
     assert _function(ordine, "partitaIvaOk").constants_used == ("LUNGHEZZA_PIVA", "LUNGHEZZA_PIVA_ESTESA")
     assert _function(ordine, "controllaOrdine").constants_used == ("RIGHE_FORM_ORDINE",)
     assert _function(ordine, "controllaCliente").constants_used == ()
