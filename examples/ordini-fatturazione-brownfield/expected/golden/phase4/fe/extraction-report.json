@@ -1,0 +1,23 @@
+{
+  "consumes": 0,
+  "edges": 11,
+  "external_links": 0,
+  "files": {
+    "javascript": 2,
+    "jsp": 5
+  },
+  "functions": 27,
+  "language_inventory_only": {},
+  "navigates": 11,
+  "not_produced": [
+    "as-is/fe/aria/",
+    "as-is/fe/tokens.json"
+  ],
+  "partial_parse": {},
+  "runtime_layer": "not run: static analysis only",
+  "schema_version": 1,
+  "screens": 5,
+  "self_links": 9,
+  "unresolved_calls": 0,
+  "unresolved_handlers": 0
+}

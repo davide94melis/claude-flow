@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <key id="name" for="node" attr.name="name" attr.type="string"/>
+  <key id="repo" for="node" attr.name="repo" attr.type="string"/>
+  <key id="path" for="node" attr.name="path" attr.type="string"/>
+  <key id="kind" for="edge" attr.name="kind" attr.type="string"/>
+  <key id="line" for="edge" attr.name="line" attr.type="int"/>
+  <graph id="navigation" edgedefault="directed">
+    <node id="SC:@of-legacy/fe/webapp/clienti-admin.jsp">
+      <data key="name">clienti-admin.jsp</data>
+      <data key="repo">of-legacy</data>
+      <data key="path">fe/webapp/clienti-admin.jsp</data>
+    </node>
+    <node id="SC:@of-legacy/fe/webapp/fatture.jsp">
+      <data key="name">fatture.jsp</data>
+      <data key="repo">of-legacy</data>
+      <data key="path">fe/webapp/fatture.jsp</data>
+    </node>
+    <node id="SC:@of-legacy/fe/webapp/menu.jsp">
+      <data key="name">menu.jsp</data>
+      <data key="repo">of-legacy</data>
+      <data key="path">fe/webapp/menu.jsp</data>
+    </node>
+    <node id="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp">
+      <data key="name">ordine-dettaglio.jsp</data>
+      <data key="repo">of-legacy</data>
+      <data key="path">fe/webapp/ordine-dettaglio.jsp</data>
+    </node>
+    <node id="SC:@of-legacy/fe/webapp/ordini.jsp">
+      <data key="name">ordini.jsp</data>
+      <data key="repo">of-legacy</data>
+      <data key="path">fe/webapp/ordini.jsp</data>
+    </node>
+    <edge source="SC:@of-legacy/fe/webapp/clienti-admin.jsp" target="SC:@of-legacy/fe/webapp/menu.jsp">
+      <data key="kind">href</data>
+      <data key="line">101</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/fatture.jsp" target="SC:@of-legacy/fe/webapp/menu.jsp">
+      <data key="kind">href</data>
+      <data key="line">91</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/fatture.jsp" target="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp">
+      <data key="kind">href</data>
+      <data key="line">101</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/menu.jsp" target="SC:@of-legacy/fe/webapp/clienti-admin.jsp">
+      <data key="kind">href</data>
+      <data key="line">58</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/menu.jsp" target="SC:@of-legacy/fe/webapp/fatture.jsp">
+      <data key="kind">href</data>
+      <data key="line">49</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/menu.jsp" target="SC:@of-legacy/fe/webapp/ordini.jsp">
+      <data key="kind">href</data>
+      <data key="line">41</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp" target="SC:@of-legacy/fe/webapp/fatture.jsp">
+      <data key="kind">href</data>
+      <data key="line">123</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp" target="SC:@of-legacy/fe/webapp/menu.jsp">
+      <data key="kind">href</data>
+      <data key="line">78</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp" target="SC:@of-legacy/fe/webapp/ordini.jsp">
+      <data key="kind">redirect</data>
+      <data key="line">32</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/ordini.jsp" target="SC:@of-legacy/fe/webapp/menu.jsp">
+      <data key="kind">href</data>
+      <data key="line">106</data>
+    </edge>
+    <edge source="SC:@of-legacy/fe/webapp/ordini.jsp" target="SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp">
+      <data key="kind">href</data>
+      <data key="line">137</data>
+    </edge>
+  </graph>
+</graphml>

@@ -1,0 +1,579 @@
+{
+  "forms": [
+    {
+      "form": "cliente",
+      "handler": {
+        "arity": 1,
+        "calls": [
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 118,
+                "text": "invioInCorso"
+              },
+              {
+                "line": 124,
+                "text": "form.elements[i].type == \"submit\""
+              }
+            ],
+            "constants": [],
+            "end_line": 129,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#bloccaDoppioInvio/1",
+            "line": 117,
+            "name": "bloccaDoppioInvio",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 48,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#capOk/1",
+            "line": 46,
+            "name": "capOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 40,
+                "text": "isVuoto(testo)"
+              }
+            ],
+            "constants": [],
+            "end_line": 44,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#emailOk/1",
+            "line": 39,
+            "name": "emailOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 19,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#isVuoto/1",
+            "line": 17,
+            "name": "isVuoto",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 27,
+                "text": "campo == null"
+              }
+            ],
+            "constants": [],
+            "end_line": 31,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#leggi/2",
+            "line": 25,
+            "name": "leggi",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 37,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 5,
+                "name": "COLORE_ERRORE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffd6d6"
+              }
+            ],
+            "end_line": 47,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#mostraErrore/2",
+            "line": 34,
+            "name": "mostraErrore",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 25,
+                "text": "isVuoto(piva)"
+              },
+              {
+                "line": 28,
+                "text": "piva.length == LUNGHEZZA_PIVA || piva.length == LUNGHEZZA_PIVA_ESTESA"
+              }
+            ],
+            "constants": [
+              {
+                "line": 7,
+                "name": "LUNGHEZZA_PIVA",
+                "path": "@of-legacy/fe/webapp/js/ordine.js",
+                "value": 11
+              },
+              {
+                "line": 8,
+                "name": "LUNGHEZZA_PIVA_ESTESA",
+                "path": "@of-legacy/fe/webapp/js/ordine.js",
+                "value": 16
+              }
+            ],
+            "end_line": 32,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#partitaIvaOk/1",
+            "line": 24,
+            "name": "partitaIvaOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 37,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#prezzoOk/1",
+            "line": 34,
+            "name": "prezzoOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 52,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#provinciaOk/1",
+            "line": 50,
+            "name": "provinciaOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 52,
+                "text": "campo.style"
+              },
+              {
+                "line": 56,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 6,
+                "name": "COLORE_NORMALE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffffff"
+              }
+            ],
+            "end_line": 60,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#ripulisciErrori/1",
+            "line": 49,
+            "name": "ripulisciErrori",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          }
+        ],
+        "conditions": [
+          {
+            "line": 96,
+            "text": "isVuoto(leggi(form, \"companyName\"))"
+          },
+          {
+            "line": 101,
+            "text": "!partitaIvaOk(piva)"
+          },
+          {
+            "line": 105,
+            "text": "!emailOk(leggi(form, \"email\"))"
+          },
+          {
+            "line": 109,
+            "text": "!capOk(leggi(form, \"cap\"))"
+          },
+          {
+            "line": 113,
+            "text": "!provinciaOk(leggi(form, \"prov\"))"
+          },
+          {
+            "line": 117,
+            "text": "!prezzoOk(leggi(form, \"creditLimit\"))"
+          },
+          {
+            "line": 121,
+            "text": "!ok"
+          }
+        ],
+        "constants": [],
+        "end_line": 125,
+        "id": "M:@of-legacy/fe/webapp/js/ordine.js#controllaCliente/1",
+        "line": 92,
+        "name": "controllaCliente",
+        "path": "@of-legacy/fe/webapp/js/ordine.js"
+      },
+      "line": 122,
+      "onsubmit": "return controllaCliente(this)",
+      "screen": "SC:@of-legacy/fe/webapp/clienti-admin.jsp"
+    },
+    {
+      "form": "form@L106",
+      "handler": {
+        "arity": 1,
+        "calls": [],
+        "conditions": [],
+        "constants": [],
+        "end_line": 64,
+        "id": "M:@of-legacy/fe/webapp/js/comune.js#confermaAzione/1",
+        "line": 62,
+        "name": "confermaAzione",
+        "path": "@of-legacy/fe/webapp/js/comune.js"
+      },
+      "line": 106,
+      "onsubmit": "return confermaAzione('Emettere la fattura per l\\'ordine <%= h(o.getNumOrdine()) %>?')",
+      "screen": "SC:@of-legacy/fe/webapp/fatture.jsp"
+    },
+    {
+      "form": "form@L120",
+      "handler": {
+        "arity": 1,
+        "calls": [],
+        "conditions": [],
+        "constants": [],
+        "end_line": 64,
+        "id": "M:@of-legacy/fe/webapp/js/comune.js#confermaAzione/1",
+        "line": 62,
+        "name": "confermaAzione",
+        "path": "@of-legacy/fe/webapp/js/comune.js"
+      },
+      "line": 120,
+      "onsubmit": "return confermaAzione('Emettere tutte le fatture in elenco?')",
+      "screen": "SC:@of-legacy/fe/webapp/fatture.jsp"
+    },
+    {
+      "form": "form@L141",
+      "handler": {
+        "arity": 1,
+        "calls": [],
+        "conditions": [],
+        "constants": [],
+        "end_line": 64,
+        "id": "M:@of-legacy/fe/webapp/js/comune.js#confermaAzione/1",
+        "line": 62,
+        "name": "confermaAzione",
+        "path": "@of-legacy/fe/webapp/js/comune.js"
+      },
+      "line": 141,
+      "onsubmit": "return confermaAzione('Registrare il pagamento?')",
+      "screen": "SC:@of-legacy/fe/webapp/fatture.jsp"
+    },
+    {
+      "form": "filtro",
+      "handler": {
+        "arity": 1,
+        "calls": [
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 88,
+                "text": "m == null"
+              }
+            ],
+            "constants": [],
+            "end_line": 96,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#dataOk/1",
+            "line": 86,
+            "name": "dataOk",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 19,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#isVuoto/1",
+            "line": 17,
+            "name": "isVuoto",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 27,
+                "text": "campo == null"
+              }
+            ],
+            "constants": [],
+            "end_line": 31,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#leggi/2",
+            "line": 25,
+            "name": "leggi",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 37,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 5,
+                "name": "COLORE_ERRORE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffd6d6"
+              }
+            ],
+            "end_line": 47,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#mostraErrore/2",
+            "line": 34,
+            "name": "mostraErrore",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 52,
+                "text": "campo.style"
+              },
+              {
+                "line": 56,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 6,
+                "name": "COLORE_NORMALE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffffff"
+              }
+            ],
+            "end_line": 60,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#ripulisciErrori/1",
+            "line": 49,
+            "name": "ripulisciErrori",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          }
+        ],
+        "conditions": [
+          {
+            "line": 132,
+            "text": "!isVuoto(dal) && !dataOk(dal)"
+          },
+          {
+            "line": 136,
+            "text": "!isVuoto(al) && !dataOk(al)"
+          }
+        ],
+        "constants": [],
+        "end_line": 141,
+        "id": "M:@of-legacy/fe/webapp/js/ordine.js#controllaFiltro/1",
+        "line": 128,
+        "name": "controllaFiltro",
+        "path": "@of-legacy/fe/webapp/js/ordine.js"
+      },
+      "line": 111,
+      "onsubmit": "return controllaFiltro(this)",
+      "screen": "SC:@of-legacy/fe/webapp/ordini.jsp"
+    },
+    {
+      "form": "nuovoOrdine",
+      "handler": {
+        "arity": 1,
+        "calls": [
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 118,
+                "text": "invioInCorso"
+              },
+              {
+                "line": 124,
+                "text": "form.elements[i].type == \"submit\""
+              }
+            ],
+            "constants": [],
+            "end_line": 129,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#bloccaDoppioInvio/1",
+            "line": 117,
+            "name": "bloccaDoppioInvio",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 19,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#isVuoto/1",
+            "line": 17,
+            "name": "isVuoto",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 27,
+                "text": "campo == null"
+              }
+            ],
+            "constants": [],
+            "end_line": 31,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#leggi/2",
+            "line": 25,
+            "name": "leggi",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 2,
+            "conditions": [
+              {
+                "line": 37,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 5,
+                "name": "COLORE_ERRORE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffd6d6"
+              }
+            ],
+            "end_line": 47,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#mostraErrore/2",
+            "line": 34,
+            "name": "mostraErrore",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 14,
+                "text": "isNaN(qta) || qta < 1"
+              },
+              {
+                "line": 17,
+                "text": "qta > MAX_QTA_RIGA"
+              }
+            ],
+            "constants": [
+              {
+                "line": 6,
+                "name": "MAX_QTA_RIGA",
+                "path": "@of-legacy/fe/webapp/js/ordine.js",
+                "value": 9999
+              }
+            ],
+            "end_line": 21,
+            "id": "M:@of-legacy/fe/webapp/js/ordine.js#quantitaOk/1",
+            "line": 13,
+            "name": "quantitaOk",
+            "path": "@of-legacy/fe/webapp/js/ordine.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 52,
+                "text": "campo.style"
+              },
+              {
+                "line": 56,
+                "text": "cella != null"
+              }
+            ],
+            "constants": [
+              {
+                "line": 6,
+                "name": "COLORE_NORMALE",
+                "path": "@of-legacy/fe/webapp/js/comune.js",
+                "value": "#ffffff"
+              }
+            ],
+            "end_line": 60,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#ripulisciErrori/1",
+            "line": 49,
+            "name": "ripulisciErrori",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [],
+            "constants": [],
+            "end_line": 83,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#soloCifre/1",
+            "line": 81,
+            "name": "soloCifre",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          },
+          {
+            "arity": 1,
+            "conditions": [
+              {
+                "line": 11,
+                "text": "s == null"
+              }
+            ],
+            "constants": [],
+            "end_line": 15,
+            "id": "M:@of-legacy/fe/webapp/js/comune.js#trim/1",
+            "line": 10,
+            "name": "trim",
+            "path": "@of-legacy/fe/webapp/js/comune.js"
+          }
+        ],
+        "conditions": [
+          {
+            "line": 60,
+            "text": "!soloCifre(leggi(form, \"codCli\"))"
+          },
+          {
+            "line": 67,
+            "text": "isVuoto(art.value) && isVuoto(campoQta.value)"
+          },
+          {
+            "line": 71,
+            "text": "!soloCifre(trim(art.value))"
+          },
+          {
+            "line": 76,
+            "text": "!quantitaOk(qta)"
+          },
+          {
+            "line": 81,
+            "text": "righe == 0"
+          },
+          {
+            "line": 85,
+            "text": "!ok"
+          }
+        ],
+        "constants": [
+          {
+            "line": 11,
+            "name": "RIGHE_FORM_ORDINE",
+            "path": "@of-legacy/fe/webapp/js/ordine.js",
+            "value": 5
+          }
+        ],
+        "end_line": 89,
+        "id": "M:@of-legacy/fe/webapp/js/ordine.js#controllaOrdine/1",
+        "line": 55,
+        "name": "controllaOrdine",
+        "path": "@of-legacy/fe/webapp/js/ordine.js"
+      },
+      "line": 151,
+      "onsubmit": "return controllaOrdine(this)",
+      "screen": "SC:@of-legacy/fe/webapp/ordini.jsp"
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "edges": [
+    {
+      "dst": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "kind": "href",
+      "line": 101,
+      "src": "SC:@of-legacy/fe/webapp/clienti-admin.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "kind": "href",
+      "line": 91,
+      "src": "SC:@of-legacy/fe/webapp/fatture.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+      "kind": "href",
+      "line": 101,
+      "src": "SC:@of-legacy/fe/webapp/fatture.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+      "kind": "href",
+      "line": 58,
+      "src": "SC:@of-legacy/fe/webapp/menu.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/fatture.jsp",
+      "kind": "href",
+      "line": 49,
+      "src": "SC:@of-legacy/fe/webapp/menu.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/ordini.jsp",
+      "kind": "href",
+      "line": 41,
+      "src": "SC:@of-legacy/fe/webapp/menu.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/fatture.jsp",
+      "kind": "href",
+      "line": 123,
+      "src": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "kind": "href",
+      "line": 78,
+      "src": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/ordini.jsp",
+      "kind": "redirect",
+      "line": 32,
+      "src": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "kind": "href",
+      "line": 106,
+      "src": "SC:@of-legacy/fe/webapp/ordini.jsp"
+    },
+    {
+      "dst": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+      "kind": "href",
+      "line": 137,
+      "src": "SC:@of-legacy/fe/webapp/ordini.jsp"
+    }
+  ],
+  "screens": [
+    {
+      "id": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+      "name": "clienti-admin.jsp",
+      "path": "fe/webapp/clienti-admin.jsp",
+      "repo": "of-legacy"
+    },
+    {
+      "id": "SC:@of-legacy/fe/webapp/fatture.jsp",
+      "name": "fatture.jsp",
+      "path": "fe/webapp/fatture.jsp",
+      "repo": "of-legacy"
+    },
+    {
+      "id": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "name": "menu.jsp",
+      "path": "fe/webapp/menu.jsp",
+      "repo": "of-legacy"
+    },
+    {
+      "id": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+      "name": "ordine-dettaglio.jsp",
+      "path": "fe/webapp/ordine-dettaglio.jsp",
+      "repo": "of-legacy"
+    },
+    {
+      "id": "SC:@of-legacy/fe/webapp/ordini.jsp",
+      "name": "ordini.jsp",
+      "path": "fe/webapp/ordini.jsp",
+      "repo": "of-legacy"
+    }
+  ]
+}

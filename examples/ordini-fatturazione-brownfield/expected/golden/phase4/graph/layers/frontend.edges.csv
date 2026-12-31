@@ -1,0 +1,12 @@
+src,dst,rel,confidence,evidence
+SC:@of-legacy/fe/webapp/clienti-admin.jsp,SC:@of-legacy/fe/webapp/menu.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/clienti-admin.jsp#L101
+SC:@of-legacy/fe/webapp/fatture.jsp,SC:@of-legacy/fe/webapp/menu.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/fatture.jsp#L91
+SC:@of-legacy/fe/webapp/fatture.jsp,SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/fatture.jsp#L101
+SC:@of-legacy/fe/webapp/menu.jsp,SC:@of-legacy/fe/webapp/clienti-admin.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/menu.jsp#L58
+SC:@of-legacy/fe/webapp/menu.jsp,SC:@of-legacy/fe/webapp/fatture.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/menu.jsp#L49
+SC:@of-legacy/fe/webapp/menu.jsp,SC:@of-legacy/fe/webapp/ordini.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/menu.jsp#L41
+SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp,SC:@of-legacy/fe/webapp/fatture.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/ordine-dettaglio.jsp#L123
+SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp,SC:@of-legacy/fe/webapp/menu.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/ordine-dettaglio.jsp#L78
+SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp,SC:@of-legacy/fe/webapp/ordini.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/ordine-dettaglio.jsp#L32
+SC:@of-legacy/fe/webapp/ordini.jsp,SC:@of-legacy/fe/webapp/menu.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/ordini.jsp#L106
+SC:@of-legacy/fe/webapp/ordini.jsp,SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp,NAVIGATES,1.0,@of-legacy/fe/webapp/ordini.jsp#L137

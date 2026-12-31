@@ -1,0 +1,307 @@
+{
+  "screens": [
+    {
+      "errors": [
+        {
+          "condition": "utente == null",
+          "line": 30,
+          "status": 401
+        },
+        {
+          "condition": "!\"ADMIN\".equals(ruolo)",
+          "line": 34,
+          "status": 403
+        }
+      ],
+      "forms": [
+        {
+          "action": "clienti-admin.jsp",
+          "key": "cliente",
+          "line": 122,
+          "method": "POST",
+          "onsubmit": "return controllaCliente(this)"
+        }
+      ],
+      "id": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+      "links": [
+        {
+          "kind": "href",
+          "line": 101,
+          "screen": "SC:@of-legacy/fe/webapp/menu.jsp",
+          "target": "menu.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 116,
+          "screen": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+          "target": "clienti-admin.jsp?id=*"
+        },
+        {
+          "kind": "action",
+          "line": 122,
+          "screen": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+          "target": "clienti-admin.jsp"
+        }
+      ],
+      "path": "fe/webapp/clienti-admin.jsp",
+      "read_error": null,
+      "repo": "of-legacy",
+      "scripts": [
+        "@of-legacy/fe/webapp/js/comune.js",
+        "@of-legacy/fe/webapp/js/ordine.js"
+      ],
+      "states": [],
+      "title": "Anagrafica clienti"
+    },
+    {
+      "errors": [
+        {
+          "condition": "utente == null",
+          "line": 31,
+          "status": 401
+        }
+      ],
+      "forms": [
+        {
+          "action": "fatture.jsp",
+          "key": "form@L106",
+          "line": 106,
+          "method": "POST",
+          "onsubmit": "return confermaAzione('Emettere la fattura per l\\'ordine <%= h(o.getNumOrdine()) %>?')"
+        },
+        {
+          "action": "fatture.jsp",
+          "key": "form@L120",
+          "line": 120,
+          "method": "POST",
+          "onsubmit": "return confermaAzione('Emettere tutte le fatture in elenco?')"
+        },
+        {
+          "action": "fatture.jsp",
+          "key": "form@L141",
+          "line": 141,
+          "method": "POST",
+          "onsubmit": "return confermaAzione('Registrare il pagamento?')"
+        },
+        {
+          "action": "fatture.jsp",
+          "key": "form@L150",
+          "line": 150,
+          "method": "GET",
+          "onsubmit": null
+        }
+      ],
+      "id": "SC:@of-legacy/fe/webapp/fatture.jsp",
+      "links": [
+        {
+          "kind": "href",
+          "line": 91,
+          "screen": "SC:@of-legacy/fe/webapp/menu.jsp",
+          "target": "menu.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 101,
+          "screen": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+          "target": "ordine-dettaglio.jsp?id=*"
+        },
+        {
+          "kind": "action",
+          "line": 106,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp"
+        },
+        {
+          "kind": "action",
+          "line": 120,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 131,
+          "screen": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+          "target": "ordine-dettaglio.jsp?id=*"
+        },
+        {
+          "kind": "action",
+          "line": 141,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp"
+        },
+        {
+          "kind": "action",
+          "line": 150,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp"
+        }
+      ],
+      "path": "fe/webapp/fatture.jsp",
+      "read_error": null,
+      "repo": "of-legacy",
+      "scripts": [
+        "@of-legacy/fe/webapp/js/comune.js"
+      ],
+      "states": [],
+      "title": "Fatture"
+    },
+    {
+      "errors": [
+        {
+          "condition": "utente == null",
+          "line": 12,
+          "status": 401
+        }
+      ],
+      "forms": [],
+      "id": "SC:@of-legacy/fe/webapp/menu.jsp",
+      "links": [
+        {
+          "kind": "href",
+          "line": 41,
+          "screen": "SC:@of-legacy/fe/webapp/ordini.jsp",
+          "target": "ordini.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 49,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 58,
+          "screen": "SC:@of-legacy/fe/webapp/clienti-admin.jsp",
+          "target": "clienti-admin.jsp"
+        }
+      ],
+      "path": "fe/webapp/menu.jsp",
+      "read_error": null,
+      "repo": "of-legacy",
+      "scripts": [],
+      "states": [],
+      "title": "Ordini e fatturazione - Menu"
+    },
+    {
+      "errors": [
+        {
+          "condition": "utente == null",
+          "line": 23,
+          "status": 401
+        }
+      ],
+      "forms": [
+        {
+          "action": "ordine-dettaglio.jsp?id=*",
+          "key": "avanzamento",
+          "line": 107,
+          "method": "POST",
+          "onsubmit": null
+        }
+      ],
+      "id": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+      "links": [
+        {
+          "kind": "redirect",
+          "line": 32,
+          "screen": "SC:@of-legacy/fe/webapp/ordini.jsp",
+          "target": "ordini.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 78,
+          "screen": "SC:@of-legacy/fe/webapp/menu.jsp",
+          "target": "menu.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 78,
+          "screen": "SC:@of-legacy/fe/webapp/ordini.jsp",
+          "target": "ordini.jsp"
+        },
+        {
+          "kind": "action",
+          "line": 107,
+          "screen": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+          "target": "ordine-dettaglio.jsp?id=*"
+        },
+        {
+          "kind": "href",
+          "line": 123,
+          "screen": "SC:@of-legacy/fe/webapp/fatture.jsp",
+          "target": "fatture.jsp?idOrdine=*"
+        }
+      ],
+      "path": "fe/webapp/ordine-dettaglio.jsp",
+      "read_error": null,
+      "repo": "of-legacy",
+      "scripts": [
+        "@of-legacy/fe/webapp/js/comune.js",
+        "@of-legacy/fe/webapp/js/ordine.js"
+      ],
+      "states": [],
+      "title": "Ordine *"
+    },
+    {
+      "errors": [
+        {
+          "condition": "utente == null",
+          "line": 32,
+          "status": 401
+        }
+      ],
+      "forms": [
+        {
+          "action": "ordini.jsp",
+          "key": "filtro",
+          "line": 111,
+          "method": "GET",
+          "onsubmit": "return controllaFiltro(this)"
+        },
+        {
+          "action": "ordini.jsp",
+          "key": "nuovoOrdine",
+          "line": 151,
+          "method": "POST",
+          "onsubmit": "return controllaOrdine(this)"
+        }
+      ],
+      "id": "SC:@of-legacy/fe/webapp/ordini.jsp",
+      "links": [
+        {
+          "kind": "href",
+          "line": 106,
+          "screen": "SC:@of-legacy/fe/webapp/menu.jsp",
+          "target": "menu.jsp"
+        },
+        {
+          "kind": "action",
+          "line": 111,
+          "screen": "SC:@of-legacy/fe/webapp/ordini.jsp",
+          "target": "ordini.jsp"
+        },
+        {
+          "kind": "href",
+          "line": 137,
+          "screen": "SC:@of-legacy/fe/webapp/ordine-dettaglio.jsp",
+          "target": "ordine-dettaglio.jsp?id=*"
+        },
+        {
+          "kind": "action",
+          "line": 151,
+          "screen": "SC:@of-legacy/fe/webapp/ordini.jsp",
+          "target": "ordini.jsp"
+        }
+      ],
+      "path": "fe/webapp/ordini.jsp",
+      "read_error": null,
+      "repo": "of-legacy",
+      "scripts": [
+        "@of-legacy/fe/webapp/js/comune.js",
+        "@of-legacy/fe/webapp/js/ordine.js"
+      ],
+      "states": [],
+      "title": "Ordini"
+    }
+  ]
+}

@@ -46,3 +46,14 @@ recorded rows are kept, so re-review by hand any file whose content changed.
 | phase0/evidence.ndjson | pending-human-review |  |  |  |
 | phase0/manifest.json | pending-human-review |  |  |  |
 | phase0/proposals.json | pending-human-review |  |  |  |
+| phase4/fe/extraction-report.json | pending-human-review |  |  |  |
+| phase4/fe/fields.csv | pending-human-review |  |  |  |
+| phase4/fe/navigation.graphml | pending-human-review |  |  |  |
+| phase4/fe/navigation.json | pending-human-review |  |  |  |
+| phase4/fe/screens.json | pending-human-review |  |  |  |
+| phase4/fe/validation-rules.json | pending-human-review |  |  |  |
+| phase4/graph/edges.csv | pending-human-review |  |  |  |
+| phase4/graph/layers/frontend.edges.csv | pending-human-review |  |  |  |
+| phase4/graph/layers/frontend.frontier.csv | pending-human-review |  |  |  |
+| phase4/graph/layers/frontend.nodes.csv | pending-human-review |  |  |  |
+| phase4/graph/nodes.csv | pending-human-review |  |  |  |
