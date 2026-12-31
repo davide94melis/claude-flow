@@ -22,10 +22,12 @@ one of the words ``return typeof case throw in of else do void delete new instan
 else it divides. A string, a template or a block comment that is not closed raises :class:`ScriptParseError`.
 
 A JSP element that ``read_page`` blanked. An inline script reaches this reader with every ``<% %>`` element
-turned into spaces, which cannot be told from white space. Two rules stand for what was there: a run of four
-blanks or more at the end of a line, after ``=`` or another operator, is a missing value (``var ctx = <element>``
-followed by a ``function`` is not an assignment of the function to ``ctx``); a string that holds ``<%`` or a run
-of four blanks is not a literal (its value is unknown), so it is not a constant and it is not an url.
+turned into spaces, which cannot be told from white space. With ``from_page=True`` (the text of an
+``InlineScript``; a ``.js`` file is read with ``False``, and has no such elements) two rules stand for what was
+there: a run of four blanks or more at the end of a line, or before a comment that ends it, after ``=`` or
+another operator, is a missing value (``var ctx = <element>`` followed by a ``function`` is not an assignment of
+the function to ``ctx``); a string that holds a run of four blanks is not a literal (its value is unknown), so it
+is not a constant and it is not an url. In both modes a string that holds ``<%`` is not a literal.
 
 What is a node. A top-level function is ``function f(...) { }`` (also ``async`` and generators) or
 ``var|let|const f = function [name](...) { }``; "top level" means outside every ``(...)``, ``[...]`` and
@@ -50,7 +52,9 @@ and the method are read when they are literals and are ``None`` otherwise; a key
 ``window.open(url, ...)`` is not an HTTP call. ``HttpCall.function`` and ``HttpCall.arity`` are the id of the
 function that holds the call.
 
-Known limits: an arrow function is not a node; a function in a declaration list (``var a = 1, f = function () {}``)
+Known limits: the code inside a ``${ }`` of a template is not read at all: a name there is not in ``calls``,
+``identifiers`` or ``constants_used`` (a limit used only in a message built with a template is not seen); an
+arrow function is not a node; a function in a declaration list (``var a = 1, f = function () {}``)
 is not a node, and the constants after a declarator without a value (``var a, b = 1``) are lost; a name with a
 character that is not ASCII (``function été()``) is not read; a regular expression after ``)`` is read as a
 division, and a regular expression inside a ``${ }`` of a template is not recognised; ``.open`` is an HTTP call
@@ -113,8 +117,10 @@ _DECLARATION = re.compile(r"(?<![\w$.])(?:var|let|const)\s+")
 _DECLARATOR = re.compile(rf"\s*(?P<name>{_NAME})\s*=")
 _SPACE = re.compile(r"\s*")
 _EXPRESSION_BEFORE = frozenset("=,:?&|+-*/%<>~^!")
-# A JSP element that read_page turned into spaces: four blanks or more before a line break, after an operator.
-_SWITCHED_OFF = re.compile(r"[ \t]{4,}\n")
+# A JSP element that read_page turned into spaces (only in a script that comes from a page): four blanks or more
+# before a line break, with or without a comment after them, after an operator.
+# The lookbehind starts the search at the beginning of a run of blanks (a long run is read once).
+_SWITCHED_OFF = re.compile(r"(?<![ \t])[ \t]{4,}(?:/\*[^\n]*?\*/[ \t]*)*(?://[^\n]*)?\n")
 _BLANK_RUN = re.compile(r" {4,}")
 
 _IF = re.compile(r"(?<![\w$.])if\s*\(")
@@ -149,7 +155,7 @@ _URL_KEYS = frozenset({"url"})
 _INTEGER = re.compile(r"[+-]?\d+")
 _HEXADECIMAL = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]+)")
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
-_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|.))", re.DOTALL)
+_ESCAPE = re.compile(r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|.))", re.DOTALL)
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 
 _JSP_ELEMENT = re.compile(r"<%.*?(?:%>|\Z)", re.DOTALL)
@@ -329,14 +335,21 @@ def _clean(text: str, lines: _Lines) -> str:
         copied = scan = end
 
 
-def _unescape(body: str) -> str:
+def _unescape(body: str) -> str | None:
+    """The value of the text of a string literal, escapes read; ``None`` if it has no value (a lone surrogate)."""
+
     def one(found: re.Match[str]) -> str:
-        if found.group(1) or found.group(2):
-            return chr(int(found.group(1) or found.group(2), 16))
-        char = found.group(3)
+        digits = found.group(1) or found.group(2) or found.group(3)
+        if digits:
+            return chr(int(digits, 16))  # ValueError beyond U+10FFFF
+        char = found.group(4)
         return "" if char in ("\n", "\r\n") else _SIMPLE_ESCAPES.get(char, char)
 
-    return _ESCAPE.sub(one, body)
+    try:
+        # a pair of surrogate escapes (`\ud83d\ude00`) is one character; a surrogate left alone cannot be encoded
+        return _ESCAPE.sub(one, body).encode("utf-16", "surrogatepass").decode("utf-16")
+    except ValueError:  # UnicodeError is one
+        return None
 
 
 def _number(token: str) -> int | float | None:
@@ -357,8 +370,9 @@ def _number(token: str) -> int | float | None:
 class _Source:
     """A script text, its blanked view, and the match of every bracket (the brackets must balance)."""
 
-    def __init__(self, text: str, first_line: int) -> None:
+    def __init__(self, text: str, first_line: int, from_page: bool = False) -> None:
         self.text = text
+        self.from_page = from_page
         self.lines = _Lines(text, first_line)
         self.clean = _clean(text, self.lines)
         self.close_of: dict[int, int] = {}
@@ -395,11 +409,18 @@ class _Source:
         pos = offset - 1
         while pos >= 0 and self.clean[pos].isspace():
             pos -= 1
-        return pos >= 0 and self.clean[pos] in _EXPRESSION_BEFORE and not self.switched_off(pos + 1, offset)
+        if pos < 0 or self.clean[pos] not in _EXPRESSION_BEFORE:
+            return False
+        if self.clean[max(pos - 1, 0) : pos + 1] in ("++", "--"):
+            return False  # a postfix operator ends an operand: what follows is a new statement
+        return not self.switched_off(pos + 1, offset)
 
     def switched_off(self, start: int, end: int) -> bool:
-        """``True`` if ``text[start:end]`` ends a line with a run of blanks: a JSP element that was blanked there."""
-        return _SWITCHED_OFF.search(self.text, start, end) is not None
+        """``True`` if ``text[start:end]`` ends a line with a run of blanks: a JSP element that was blanked there.
+
+        Only a script that comes from a page has such elements: for a ``.js`` file this is always ``False``.
+        """
+        return self.from_page and _SWITCHED_OFF.search(self.text, start, end) is not None
 
     def args(self, open_at: int) -> list[tuple[int, int]]:
         """The ``(start, end)`` of each argument of the call whose ``(`` is at ``open_at``."""
@@ -422,8 +443,9 @@ class _Source:
     def literal(self, start: int, end: int) -> str | None:
         """The value of ``text[start:end]`` if it is exactly one string literal (a template without ``${``).
 
-        Comments around the literal do not matter. A string with a ``<%`` in it, or with a run of four blanks or
-        more (a JSP element that ``read_page`` turned into spaces), is not a literal: its value is not known.
+        Comments around the literal do not matter. A string with a ``<%`` in it is not a literal, and neither is
+        one with a run of four blanks or more in a script that comes from a page (a JSP element that ``read_page``
+        turned into spaces): its value is not known. Nor is a string with an unpaired surrogate escape.
         """
         part = self.clean[start:end]
         inner = part.strip()
@@ -431,7 +453,7 @@ class _Source:
             return None
         first = start + len(part) - len(part.lstrip())
         raw = self.text[first : first + len(inner)]
-        if len(raw) < 2 or raw[0] != raw[-1] or "<%" in raw or _BLANK_RUN.search(raw):
+        if len(raw) < 2 or raw[0] != raw[-1] or "<%" in raw or (self.from_page and _BLANK_RUN.search(raw)):
             return None
         if raw[0] in _STRING:
             return _unescape(raw[1:-1]) if _STRING[raw[0]].fullmatch(raw) else None
@@ -453,6 +475,7 @@ class _Source:
             return False, None
         part = self.clean[span[0] : span[1]]
         for begin, end in self.args(span[0] + len(part) - len(part.lstrip())):
+            begin = _SPACE.match(self.clean, begin, end).end()  # the comments are spaces in `clean`
             head = _MEMBER.match(self.text, begin, end)
             if head is not None and (head.group(1) or head.group(2) or head.group(3)) in keys:
                 return True, self.literal(head.end(), end)
@@ -624,19 +647,22 @@ def _http_calls(src: _Source) -> list[tuple[int, str | None, str | None]]:
 # -- entry points ------------------------------------------------------------------------------------------------
 
 
-def read_script(text: str, first_line: int = 1) -> Script:
+def read_script(text: str, first_line: int = 1, *, from_page: bool = False) -> Script:
     """Read one script.
 
     Args:
         text: the text of a ``.js`` file or of an inline ``<script>`` body; ``\\r\\n`` and ``\\r`` are read as ``\\n``.
         first_line: the line of the first character of ``text`` in the file (the line where the ``<script>`` tag
             ends, for an inline script): every line of the result is a line of the file.
+        from_page: ``True`` for the text of an inline ``<script>`` of a page (``InlineScript.text``), where
+            ``read_page`` turned the JSP elements into spaces: the rules for those (see the module docstring)
+            apply only then. A ``.js`` file is read with ``False``, and a string of four blanks is a string.
 
     Raises:
         ScriptParseError: a string, a template literal or a comment is not closed, the brackets do not balance, or
             a function declaration has no body. The message says the line. Never an ``IndexError``.
     """
-    src = _Source(text.replace("\r\n", "\n").replace("\r", "\n"), first_line)
+    src = _Source(text.replace("\r\n", "\n").replace("\r", "\n"), first_line, from_page)
     constants = _constants(src)
     names = frozenset(constant.name for constant in constants)
     spans: list[tuple[int, int, str, int]] = []  # (offset of the declaration, of the closing brace, name, arity)

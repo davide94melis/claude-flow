@@ -403,10 +403,89 @@ def test_a_switched_off_jsp_element_is_not_a_value():
         "var LIMITE = 5;\n"  # 7
         f'function g(a) {{ return fetch("{off}/api"); }}\n'  # 8
     )
-    script = read_script(text)
+    script = read_script(text, from_page=True)
     assert [(f.name, f.line) for f in script.functions] == [("f", 2), ("g", 8)]
     assert script.constants == (Constant("LIMITE", 5, 7),)
     assert script.http_calls == (HttpCall("GET", None, 8, "g", 1),)
+
+
+@pytest.mark.parametrize("comment", ["// righe", "/* righe */", "/* a */ // b"])
+def test_a_switched_off_element_before_a_comment_is_not_a_value(comment):
+    off = " " * 12  # `<%= count %>`
+    script = read_script(f"var n = {off} {comment}\nfunction f(a) {{ return a; }}\n", from_page=True)
+    assert [(f.name, f.line) for f in script.functions] == [("f", 2)]
+
+
+_PLAIN_JS = (
+    'var PAD = "    ";\n'  # 1
+    'var MSG = "Errore:    campo obbligatorio";\n'  # 2
+    "var MAX =    \n    9999;\n"  # 3-4: blanks at the end of the line
+    "var f =    \n    function (a) { return a; };\n"  # 5-6
+)
+
+
+def test_a_js_file_is_not_read_with_the_rules_of_a_page():
+    script = read_script(_PLAIN_JS)
+    assert script.constants == (
+        Constant("PAD", "    ", 1),
+        Constant("MSG", "Errore:    campo obbligatorio", 2),
+        Constant("MAX", 9999, 3),
+    )
+    assert [(f.name, f.line) for f in script.functions] == [("f", 5)]
+    assert read_script('fetch("/api/a    b");\n').http_calls[0].url == "/api/a    b"
+
+
+def test_a_page_script_is_read_with_the_rules_of_a_page():
+    # a run of four blanks is where read_page switched an element off: nothing is known of the value there
+    script = read_script(_PLAIN_JS, from_page=True)
+    assert script.constants == ()
+    assert script.functions == ()
+    assert read_script('fetch("/api/a    b");\n', from_page=True).http_calls[0].url is None
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ('$.ajax({url: "/api/x",\n  // verb\n  type: "POST"});', ("POST", "/api/x")),
+        ('fetch("/x", {\n  // the verb\n  method: "POST"\n});', ("POST", "/x")),
+        ('$.ajax({\n  // endpoint\n  url: "/api/x",\n  type: "POST"\n});', ("POST", "/api/x")),
+        ('fetch("/x", {/* v */ method: "PUT"});', ("PUT", "/x")),
+        ('$.ajax({ /* a */ /* b */ type: "DELETE", url: "/d" });', ("DELETE", "/d")),
+        ('$.ajax({\n  // url: "/old",\n  url: "/new"\n});', ("GET", "/new")),
+        ('$.ajax({\n  // quoted\n  "url": "/q",\n  /* too */ \'type\': "POST"\n});', ("POST", "/q")),
+        ('$.ajax({\n  // type: "GET",\n  type: "POST", url: "/p"\n});', ("POST", "/p")),
+        ('$.ajax({\n // a, b: "c"\n data: {type: "GET"},\n // v\n type: "PUT",\n url: "/u"\n});', ("PUT", "/u")),
+    ],
+)
+def test_a_comment_before_a_key_does_not_hide_it(call, expected):
+    (found,) = read_script(call + "\n").http_calls
+    assert (found.method, found.url) == expected
+
+
+@pytest.mark.parametrize("operator", ["++", "--"])
+def test_a_postfix_operator_does_not_make_the_next_function_an_expression(operator):
+    script = read_script(f"var i = 0;\ni{operator}\nfunction f() {{}}\nj{operator} // note\nfunction g() {{}}\n")
+    assert [(f.name, f.line) for f in script.functions] == [("f", 3), ("g", 5)]
+
+
+def test_unicode_escapes_of_a_string_constant():
+    text = (
+        'var A = "\\ud83d\\ude00";\n'  # 1: a pair of surrogates is one character
+        'var B = "\\u{1F600}";\n'  # 2
+        'var C = "\\ud83d";\n'  # 3: an unpaired surrogate: the value is not known
+        'var D = "\\u{110000}";\n'  # 4: out of range
+        'var E = "\U0001F600";\n'  # 5: the character itself
+        'var F = "\\u00e9\\x41";\n'  # 6
+    )
+    constants = read_script(text).constants
+    assert constants == (
+        Constant("A", "\U0001F600", 1),
+        Constant("B", "\U0001F600", 2),
+        Constant("E", "\U0001F600", 5),
+        Constant("F", "\u00e9A", 6),
+    )
+    for constant in constants:
+        constant.value.encode("utf-8")  # what a writer does with it
 
 
 def test_an_inline_script_of_a_page_with_a_switched_off_element():
@@ -421,7 +500,7 @@ def test_an_inline_script_of_a_page_with_a_switched_off_element():
         "jsp",
     )
     (inline,) = page.inline_scripts
-    script = read_script(inline.text, inline.first_line)
+    script = read_script(inline.text, inline.first_line, from_page=True)
     assert [(f.name, f.line, f.constants_used) for f in script.functions] == [("f", 5, ("MAX",))]
     assert script.constants == (Constant("MAX", 7, 4),)
 
