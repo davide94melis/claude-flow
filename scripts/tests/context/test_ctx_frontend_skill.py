@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from ctx_helpers import (
     PLUGIN_ROOT, SCRIPTS, bash_blocks, check_apply_reject_all, check_cited_commands, check_commit_snippet,
-    check_frontmatter, check_max_lines, check_sections_and_rules, cited_commands, cli_choices, passi,
+    check_frontmatter, check_max_lines, check_sections_and_rules, cited_commands, clean_env, cli_choices, passi,
 )
+from phase4_helpers import WRITTEN
+from sdlc_asis.fe_graph import FRONTEND_ONLY_EXTENSIONS
+from sdlc_asis.fe_outputs import summary_line
 from test_ctx_asis_skills import PHASE, SLASH
 
 NAME = "sdlc-asis-frontend"
@@ -137,10 +143,11 @@ def test_the_skill_says_what_goes_to_the_frontier(text):
     assert "non è testo UTF-8" in step or "non è UTF-8" in step
 
 
-def test_the_exit_codes_and_the_stop_rule_are_in_the_steps(text):
+def test_the_stop_rule_is_in_the_steps_and_the_exit_codes_in_the_prerequisites(text):
     steps = passi(text)
-    assert "exit 1" in steps.lower() and "exit 2" in steps.lower()
-    assert "Un exit 1 o 2 si riporta com'è" in steps or "su 1 e 2 **fermati**" in steps
+    assert "exit 0 (ok), 1 (rifiutato) o 2 (ambiente/argomenti): su 1 e 2 **fermati**" in steps
+    assert "nei Prerequisiti" in steps
+    assert "exit 2" in _section(text, "## Prerequisiti") and "exit 1" in _section(text, "## Prerequisiti")
 
 
 # --- prerequisiti e modalita' --------------------------------------------------------------------------------
@@ -195,3 +202,113 @@ def test_rules_state_the_static_and_the_read_only_limits(text):
     rules = _section(text, "## Regole fondamentali")
     for needle in ("solo statica", "intero perimetro", "as-is/fe/", "AskUserQuestion", "-I"):
         assert needle in rules, needle
+
+
+# --- giro di correzioni: ogni frase della skill e' vera rispetto al codice ----------------------------------------
+
+
+def _lines_with(step: str, *needles: str) -> list[str]:
+    return [line for line in step.split("\n") if all(needle in line for needle in needles)]
+
+
+def test_unresolved_call_covers_calls_links_and_actions_that_lead_nowhere(text):
+    step = _step_with(text, "frontend-extract")
+    lines = _lines_with(step, "`unresolved-call`:")
+    assert len(lines) == 1, "one line defines unresolved-call"
+    for needle in (
+        "non combacia con nessun endpoint", "un link o l'`action` di un form", "non porta a una pagina del grafo",
+        "`missing.jsp`", "percorso assoluto", "radice web", "espressione JSP nel percorso",
+    ):
+        assert needle in lines[0], needle
+
+
+def test_the_inventory_only_extensions_are_the_ones_of_the_code(text):
+    step = _step_with(text, "frontend-extract")
+    for extension in sorted(FRONTEND_ONLY_EXTENSIONS):
+        assert f"`{extension}`" in step, extension
+    assert "`.ts`" in step and "`language-inventory-only:ts`" in step
+    assert "estensione senza il punto" in step
+
+
+def test_only_some_top_level_functions_are_nodes_and_the_rest_is_said(text):
+    step = _step_with(text, "frontend-extract")
+    for needle in (
+        "`function f(...)`", "`var`, `let` o `const f = function(...)`", "funzioni freccia", "metodi di un oggetto",
+        "funzioni annidate", "si esegue subito", "non vanno in frontiera",
+    ):
+        assert needle in step, needle
+    assert "ogni funzione JavaScript di primo livello" not in text
+    figures = "\n".join(_lines_with(text, "`functions`"))
+    assert "`function f(...)`" in figures and "senza nessuna riga in frontiera" in figures
+    rule = next(line for line in _section(text, "## Regole fondamentali").split("\n") if line.startswith("7."))
+    assert "funzioni freccia" in rule and "non danno" in rule and "frontiera" in rule
+
+
+def test_consumes_comes_from_javascript_calls_and_from_links_and_actions(text):
+    step = _step_with(text, "frontend-extract")
+    lines = _lines_with(step, "`CONSUMES`", "`$.getJSON`")
+    assert lines, "no line lists the calls of CONSUMES with $.getJSON"
+    for needle in (
+        "`fetch`", "`xhr.open`", "`$.ajax`", "`$.get`", "`$.post`", "`href`", "`action`", "combaciano con un endpoint",
+    ):
+        assert needle in lines[0], needle
+
+
+def test_fields_csv_has_a_row_for_a_field_outside_every_form(text):
+    step = _step_with(text, "frontend-extract")
+    line = _lines_with(step, "as-is/fe/fields.csv")[0]
+    assert "campo che ha un nome" in line and "colonna `form` è vuota" in line and "fuori da ogni form" in line
+
+
+def test_prerequisites_say_what_is_left_after_a_late_error_and_where_unread_repos_are(text):
+    prerequisites = _section(text, "## Prerequisiti")
+    for needle in (
+        "a scrivere i file, a unire gli strati o ad aggiornare il manifest", "dopo la prima scrittura",
+        "riscrive tutto con gli stessi byte", "as-is/slice-plan.md", "non li nomina",
+    ):
+        assert needle in prerequisites, needle
+    assert "Senza questo strato" in prerequisites
+
+
+def test_exit_codes_are_said_once_in_the_prerequisites(text):
+    step = _step_with(text, "frontend-extract")
+    assert "**Codici di uscita.**" not in text
+    assert "nei Prerequisiti" in step and "codici d'uscita" in step
+
+
+def test_the_italian_does_not_confuse_the_two_halves_and_names_the_subject(text):
+    assert "metà dinamica" not in text
+    assert "analisi a runtime" in text
+    last = _steps(text)[-1]
+    assert "Non provare a lanciarli" not in last and "Non lanciare nessuno dei tre comandi" in last
+    for line in _step_with(text, "frontend-extract").split("\n"):
+        assert len(line) < 650, line[:80]
+
+
+def test_the_options_the_skill_cites_are_those_of_the_help_of_frontend_extract(text, tmp_path):
+    done = subprocess.run(
+        [sys.executable, str(LAUNCHER), "frontend-extract", "--help"],
+        capture_output=True, text=True, cwd=tmp_path, env=clean_env(), encoding="utf-8",
+    )
+    assert done.returncode == 0, done.stderr
+    in_help = set(re.findall(r"(?m)^\s+(--[a-z][a-z-]*(?: [A-Z]+)?)\s", done.stdout)) - {"--help"}
+    assert in_help == {"--sdlc-local PATH", "--checkouts-dir DIR"}, in_help
+    step = _step_with(text, "frontend-extract")
+    cited = set(re.findall(r"`(--[a-z][a-z-]*(?: [A-Z]+)?)`", step))
+    assert cited == in_help, cited
+
+
+def test_the_summary_line_and_the_number_of_lines_are_those_of_the_command(text):
+    step = _step_with(text, "frontend-extract")
+    template = re.search(r"`(frontend: <N> screens[^`]*)`", step)
+    assert template, "no model of the summary line"
+    result = SimpleNamespace(
+        counts={
+            "screens": 5, "functions": 27, "navigates": 11, "consumes": 3, "unresolved_calls": 2,
+            "partial_parse": {"not-utf8": 1}, "language_inventory_only": {"ts": 4},
+        },
+        frontier=[("n", "r", "e")] * 7,
+    )
+    actual = summary_line(result)
+    assert re.sub(r"\d+", "<X>", actual) == re.sub(r"<[A-Za-z]>", "<X>", template.group(1))
+    assert len(WRITTEN) == 11 and "(undici righe)" in step
