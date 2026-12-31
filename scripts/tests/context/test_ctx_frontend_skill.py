@@ -312,3 +312,71 @@ def test_the_summary_line_and_the_number_of_lines_are_those_of_the_command(text)
     actual = summary_line(result)
     assert re.sub(r"\d+", "<X>", actual) == re.sub(r"<[A-Za-z]>", "<X>", template.group(1))
     assert len(WRITTEN) == 11 and "(undici righe)" in step
+
+
+# --- revisione finale della Parte 1: i limiti dichiarati --------------------------------------------------------
+
+
+def test_the_navigations_that_the_command_does_not_read_are_said(text):
+    step = _step_with(text, "frontend-extract")
+    line = _lines_with(step, "Non legge altre navigazioni")
+    assert len(line) == 1
+    for needle in (
+        "`location.href`", "`window.location`", "`location.assign`", "`location.replace`", "`window.open`",
+        '`<meta http-equiv="refresh">`', "`<c:redirect>`", "`<iframe src>`", "`<frame src>`", "`onsubmit`",
+        "né un arco né una riga di frontiera", "`navigates` è un numero minimo",
+    ):
+        assert needle in line[0], needle
+    rule = next(line for line in _section(text, "## Regole fondamentali").split("\n") if line.startswith("7."))
+    assert "`location.href`" in rule and "`navigates`" in rule
+
+
+def test_a_link_that_starts_with_an_expression_is_read_without_it(text):
+    step = _step_with(text, "frontend-extract")
+    line = _lines_with(step, "`${pageContext.request.contextPath}/ordini.jsp`")
+    assert len(line) == 1 and "senza l'espressione" in line[0] and "una sola pagina dello stesso repo" in line[0]
+    assert "se l'espressione sta solo all'inizio" in _lines_with(step, "`unresolved-call`:")[0]
+
+
+def test_the_skill_says_why_a_screen_is_empty_and_which_handler_wins(text):
+    step = _step_with(text, "frontend-extract")
+    line = _lines_with(step, "`read_error`")
+    assert len(line) == 1
+    for needle in (
+        "`not-utf8`", "`page-parse-error`", "`script-parse-error`", "né collegamenti", "guarda `read_error`",
+    ):
+        assert needle in line[0], needle
+    rules = _lines_with(step, "as-is/fe/validation-rules.json", "`onsubmit`")[0]
+    assert "la prima funzione che il testo di `onsubmit` chiama" in rules
+    assert "vince l'ultima dichiarazione nell'ordine del documento" in rules
+    consumes = _lines_with(step, "`CONSUMES`", "`$.getJSON`")[0]
+    assert "`sendRedirect`" in consumes and "`jsp:forward`" in consumes
+    assert "ISO-8859-1" in _lines_with(step, "`partial-parse`:")[0]
+
+
+def test_the_figures_of_the_report_say_what_they_count(text):
+    frontier = _lines_with(text, "`unresolved_calls`, `partial_parse`")
+    assert len(frontier) == 1
+    for needle in (
+        "`not-utf8`, `page-parse-error` e `script-parse-error`", "per estensione, senza il punto",
+        "due chiamate sulla stessa riga contano una volta", "`self_links` ed `external_links` contano le occorrenze",
+    ):
+        assert needle in frontier[0], needle
+    handlers = _lines_with(text, "`unresolved_handlers`:")
+    assert len(handlers) == 1 and "È un numero minimo" in handlers[0]
+
+
+def test_the_skill_says_to_build_the_capabilities_again_after_the_frontend(text):
+    line = _lines_with(_steps(text)[2], "`capabilities-build`")  # the step that reports the outcome
+    assert len(line) == 1
+    for needle in (
+        "`frontend-extract`", "`NAVIGATES`", "`CONSUMES`", "non si aggiorna da sola", "Nessun controllo lo segnala",
+    ):
+        assert needle in line[0], needle
+
+
+def test_the_commit_confirmation_is_not_a_phase_gate_and_the_contract_says_so(text):
+    gate = _section(text, "## Gate")
+    assert len([ln for ln in gate.split("\n") if ln.startswith("| ⏸")]) == 1
+    assert "non un gate di fase" in gate and "`gate: false`" in gate and "nessuna scelta umana sul contenuto" in gate
+    assert json.loads(CONTRACT.read_bytes().decode("utf-8"))["gate"] is False
