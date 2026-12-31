@@ -8,8 +8,26 @@
     "validate"
   ],
   "work_dir": "as-is/.work/frontend/",
-  "entry": [],
-  "exit": [],
+  "entry": [
+    "as-is/discovery/landscape.yaml",
+    "as-is/inventory.jsonl",
+    "as-is/graph/layers/scan.nodes.csv",
+    "as-is/graph/layers/scan.edges.csv"
+  ],
+  "exit": [
+    "as-is/fe/screens.json",
+    "as-is/fe/navigation.json",
+    "as-is/fe/navigation.graphml",
+    "as-is/fe/fields.csv",
+    "as-is/fe/validation-rules.json",
+    "as-is/fe/extraction-report.json",
+    "as-is/graph/layers/frontend.nodes.csv",
+    "as-is/graph/layers/frontend.edges.csv",
+    "as-is/graph/layers/frontend.frontier.csv",
+    "as-is/graph/nodes.csv",
+    "as-is/graph/edges.csv",
+    "as-is/manifest.json"
+  ],
   "gate": false,
   "graph_layer": "frontend"
 }
