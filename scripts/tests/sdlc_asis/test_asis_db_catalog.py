@@ -248,7 +248,8 @@ def test_a_column_only_of_the_catalog_has_the_line_it_has_in_the_normalized_colu
 
 def test_the_line_counts_the_line_breaks_inside_the_cells_that_come_before(tmp_path: Path) -> None:
     files = export_files()
-    files["columns.csv"][0] = ("OFAPP", "CLIENTI", "ID_CLIENTE", "1", "NUMBER", "22", "10", "0", "N", "CASE\nWHEN 1=1\nTHEN 2 END")
+    # a free text is one line (R04a-112): the line breaks that come before are those of a cell that is not free text
+    files["columns.csv"][0] = ("OFAPP", "CLIENTI", "ID_CLIENTE", "1", "NUMBER\n(\n22)", "22", "10", "0", "N", "")
     schema = merged(tmp_path, files)
     text = normalized_files(load(tmp_path / "again", files))["columns.csv"]
     column = {c.name: c for c in schema.tables["CLIENTI"].columns}["RAGIONE_SOCIALE"]
@@ -268,7 +269,7 @@ def test_a_bom_crlf_an_upper_case_header_and_quoted_cells_read_the_same_as_the_p
     raw = {n: ("﻿" + csv_text(n, r, eol="\r\n", upper=True)).encode("utf-8") for n, r in files.items()}
     odd = read_catalog(write_export(tmp_path / "odd", raw))
     assert odd.files == plain.files
-    assert odd.files["table_comments.csv"][0][2] == 'Say "hello", then\nleave'
+    assert odd.files["table_comments.csv"][0][2] == 'Say "hello", then leave'  # the line break of a free text is a space
     assert normalized_files(odd) == normalized_files(plain)
 
 

@@ -17,11 +17,14 @@ of a catalog are free text of the customer.
   nothing (NULL: a ``CHECK`` has no ``position``, a ``DATE`` has no precision); they are canonicalized as
   ``str(int(x))``. ``nullable`` is ``Y`` or ``N``, ``uniqueness`` is ``UNIQUE`` or ``NONUNIQUE``, ``status`` is
   ``ENABLED``, ``DISABLED`` or empty, ``constraint_type`` is one of ``P U R C V O``.
-* The free text columns (``comments`` of the two comment files, ``data_default``, ``search_condition``) go through
-  ``discovery_screen.personal_data``: a match refuses the export, and the message names the detector, not the text.
-  What passes (a phone number does: the screen does not refuse ``PHONE``) is redacted here, once, with
-  ``egress.redact``: the rows, the model and the normalized files hold the same text, and redacting it again changes
-  nothing. The identifier columns are never screened (a 16 character name can match the pattern of a tax code or an
+* The free text columns (``comments`` of the two comment files, ``data_default``, ``search_condition``) are put on
+  one line first (R04a-112): every run of whitespace, line breaks, tabs and no-break spaces included, becomes one
+  space, so that a value a line break splits (``+39 333<LF>1234567``, an IBAN on two lines) is read by the detectors
+  as it would be on one. The text then goes through ``discovery_screen.personal_data``: a match refuses the export,
+  and the message names the detector, not the text. What passes (a phone number does: the screen does not refuse
+  ``PHONE``) is redacted here, once, with ``egress.redact``: the rows, the model and the normalized files hold the
+  same one-line text, and reading it again changes nothing. (An e-mail or a tax code split by a line break is joined
+  by a space, and no detector reads it so: a limit of ``egress``.) The identifier columns are never screened (a 16 character name can match the pattern of a tax code or an
   IBAN).
 * A key is never repeated, whatever the letter case: ``columns.csv`` by (owner, table, column), ``constraints.csv`` by
   (owner, constraint), ``constraint_columns.csv`` by (owner, constraint, column), ``indexes.csv`` by (owner, index),
@@ -104,6 +107,7 @@ _KEYS: dict[str, tuple[str, ...]] = {
     "column_comments.csv": ("owner", "table_name", "column_name"),
 }
 _INTEGER = re.compile(r"-?[0-9]{1,18}")  # a scale can be negative; the bound keeps ``int`` away from huge numbers
+_WHITESPACE = re.compile(r"\s+")  # for ``str``: line breaks, tabs, no-break and other Unicode spaces
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # not the tab, the line feed (the CR is gone)
 
 Plan = list[tuple[int, str, str | tuple[str, ...]]]  # (index of the cell, name of the column, its rule)
@@ -158,18 +162,26 @@ def _plan(name: str) -> Plan:
     return [(header.index(column), column, rule) for column, rule in _RULES[name].items()]
 
 
+def _one_line(text: str) -> str:
+    """Every run of whitespace (line breaks, tabs, no-break spaces included) as one space, the ends stripped."""
+    return _WHITESPACE.sub(" ", text).strip()
+
+
 def _free_text(name: str, line: int, column: str, cell: str, memo: dict[str, str]) -> str:
-    """``cell`` screened (personal data or a secret refuses the export), then redacted; once per distinct text."""
+    """``cell`` on one line, screened (personal data or a secret refuses the export), then redacted; once per text."""
     if cell not in memo:
-        found = personal_data(cell)
+        # the detectors read a value that a line break, a tab or a no-break space splits as two words: they see it
+        # only on one line (the text of a catalog has no line break that means something)
+        text = _one_line(cell)
+        found = personal_data(text)
         if found:
             raise fail(
                 name, line, column,
                 f"matches a detector of personal data or secrets ({detector_list(found)}); the value is not "
                 "repeated: remove it from the export",
             )
-        # strip: a data tuple on two lines leaves a line break at the end, which a second read would take away
-        memo[cell] = redact(cell, language=None).text.strip()
+        # on one line again: a data tuple on two lines leaves a line break, which a second read would take away
+        memo[cell] = _one_line(redact(text, language=None).text)
     return memo[cell]
 
 

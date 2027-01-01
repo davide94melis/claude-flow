@@ -75,7 +75,7 @@ def test_the_line_of_a_control_character_counts_the_line_breaks_inside_the_cells
 def test_a_tab_and_a_line_break_inside_a_comment_are_not_control_characters(tmp_path: Path) -> None:
     files = export_files()
     files["table_comments.csv"] = [("OFAPP", "CLIENTI", "a\tb\nc")]
-    assert load(tmp_path, files).files["table_comments.csv"][0][2] == "a\tb\nc"
+    assert load(tmp_path, files).files["table_comments.csv"][0][2] == "a b c"  # accepted, and on one line (R04a-112)
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +179,7 @@ def test_a_free_text_is_redacted_once_when_it_is_read_and_never_again(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# (3) repeated keys
+# (2b) free text on one line: whitespace collapses before the detectors (R04a-112)
 # ---------------------------------------------------------------------------
 
 DUPLICATES = [  # file, the row to repeat, the cell to change, its new value, the column the message names
@@ -191,6 +191,193 @@ DUPLICATES = [  # file, the row to repeat, the cell to change, its new value, th
     ("table_comments.csv", 0, 2, "Another text", "table_name"),
     ("column_comments.csv", 0, 3, "Another text", "column_name"),
 ]
+
+FREE_TEXT_PLACES = [  # file, row of the file, index of the cell, the cell with a marker where the text goes
+    ("table_comments.csv", 0, 2, "Call <X> now"),
+    ("column_comments.csv", 0, 3, "Ask <X>"),
+    ("columns.csv", 2, 9, "'<X>'"),  # data_default
+    ("constraints.csv", 4, 7, "FIDO <> '<X>'"),  # search_condition
+]
+SPLIT_PHONES = [
+    "+39 333\n1234567", "333\t1234567", "+39\u00a0333\u00a01234567", "+39\n333\n1234567", "+39 333 \n\n  1234567",
+    "0039\u2003333\t1234567",
+]
+SPLIT_IBANS = ["IT60X0542811\n101000000123456", "IT60 X054 2811\n1010 0000 0123 456", "IT60X0542811\t101000000123456"]
+SPLIT_NAMES = ["mario.rossi\n@example.com", "RSSMRA85T\n10A562S"]  # no detector reads either once it is on one line
+ORDINARY = "Credit line,\n  in euro\t\t(EUR)\u00a0only\n\n"
+
+
+def free_text_export(place: tuple, text: str) -> dict:
+    name, row, index, cell = place
+    files = export_files()
+    rows = files[name]
+    rows[row] = rows[row][:index] + (cell.replace(MARKER, text),) + rows[row][index + 1:]
+    return files
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def free_text_cells(schema) -> list[str]:
+    """The four free texts of the model, in the order of ``FREE_TEXT_PLACES``."""
+    clienti = schema.tables["CLIENTI"]
+    fido = {c.name: c for c in clienti.columns}["FIDO"]
+    return [clienti.comment, fido.comment, fido.default, clienti.checks[0].condition]
+
+
+@pytest.mark.parametrize("place", FREE_TEXT_PLACES, ids=lambda p: p[0])
+@pytest.mark.parametrize("phone", SPLIT_PHONES, ids=repr)
+def test_a_phone_number_split_by_a_line_break_a_tab_or_a_space_is_redacted(tmp_path: Path, place: tuple, phone: str) -> None:
+    catalog = load(tmp_path, free_text_export(place, phone))
+    schema = merge_catalog(EMPTY_DDL, catalog, "OFPROD")
+    texts = normalized_files(catalog)
+    for text in (repr(schema), repr(catalog.files), *texts.values()):
+        assert "1234567" not in text and "333" not in text and "+39" not in text and "0039" not in text
+    assert "PHONE" in texts[place[0]] and "PHONE" in free_text_cells(schema)[FREE_TEXT_PLACES.index(place)]
+
+
+@pytest.mark.parametrize("place", FREE_TEXT_PLACES, ids=lambda p: p[0])
+@pytest.mark.parametrize("iban", SPLIT_IBANS, ids=repr)
+def test_an_iban_split_by_a_line_break_or_a_tab_is_refused_without_repeating_it(tmp_path: Path, place: tuple, iban: str) -> None:
+    message = refusal(tmp_path, free_text_export(place, iban))
+    assert f"{place[0]} line {place[1] + 2}" in message and "IBAN=1" in message
+    assert "0542811" not in message and "101000000" not in message and "X054" not in message
+
+
+@pytest.mark.parametrize("place", FREE_TEXT_PLACES, ids=lambda p: p[0])
+@pytest.mark.parametrize("name", SPLIT_NAMES, ids=repr)
+def test_an_email_or_a_tax_code_split_by_a_line_break_is_joined_by_one_space(tmp_path: Path, place: tuple, name: str) -> None:
+    # the detectors of ``egress`` read neither ``mario.rossi @example.com`` nor ``RSSMRA85T 10A562S`` (a limit of
+    # theirs, egress is frozen): what is pinned here is that the line break is gone, the same in every place
+    catalog = load(tmp_path, free_text_export(place, name))
+    schema = merge_catalog(EMPTY_DDL, catalog, "OFPROD")
+    assert all("\n" not in cell for cell in free_text_cells(schema))
+    assert one_line(name) in free_text_cells(schema)[FREE_TEXT_PLACES.index(place)]
+    assert one_line(name) in normalized_files(catalog)[place[0]]
+
+
+@pytest.mark.parametrize("place", FREE_TEXT_PLACES, ids=lambda p: p[0])
+def test_an_ordinary_multi_line_free_text_becomes_one_line_in_the_catalog_the_model_and_the_files(
+    tmp_path: Path, place: tuple
+) -> None:
+    catalog = load(tmp_path, free_text_export(place, ORDINARY))
+    schema = merge_catalog(EMPTY_DDL, catalog, "OFPROD")
+    cells = free_text_cells(schema)
+    expected = one_line(ORDINARY)
+    assert expected == "Credit line, in euro (EUR) only"
+    assert expected in cells[FREE_TEXT_PLACES.index(place)]
+    assert all(cell == one_line(cell) for cell in cells)
+    assert expected in repr(catalog.files[place[0]]) and expected in normalized_files(catalog)[place[0]]
+
+
+@pytest.mark.parametrize("text", [ORDINARY, *SPLIT_PHONES, *SPLIT_NAMES, "INSERT INTO T VALUES ('Mario',\n'Rossi')"], ids=repr)
+def test_a_free_text_with_whitespace_reads_back_byte_for_byte_from_the_normalized_folder(tmp_path: Path, text: str) -> None:
+    original = load(tmp_path / "a", free_text_export(FREE_TEXT_PLACES[1], text))
+    texts = normalized_files(original)
+    folder = tmp_path / "norm"
+    folder.mkdir()
+    for name, content in texts.items():
+        (folder / name).write_bytes(content.encode("utf-8"))
+    assert normalized_files(read_catalog(folder)) == texts
+
+
+def test_whitespace_and_phone_fragments_in_any_mix_read_back_byte_for_byte(tmp_path: Path) -> None:
+    rng = random.Random(112)
+    pieces = ["alpha", "beta", "+39", "333", "1234567", "02", "'x'", "(", ")", "VALUES", "INSERT INTO T", ",", "<>", "1"]
+    spaces = [" ", "  ", "\n", "\t", "\u00a0", " \n ", "\n\n", "\u2003", ""]
+    rows = []
+    for n in range(1, 401):
+        text = "".join(rng.choice(pieces) + rng.choice(spaces) for _ in range(rng.randint(1, 9)))
+        if personal_data(one_line(text)):
+            continue  # a refusal is tested above: here only what the screen lets through
+        rows.append(("OFAPP", "T", f"C{n}", str(n), "CHAR", "1", "", "", "Y", text))
+    assert len(rows) > 200  # most of the mixes pass the screen, so the test is not empty
+    original = load(tmp_path / "a", {"columns.csv": rows})
+    texts = normalized_files(original)
+    folder = tmp_path / "norm"
+    folder.mkdir()
+    for name, content in texts.items():
+        (folder / name).write_bytes(content.encode("utf-8"))
+    again = read_catalog(folder)
+    assert normalized_files(again) == texts and again.files == original.files
+    assert all(row[9] == one_line(row[9]) for row in original.files["columns.csv"])
+
+
+def test_a_free_text_is_screened_and_redacted_on_its_one_line_form_once(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+    real = db_catalog_csv.redact
+
+    def counting(text: str, **options):
+        calls.append(text)
+        return real(text, **options)
+
+    monkeypatch.setattr(db_catalog_csv, "redact", counting)
+    rows = [("OFAPP", "T", f"C{n}", str(n), "CHAR", "1", "", "", "Y", "'a'\n\t'b'") for n in range(1, 51)]
+    load(tmp_path, {"columns.csv": rows})
+    assert calls == ["'a' 'b'"]  # the detectors never saw the line break; one call for fifty equal defaults
+
+
+def test_a_cell_is_one_line_whatever_the_redaction_hands_back(tmp_path: Path, monkeypatch) -> None:
+    class Redacted:
+        text = " one\ntwo  three\n"
+
+    monkeypatch.setattr(db_catalog_csv, "redact", lambda text, **options: Redacted)
+    files = export_files()
+    files["table_comments.csv"] = [("OFAPP", "CLIENTI", "anything")]
+    assert load(tmp_path, files).files["table_comments.csv"][0][2] == "one two three"
+
+
+# ---------------------------------------------------------------------------
+# (2c) the strip of every cell is pinned: a padded key repeats, a padded integer is read
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pad", [" {} ", "\t{}", "{}\u00a0"], ids=repr)
+@pytest.mark.parametrize("name, k, change, value, column", DUPLICATES)
+def test_a_key_written_with_padding_is_the_same_key(
+    tmp_path: Path, name: str, k: int, change: int, value: str, column: str, pad: str
+) -> None:
+    files = export_files()
+    repeat = list(files[name][k])
+    repeat[change] = value
+    repeat[0] = pad.format("ofapp")  # ' ofapp ' against OFAPP: the owner is the first cell of every file
+    files[name].append(tuple(repeat))
+    message = refusal(tmp_path, files)
+    assert f"{name} line {len(files[name]) + 1}, column '{column}'" in message and "repeated" in message
+    assert f"first on line {k + 2}" in message
+
+
+def test_the_other_cells_of_a_key_written_with_padding_are_the_same_key(tmp_path: Path) -> None:
+    files = export_files()
+    files["columns.csv"].append((" OFAPP", "CLIENTI ", " FIDO ", "9", "DATE", "", "", "", "Y", ""))
+    message = refusal(tmp_path, files)
+    assert "columns.csv line 9, column 'column_name'" in message and "first on line 4" in message
+
+
+@pytest.mark.parametrize("name, row, index, padded, expected", [
+    ("columns.csv", 2, 3, " 3 ", "3"),  # column_id
+    ("columns.csv", 2, 5, "  22\t", "22"),  # data_length
+    ("columns.csv", 2, 7, " 2 ", "2"),  # data_scale
+    ("constraint_columns.csv", 0, 4, " 1 ", "1"),  # position
+    ("index_columns.csv", 0, 4, "\t1", "1"),  # column_position
+    ("columns.csv", 2, 8, " N ", "N"),  # nullable (an enumerated cell)
+    ("constraints.csv", 0, 6, " ENABLED ", "ENABLED"),  # status
+    ("indexes.csv", 0, 3, " UNIQUE", "UNIQUE"),  # uniqueness
+])
+def test_a_padded_integer_or_enumerated_cell_reads_as_its_value(
+    tmp_path: Path, name: str, row: int, index: int, padded: str, expected: str
+) -> None:
+    files = export_files()
+    rows = files[name]
+    rows[row] = rows[row][:index] + (padded,) + rows[row][index + 1:]
+    assert load(tmp_path, files).files[name][row][index] == expected
+
+
+# ---------------------------------------------------------------------------
+# (3) repeated keys
+# ---------------------------------------------------------------------------
+
 
 
 @pytest.mark.parametrize("lower_owner", [False, True])

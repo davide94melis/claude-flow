@@ -27,8 +27,9 @@ What the merge does with the export (every rule is tested):
 * Indexes: one that carries the name of a ``P`` or ``U`` constraint is dropped (the constraint holds it), and so is one
   that has a column that is not a column of the table (a functional index: the export does not say what its
   expressions are, and a unique index on ``ID`` and an expression is not a unique index on ``ID``).
-* Free text (comments, defaults, conditions) was screened and redacted with ``egress.redact`` when the export was read
-  (as in ``db_ddl``), so the model and the normalized files hold the same text and the merge keeps it as it is.
+* Free text (comments, defaults, conditions) was put on one line, screened and redacted with ``egress.redact`` when
+  the export was read (as in ``db_ddl``), so the model and the normalized files hold the same text and the merge keeps
+  it as it is.
 * A name that two owners of the export share is one table (the last owner in order wins) and one entry of
   ``collisions``.
 * The rows of a table that ``columns.csv`` does not list (the constraints of a view, say) are not in the model.
