@@ -3,13 +3,15 @@
 * ``OrmRelation`` is a foreign key that the mapping of an ORM declares (``source`` is ``jpa`` or ``hbm``): ``columns`` of
   ``table`` point at ``parent_columns`` of ``parent_table`` (empty when the parent table is unknown or has no primary key).
 * ``ColumnMapping`` is one place where a column is tied to a field of a class: ``code_type`` is the qualified name of the
-  class when it is a type of the repo (the simple name otherwise), ``match`` is ``same`` when the column without ``_``, in
-  lower case, is the field in lower case and ``different`` otherwise; ``source`` is ``resultset``, ``jpa`` or ``hbm`` and
-  ``line`` the line of the place (the literal ``rs.get<X>("<COL>")``, the annotated field, the XML element).
+  class (a ``ResultSet`` mapping needs a class of the repo; an hbm class is named as the file writes it), ``match`` is
+  ``same`` when the column without ``_``, in lower case, is the field in lower case and ``different`` otherwise; ``source``
+  is ``resultset``, ``jpa`` or ``hbm`` and ``line`` the line of the place (the literal ``rs.get<X>("<COL>")``, the annotated
+  field, the XML element).
 * ``OrmResult`` holds both lists sorted, the entities (qualified class name to table), the frameworks it does not read
-  (``mybatis``), the problems ``(repo, path, line, reason)`` (a fixed sentence, never text of the file) and the number of
-  ``ResultSet`` columns it could not tell the table of. ``jpa_entities``, ``hbm_classes`` and ``orm_files`` are the counters
-  of the extraction report.
+  (``mybatis``), the problems ``(repo, path, line, reason)`` (a fixed sentence, never text of the file) and two counts of
+  ``ResultSet`` getter literals that give no row: ``ambiguous`` (the column is in several tables and the class does not tell
+  which) and ``unresolved`` (the column is in no table of the schema: an alias, a computed column, a partial DDL).
+  ``jpa_entities``, ``hbm_classes`` and ``orm_files`` are the counters of the extraction report.
 
 Every name is normalized the way a ``TBL:`` id is: upper case, no schema prefix, no quotes.
 """
@@ -20,9 +22,8 @@ from dataclasses import dataclass
 
 from .db_model import SchemaModel
 
-__all__ = ["ColumnMapping", "OrmRelation", "OrmResult", "SOURCES"]
+__all__ = ["ColumnMapping", "OrmRelation", "OrmResult"]
 
-SOURCES: tuple[str, ...] = ("resultset", "jpa", "hbm")
 _ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 _QUOTES = re.compile(r"[\"`\[\]\s]")
 _PARENS = re.compile(r"[()]")
@@ -64,6 +65,7 @@ class OrmResult:
     jpa_entities: int = 0
     hbm_classes: int = 0
     orm_files: int = 0
+    unresolved: int = 0
 
 
 def normalize_name(raw: str) -> str:

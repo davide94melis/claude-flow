@@ -1,17 +1,25 @@
-"""Column-to-field mappings read from ``ResultSet`` code (plan 04a, Task 10; DP04a-12).
+"""Column-to-field mappings read from ``ResultSet`` code (plan 04a, Task 10; DP04a-12, R04a-114).
 
-In a method body, ``<recv>.set<F>(..)`` is a mapping when its argument holds ONE source of a column: a single
-``<rs>.get<X>("<COL>")`` (``X`` a JDBC type; the getter may be wrapped in calls: ``nonNullo(rs.getBigDecimal("COL"))``)
-or a local variable that was initialized from one (``BigDecimal v = rs.getBigDecimal("COL"); .. x.setF(v ..)``, up to the
-next assignment of the variable). Two sources in one argument, a numeric index, a name that is not a literal, a getter
-that is no JDBC one (``getParameter``) give nothing. The type of ``<recv>`` is the one of its nearest declaration above
-(``<Type> <recv> = ..``), else the one of a parameter of the method; any other receiver (a field, a call, ``this``) is not
-read. ``line`` is the line of the literal. ``code_field`` is the setter name without ``set``, decapitalized as a bean
-property is (``setURL`` is ``URL``).
+In a method body, ``<recv>.set<F>(..)`` is a mapping when its ONE argument (no comma at the top level of its parentheses)
+holds ONE source of a column: a single ``<rs>.get<X>("<COL>")`` (``X`` a JDBC type; the getter may be wrapped in calls:
+``nonNullo(rs.getBigDecimal("COL"))``) or a local variable that was initialized from one (``BigDecimal v =
+rs.getBigDecimal("COL"); .. x.setF(v ..)``, up to the next assignment of the variable). Two sources in one argument, a numeric
+index, a name that is not a literal, a getter that is no JDBC one (``getParameter``) give nothing; a setter with two
+arguments is a bind (``ps.setString(1, rs.getString("COL"))``), not a bean setter. The type of ``<recv>`` is the one of its
+nearest declaration above (``<Type> <recv> = ..``), else the one of a parameter of the method, and it must be a class of the
+repo: a receiver of any other type (``Calendar``, ``PreparedStatement``, ``Statement``) gives nothing. ``line`` is the line of
+the literal. ``code_field`` is the setter name without ``set``, decapitalized as a bean property is (``setURL`` is ``URL``).
 
 The table of a column is the only table of the schema that has it; else the only one among those the class that holds the
 method reads or writes (the tables of its statements: ``src`` ``M:<fqn>#..`` or ``T:<fqn>``); else the column is ambiguous
-and counted once for each literal. A column that no table of the schema has gives nothing (not even an ambiguity).
+and counted once for each literal. A column that no table of the schema has (an alias, a computed column, a column that a
+partial DDL lacks) gives no row and is counted once for each literal in ``unresolved``.
+
+Known limits (each is pinned by a test): the literal is the column name, the ``SELECT`` list is not read, so an alias that is
+the name of another column of the schema (``SELECT RAG_SOC AS NOTE`` .. ``getString("NOTE")``) gives that column, a ``different``
+row that is false; the receiver of the getter is not checked to be a ``ResultSet`` (``json.getString("RAG_SOC")`` maps when the
+key is a column); a receiver declared by an enhanced ``for`` (``for (Cli d : list)``), a field, ``this`` or a call is not
+read; a bean setter with two arguments is not read.
 """
 from __future__ import annotations
 
@@ -37,13 +45,14 @@ _GETTER = re.compile(rf"(?<![\w$.]){_NAME}\s*\.\s*get(?:{_JDBC})(?![\w$])\s*\(")
 _LITERAL = re.compile(r'\s*(?P<quote>")(?P<column>[A-Za-z_][\w$#]*)"\s*\)')  # read in the text: the masked one blanks it
 _NOT_TYPES = r"(?:return|throw|else|new|case|yield|assert|do|goto|package|import)"
 _LOCAL = re.compile(
-    rf"(?<![\w$.])(?!{_NOT_TYPES}(?![\w$]))(?P<type>{_NAME}(?:\s*\.\s*{_NAME})*)(?:\s*<[\w$.,\s?\[\]<>&@]*>)?(?:\s*\[\s*\])*"
+    rf"(?<![\w$.])(?!{_NOT_TYPES}(?![\w$]))(?P<type>{_NAME}(?:\s*\.\s*{_NAME})*)(?:\s*<[\w$.,\s?\[\]<>&@]{{0,200}}>)?(?:\s*\[\s*\])*"
     rf"\s+(?P<name>{_NAME})\s*=(?!=)"
 )
 _VAR_INIT = re.compile(rf"\s*new\s+(?P<type>{_NAME}(?:\s*\.\s*{_NAME})*)")
 _ASSIGN = re.compile(rf"(?<![\w$.])(?P<name>{_NAME})\s*=(?!=)")
 _WORD = re.compile(rf"(?<![\w$.]){_NAME}")
 _TYPE_ARGUMENTS = re.compile(r"<[^<>]*>")
+_BRACKETS = re.compile(r"[()\[\]{},]")
 
 
 def _bare_type(text: str) -> str:
@@ -71,14 +80,63 @@ def column_owners(schema: SchemaModel) -> dict[str, tuple[str, ...]]:
     return {column: tuple(found) for column, found in owners.items()}
 
 
+class _Tally:
+    """The getter literals (``(path, offset)``) that gave no row, for the two reasons the result counts."""
+
+    def __init__(self) -> None:
+        self.ambiguous: set[tuple[str, int]] = set()
+        self.unresolved: set[tuple[str, int]] = set()
+
+
+class _Locals:
+    """The types and the getter sources of the local variables of one method; both are filled in ascending offsets."""
+
+    def __init__(self) -> None:
+        self._types: dict[str, tuple[list[int], list[str]]] = defaultdict(lambda: ([], []))
+        self._sources: dict[str, tuple[list[int], list[tuple[int, tuple[int, str]]]]] = defaultdict(lambda: ([], []))
+
+    def declare(self, name: str, at: int, kind: str) -> None:
+        self._types[name][0].append(at)
+        self._types[name][1].append(kind)
+
+    def carry(self, name: str, begin: int, until: int, getter: tuple[int, str]) -> None:
+        """``name`` holds ``getter`` (offset of the literal, column) from ``begin`` up to ``until``."""
+        self._sources[name][0].append(begin)
+        self._sources[name][1].append((until, getter))
+
+    def type_before(self, name: str, at: int) -> str | None:
+        found = self._types.get(name)
+        index = bisect_left(found[0], at) if found else 0
+        return found[1][index - 1] if found and index else None
+
+    def source_at(self, name: str, at: int) -> tuple[int, str] | None:
+        found = self._sources.get(name)
+        index = bisect_right(found[0], at) - 1 if found else -1
+        return found[1][index][1] if found and index >= 0 and at < found[1][index][0] else None
+
+
+def _one_argument(masked: str, start: int, end: int) -> bool:
+    """Whether ``masked[start:end]`` (inside the parentheses of a call) has no comma at its top level."""
+    depth = 0
+    for mark in _BRACKETS.finditer(masked, start, end):
+        if mark.group() == ",":
+            if depth == 0:
+                return False
+        elif mark.group() in "([{":
+            depth += 1
+        else:
+            depth -= 1
+    return True
+
+
 class _Reader:
     """The mappings of one Java file."""
 
     def __init__(
         self, index: CodeIndex, file: JavaFile, owners: dict[str, tuple[str, ...]], tables: dict[str, frozenset[str]],
-        repo: str, ambiguous: set[tuple[str, int]],
+        repo: str, tally: _Tally,
     ) -> None:
-        self.index, self.file, self.owners, self.tables, self.repo, self.ambiguous = index, file, owners, tables, repo, ambiguous
+        self.index, self.file, self.owners, self.tables, self.repo, self.tally = index, file, owners, tables, repo, tally
         self.closers = close_parens(file.masked)
         self.lines = LineMap(file.text)
 
@@ -99,16 +157,8 @@ class _Reader:
                 getters.append((call.start(), close, literal.start("quote"), literal.group("column").upper()))
         return getters
 
-    def _method(self, method: JavaMethod) -> list[ColumnMapping]:
-        assert method.body is not None
-        start, end = method.body[0], method.body[1] + 1
-        masked = self.file.masked
-        getters = self._getters(start, end)
-        if not getters:
-            return []
-        starts = [getter[0] for getter in getters]
-        declared: dict[str, list[tuple[int, str]]] = defaultdict(list)
-        sources: dict[str, list[tuple[int, int, tuple[int, str]]]] = defaultdict(list)  # name -> (from, until, getter)
+    def _locals(self, start: int, end: int, getters: list[tuple[int, int, int, str]], starts: list[int]) -> _Locals:
+        masked, found = self.file.masked, _Locals()
         assigned: dict[str, list[int]] = defaultdict(list)
         for assignment in _ASSIGN.finditer(masked, start, end):
             assigned[assignment.group("name")].append(assignment.start())
@@ -118,50 +168,55 @@ class _Reader:
                 init = _VAR_INIT.match(masked, local.end())
                 kind = init.group("type") if init is not None else ""
             if kind:
-                declared[name].append((local.start(), re.sub(r"\s+", "", kind)))
+                found.declare(name, local.start(), re.sub(r"\s+", "", kind))
             semicolon = masked.find(";", local.end(), end)
             inside = getters[bisect_left(starts, local.end()) : bisect_left(starts, semicolon if semicolon >= 0 else end)]
             if len(inside) == 1:
                 later = assigned[name][bisect_right(assigned[name], local.end()) :]
-                sources[name].append((local.end(), later[0] if later else end, (inside[0][2], inside[0][3])))
+                found.carry(name, local.end(), later[0] if later else end, (inside[0][2], inside[0][3]))
+        return found
+
+    def _method(self, method: JavaMethod) -> list[ColumnMapping]:
+        assert method.body is not None
+        start, end = method.body[0], method.body[1] + 1
+        getters = self._getters(start, end)
+        if not getters:
+            return []
+        starts = [getter[0] for getter in getters]
+        scope = self._locals(start, end, getters, starts)
         params = {name: kind for kind, name in method.params if name}
         found: list[ColumnMapping] = []
-        for setter in _SETTER.finditer(masked, start, end):
+        for setter in _SETTER.finditer(self.file.masked, start, end):
             close = self.closers.get(setter.end() - 1)
             if close is None or close >= end:
                 continue
-            literal = self._single_source(setter, close, getters, starts, sources)
-            if literal is None:
+            literal = self._single_source(setter, close, getters, starts, scope)
+            if literal is None or not _one_argument(self.file.masked, setter.end(), close):
                 continue
-            kind = self._type_of(setter.group("recv"), setter.start(), declared, params)
-            if kind is None:
-                continue
-            mapping = self._mapping(method, kind, setter.group("field"), literal)
+            recv = setter.group("recv")
+            kind = scope.type_before(recv, setter.start()) or params.get(recv)
+            fqn = self.index.resolve_type(_bare_type(kind), self.file, method.type_fqn) if kind else None
+            mapping = self._mapping(method, fqn, setter.group("field"), literal) if fqn is not None else None
             if mapping is not None:
                 found.append(mapping)
         return found
 
-    def _single_source(self, setter: re.Match[str], close: int, getters, starts, sources) -> tuple[int, str] | None:
+    def _single_source(self, setter: re.Match[str], close: int, getters, starts, scope: _Locals) -> tuple[int, str] | None:
         inside = getters[bisect_left(starts, setter.end()) : bisect_left(starts, close)]
         direct = [(getter[2], getter[3]) for getter in inside if getter[1] < close]
         carried = []
         for word in dict.fromkeys(name.group() for name in _WORD.finditer(self.file.masked, setter.end(), close)):
-            for begin, until, getter in sources.get(word, ()):
-                if begin <= setter.start() < until:
-                    carried.append(getter)
+            source = scope.source_at(word, setter.start())
+            if source is not None:
+                carried.append(source)
         found = direct + carried
         return found[0] if len(found) == 1 else None
 
-    def _type_of(self, recv: str, at: int, declared, params) -> str | None:
-        places = declared.get(recv, ())
-        before = [kind for offset, kind in places if offset < at]
-        return before[-1] if before else params.get(recv)
-
-    def _mapping(self, method: JavaMethod, kind: str, field: str, literal: tuple[int, str]) -> ColumnMapping | None:
+    def _mapping(self, method: JavaMethod, fqn: str, field: str, literal: tuple[int, str]) -> ColumnMapping | None:
         offset, column = literal
-        line = self.lines.line(offset)
         owners = self.owners.get(column, ())
         if not owners:
+            self.tally.unresolved.add((self.file.path, offset))
             return None
         if len(owners) == 1:
             table = owners[0]
@@ -169,26 +224,24 @@ class _Reader:
             read = self.tables.get(method.type_fqn, frozenset())
             among = [name for name in owners if name in read]
             if len(among) != 1:
-                self.ambiguous.add((self.file.path, offset))
+                self.tally.ambiguous.add((self.file.path, offset))
                 return None
             table = among[0]
-        bare = _bare_type(kind)
-        fqn = self.index.resolve_type(bare, self.file, method.type_fqn)
         code_field = field if len(field) > 1 and field[1].isupper() else field[0].lower() + field[1:]
         return ColumnMapping(
-            table, column, fqn or bare.rsplit(".", 1)[-1], code_field, match_of(column, code_field), "resultset",
-            self.repo, self.file.path, line,
+            table, column, fqn, code_field, match_of(column, code_field), "resultset", self.repo, self.file.path,
+            self.lines.line(offset),
         )
 
 
 def read_resultset(
     files: list[JavaFile], index: CodeIndex, schema: SchemaModel, statements: list[SqlStatement], repo: str
-) -> tuple[list[ColumnMapping], int]:
-    """The ``ResultSet`` mappings of ``files`` and the number of getter literals whose table is ambiguous."""
-    owners, tables = column_owners(schema), class_tables(statements)
-    ambiguous: set[tuple[str, int]] = set()
+) -> tuple[list[ColumnMapping], int, int]:
+    """The ``ResultSet`` mappings of ``files``, the number of getter literals whose table is ambiguous and the number
+    whose column no table of the schema has."""
+    owners, tables, tally = column_owners(schema), class_tables(statements), _Tally()
     found: list[ColumnMapping] = []
     for file in files:
         if file.methods and "get" in file.text:
-            found.extend(_Reader(index, file, owners, tables, repo, ambiguous).read())
-    return found, len(ambiguous)
+            found.extend(_Reader(index, file, owners, tables, repo, tally).read())
+    return found, len(tally.ambiguous), len(tally.unresolved)

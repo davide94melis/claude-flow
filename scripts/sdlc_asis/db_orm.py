@@ -4,7 +4,7 @@
 
 * ``ResultSet`` (``db_orm_rs``): ``<recv>.set<F>(.. rs.get<X>("<COL>") ..)`` ties a column to a field; the table of the
   column is the only one of the schema that has it, else the only one the class of the method reads or writes, else the
-  column is ambiguous (counted, no row).
+  column is ambiguous (counted, no row); a column that no table has is unresolved (counted, no row).
 * JPA (``db_orm_jpa``): ``@Entity`` with ``@Table``, ``@Column(name)``, ``@ManyToOne`` / ``@OneToOne`` with ``@JoinColumn`` and
   ``@JoinTable`` (foreign keys).
 * ``hbm.xml`` (``db_orm_xml``): ``class``, ``id``, ``property`` and ``many-to-one``. A MyBatis mapper is not read: the result
@@ -13,7 +13,7 @@
 The parsed Java files, the XML files as ``(path, text)`` pairs (only the ``language: xml`` ones of the repo), the schema and
 the SQL statements of the same repo come from the caller; nothing is read from disk and no text of the code or of the
 mapping is returned: only names, paths, lines and fixed sentences. ``mappings`` and ``relations`` are sorted, one item for
-each place (the caller merges the places of one column-field pair).
+each place (the caller merges the places of one column-field pair), and so are the ``entities``.
 """
 from __future__ import annotations
 
@@ -54,15 +54,16 @@ def extract_orm(
     jpa = read_jpa(java_files, index, schema, repo_id)
     scan = read_xml(xml_files, repo_id)
     hbm_entities, hbm_mappings, hbm_relations = hbm_rows(scan.classes, schema, repo_id, jpa.entities)
-    resultset, ambiguous = read_resultset(java_files, index, schema, statements, repo_id)
+    resultset, ambiguous, unresolved = read_resultset(java_files, index, schema, statements, repo_id)
     return OrmResult(
-        relations=sorted(jpa.relations + hbm_relations, key=_relation_key),
-        mappings=sorted(resultset + jpa.mappings + hbm_mappings, key=_mapping_key),
-        entities={**hbm_entities, **jpa.entities},
+        relations=sorted(set(jpa.relations + hbm_relations), key=_relation_key),
+        mappings=sorted(set(resultset + jpa.mappings + hbm_mappings), key=_mapping_key),
+        entities=dict(sorted({**hbm_entities, **jpa.entities}.items())),
         unsupported=(MYBATIS,) if scan.mybatis else (),
         problems=sorted(scan.problems),
         ambiguous=ambiguous,
         jpa_entities=len(jpa.entities),
         hbm_classes=len(scan.classes),
         orm_files=scan.files + jpa.files,
+        unresolved=unresolved,
     )

@@ -5,7 +5,9 @@ The fixtures (a schema, a DAO, an entity, an ``hbm.xml``) are in ``orm_data.py``
 """
 from __future__ import annotations
 
+import socket
 import time
+import xml.sax
 
 import pytest
 from orm_data import HBM, SCHEMA, BEAN, dao, entity, hbm, java_files, jpa, keys, run
@@ -153,7 +155,9 @@ def test_a_class_without_entity_or_a_syntax_error_does_not_stop_the_others() -> 
     broken = "package app;\nimport javax.persistence.*;\n@Entity\n@Table(name = \"ordini\")\npublic class Broken {\n    @Column(name = \"COD_CLI\"\n    private Long x;\n"
     good = entity(body='    @Column(name = "RAG_SOC")\n    private String ragSoc;\n')
     result = jpa(broken, good)
-    assert "app.Cli" in result.entities
+    assert result.entities["app.Cli"] == "CLIENTI"
+    assert [(m.table, m.column, m.code_type) for m in result.mappings if m.code_type == "app.Cli"] == [("CLIENTI", "RAG_SOC", "app.Cli")]
+    assert all(m.code_type != "app.Broken" or m.column != "COD_CLI" for m in result.mappings)
 
 
 def test_an_hbm_file_gives_entities_mappings_and_relations_with_the_line_of_the_element() -> None:
@@ -401,3 +405,110 @@ def test_the_problems_are_in_the_order_of_the_paths_whatever_the_order_of_the_fi
         ("m/b.hbm.xml", "hbm file is not well-formed XML"),
         ("m/z.hbm.xml", "XML with an internal DOCTYPE subset is not read"),
     ]
+
+
+# --- fix round 1 (R04a-114): subset problems never silent, linear generic reads, plain names, one parser ----------------
+
+SUBSET_PROBLEM = "XML with an internal DOCTYPE subset is not read"
+
+
+def test_an_unbalanced_quote_in_a_comment_of_the_subset_does_not_hide_the_file() -> None:
+    prolog = '<?xml version="1.0"?>\n<!DOCTYPE {root} [\n  <!-- it\'s a comment -->\n  <!ENTITY a "AAAA">\n]>\n'
+    body = '<{root}><class name="a.B" table="ordini"/><!-- don\'t --></{root}>\n'
+    hbm_result = hbm((prolog + body).format(root="hibernate-mapping"))
+    assert hbm_result.problems == [("r", "m/cli.hbm.xml", 2, SUBSET_PROBLEM)] and hbm_result.orm_files == 1
+    mapper = hbm((prolog + body).format(root="mapper"), name="m/a.xml")
+    assert mapper.problems == [("r", "m/a.xml", 2, SUBSET_PROBLEM)] and mapper.unsupported == ("mybatis",)
+
+
+def test_a_comment_or_a_processing_instruction_in_the_subset_may_hold_any_marks() -> None:
+    text = (
+        '<!DOCTYPE hibernate-mapping [\n  <!-- ]> " \' -->\n  <?pi ]> \'?>\n  <!ENTITY a "x">\n'
+        "  <!ENTITY b '<project/>'>\n]>\n<hibernate-mapping/>\n"  # a `]` in a comment must not end the subset early
+    )
+    result = hbm(text)
+    assert result.problems == [("r", "m/cli.hbm.xml", 1, SUBSET_PROBLEM)] and result.orm_files == 1
+
+
+def test_a_doctype_that_never_ends_names_the_root_and_is_never_a_silent_skip() -> None:
+    swallowed = '<!DOCTYPE hibernate-mapping [\n  <!ENTITY a "x>\n]>\n<hibernate-mapping name="Cli"/>\n'
+    assert hbm(swallowed).problems == [("r", "m/cli.hbm.xml", 1, SUBSET_PROBLEM)]
+    mapper = hbm('<!DOCTYPE mapper [\n  <!ENTITY a "x>\n]>\n<mapper namespace="a"/>\n', name="m/a.xml")
+    assert mapper.problems == [("r", "m/a.xml", 1, SUBSET_PROBLEM)] and mapper.unsupported == ("mybatis",)
+    cut = hbm('<!DOCTYPE hibernate-mapping PUBLIC "-//Hibernate/Hibernate Mapping DTD 3.0//EN')
+    assert [(p[1], p[3]) for p in cut.problems] == [("m/cli.hbm.xml", "hbm file is not well-formed XML")]
+    other = hbm('<!DOCTYPE project [\n  <!ENTITY a "x>\n]>\n<project name="Cli"/>\n', name="pom.xml")
+    assert (other.problems, other.unsupported, other.orm_files) == ([], (), 0)
+
+
+def test_the_xml_reader_does_not_depend_on_the_parser_list_of_the_environment(monkeypatch) -> None:
+    monkeypatch.setattr(xml.sax, "default_parser_list", ["no_such_parser_module"])
+    assert hbm().entities == {"app.Cli": "CLIENTI", "app.Ord": "ORDINI"}
+
+
+def test_an_hbm_never_connects_for_a_dtd_or_an_entity() -> None:
+    root = '<hibernate-mapping><class name="a.B" table="ordini"/>%s</hibernate-mapping>'
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(5)
+        server.settimeout(0.5)
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/x.dtd"
+        texts = {
+            "m/dtd.hbm.xml": f'<!DOCTYPE hibernate-mapping SYSTEM "{url}">\n' + root % "",
+            "m/general.hbm.xml": f'<!DOCTYPE hibernate-mapping [<!ENTITY e SYSTEM "{url}">]>\n' + root % "&e;",
+            "m/parameter.hbm.xml": f'<!DOCTYPE hibernate-mapping [<!ENTITY % p SYSTEM "{url}"> %p;]>\n' + root % "",
+            "m/undeclared.hbm.xml": f'<!DOCTYPE hibernate-mapping SYSTEM "{url}">\n' + root % "&e;",
+        }
+        result = run({}, xml=texts)
+        with pytest.raises(TimeoutError):
+            server.accept()
+    assert result.entities == {"a.B": "ORDINI"}  # the files with a plain external DTD are read, the DTD is not
+    assert sorted((p[1], p[3]) for p in result.problems) == [
+        ("m/general.hbm.xml", SUBSET_PROBLEM), ("m/parameter.hbm.xml", SUBSET_PROBLEM),
+    ]
+
+
+def test_a_long_word_run_before_the_generic_argument_of_a_field_takes_linear_time() -> None:
+    def timed(size: int) -> float:
+        body = (
+            '    @ManyToMany\n    @JoinTable(name = "ord_art", joinColumns = @JoinColumn(name = "ID_ORD"))\n'
+            f"    private {'a' * size}<Plain> articoli;\n"
+        )
+        files = java_files({"app/Ord.java": entity(header='@Entity\n@Table(name = "ordini")', name="Ord", body=body)})
+        statements = sql_statements_of(files, "r")
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = extract_orm(files, [], SCHEMA, statements, "r")
+            times.append(time.perf_counter() - started)
+        assert [r.table for r in result.relations] == ["ORD_ART"]
+        return min(times)
+
+    small, large = timed(4000), timed(16000)
+    assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.3f}s, {large:.3f}s)"
+
+
+def test_the_generic_argument_of_a_join_table_field_may_be_spaced_qualified_or_nested() -> None:
+    other = entity(header='@Entity\n@Table(name = "articoli")', name="Art")
+    base = '    @ManyToMany\n    @JoinTable(name = "ord_art", joinColumns = @JoinColumn(name = "ID_ORD"), inverseJoinColumns = @JoinColumn(name = "ID_ART"))\n'
+    for declared in ("Set<Art>", "java.util.Set< Art >", "java.util.Set<app.Art>", "Set<Art >"):
+        owner = entity(header='@Entity\n@Table(name = "ordini")', name="Ord", body=base + f"    private {declared} articoli;\n")
+        assert len(jpa(other, owner).relations) == 2, declared
+
+
+def test_a_name_of_blanks_or_quotes_is_no_name() -> None:
+    columns = '    @Column(name = "RAG_SOC")\n    private String ragSoc;\n'
+    assert jpa(entity(header='@Entity\n@Table(name = " ")', body=columns)).entities == {}
+    assert jpa(entity(header='@Entity\n@Table(name = "\\"\\"")', body=columns)).entities == {}
+    parent = entity(name="Cli")
+    for annotation in ('@JoinColumn(name = " ")', '@JoinColumn(name = "\\"\\"")'):
+        body = f"    @ManyToOne\n    {annotation}\n    private Cli cliente;\n"
+        assert jpa(parent, entity(header='@Entity\n@Table(name = "ordini")', name="Ord", body=body)).relations == []
+
+
+def test_the_entities_are_in_the_order_of_their_names() -> None:
+    zeta = entity(header='@Entity\n@Table(name = "ordini")', name="Zeta")
+    alfa = entity(header='@Entity\n@Table(name = "clienti")', name="Alfa")
+    assert list(jpa(zeta, alfa).entities) == ["app.Alfa", "app.Zeta"]
+    mixed = run({"app/Zeta.java": zeta}, xml={"m/cli.hbm.xml": HBM})
+    assert list(mixed.entities) == sorted(mixed.entities)

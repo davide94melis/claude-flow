@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import re
 import xml.sax
+import xml.sax.expatreader
 import xml.sax.handler
 from typing import NamedTuple
 
@@ -26,7 +27,8 @@ HBM_ROOT, MAPPER_ROOT = "hibernate-mapping", "mapper"
 PROBLEM_SUBSET = "XML with an internal DOCTYPE subset is not read"
 PROBLEM_MALFORMED = "hbm file is not well-formed XML"
 _MARKUP = re.compile(r"<(?:(?P<pi>\?)|(?P<comment>!--)|(?P<doctype>!DOCTYPE)|(?P<name>[A-Za-z_:][\w:.-]*))")
-_DOCTYPE_TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\[|\]|>")
+_DOCTYPE_TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|\"[^\"]*\"|'[^']*'|\[|\]|>", re.DOTALL)  # a comment or a PI hides its marks
+_DOCTYPE_NAME = re.compile(r"\s+([^\s\[>]+)")
 
 
 class _Node(NamedTuple):
@@ -65,8 +67,9 @@ class XmlScan(NamedTuple):
     files: int  # the files whose root is ``hibernate-mapping`` or ``mapper``
 
 
-def _doctype_end(text: str, at: int) -> tuple[int, bool]:
-    """``(offset after the DOCTYPE that starts at at, whether it has an internal subset)``."""
+def _doctype_end(text: str, at: int) -> tuple[int | None, bool]:
+    """``(offset after the DOCTYPE that starts at at, whether it has an internal subset)``; the offset is ``None`` when the
+    DOCTYPE never ends (a quote that is never closed)."""
     subset = inside = False
     for token in _DOCTYPE_TOKEN.finditer(text, at):
         mark = token.group()
@@ -76,7 +79,7 @@ def _doctype_end(text: str, at: int) -> tuple[int, bool]:
             inside = False
         elif mark == ">" and not inside:
             return token.end(), subset
-    return len(text), subset
+    return None, subset
 
 
 def _prolog(text: str) -> tuple[str | None, int | None]:
@@ -95,9 +98,13 @@ def _prolog(text: str) -> tuple[str | None, int | None]:
             end = text.find("-->", found.end())
             cursor = len(text) if end < 0 else end + 3
         else:
-            cursor, subset = _doctype_end(text, found.end())
+            end, subset = _doctype_end(text, found.end())
             if subset:
                 doctype = text.count("\n", 0, found.start()) + 1
+            if end is None:  # the DOCTYPE never ends, so no element can be found: its name is the root, never a silent skip
+                named = _DOCTYPE_NAME.match(text, found.end())
+                return (named.group(1).rsplit(":", 1)[-1] if named else None), doctype
+            cursor = end
 
 
 class _Builder(xml.sax.handler.ContentHandler):
@@ -122,7 +129,7 @@ class _Builder(xml.sax.handler.ContentHandler):
 
 def _parse(text: str) -> _Node | None:
     builder = _Builder()
-    reader = xml.sax.make_parser()
+    reader = xml.sax.expatreader.create_parser()  # not make_parser(): that one reads the environment for another module
     reader.setContentHandler(builder)
     reader.setFeature(xml.sax.handler.feature_external_ges, False)
     reader.setFeature(xml.sax.handler.feature_external_pes, False)

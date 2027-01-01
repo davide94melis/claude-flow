@@ -24,6 +24,7 @@ CODE = DEMO / "code"
 REPO = "of-legacy"
 DDL_PATH = "db/ddl/01_tabelle.sql"
 JAVA_ROOT = "be/src/main/java/it/demo/of/"
+DEMO_UNRESOLVED = 0  # the getter literals of the demo whose column no table of its DDL has (aliases, computed columns)
 
 
 @pytest.fixture(scope="module")
@@ -79,6 +80,7 @@ def test_the_demo_has_46_resolved_rows_4_different_and_12_ambiguous_columns(demo
         ("CLIENTI", "FIDO"), ("CLIENTI", "RAG_SOC"), ("CLIENTI", "RAG_SOC"), ("FATTURE", "DT_EMIS"),
     ]
     assert demo.ambiguous == 12
+    assert demo.unresolved == DEMO_UNRESOLVED
     by_type: dict[str, int] = {}
     for mapping in demo.mappings:
         by_type[mapping.code_type.rsplit(".", 1)[-1]] = by_type.get(mapping.code_type.rsplit(".", 1)[-1], 0) + 1
@@ -158,9 +160,24 @@ def test_the_code_of_a_field_initializer_counts_for_the_class() -> None:
     assert keys(run({"app/CliMapper.java": mapper, "app/Cli.java": BEAN})) == [("CLIENTI", "NOTE", "app.Cli", "note", "same")]
 
 
-def test_a_column_that_the_schema_does_not_know_gives_no_row_and_is_not_ambiguous() -> None:
+def test_a_column_that_the_schema_does_not_know_gives_no_row_and_is_counted_as_unresolved() -> None:
     result = resultset('        c.setTotale(rs.getString("TOTALE_CALCOLATO"));')
-    assert result.mappings == [] and result.ambiguous == 0
+    assert result.mappings == [] and (result.ambiguous, result.unresolved) == (0, 1)
+
+
+def test_an_alias_that_is_no_column_is_unresolved_once_for_each_literal() -> None:
+    body = (
+        '        String v = rs.getString("CALC");\n        c.setA(v);\n        c.setB(v);\n'  # one literal, two setters
+        '        c.setC(rs.getString("CALC2"));\n        c.setRagSoc(rs.getString("RAG_SOC"));'
+    )
+    result = resultset(body, sql="SELECT RAG_SOC AS CALC, 1 AS CALC2 FROM CLIENTI")
+    assert [m.column for m in result.mappings] == ["RAG_SOC"] and (result.ambiguous, result.unresolved) == (0, 2)
+
+
+def test_a_literal_that_is_not_in_a_mapping_is_neither_ambiguous_nor_unresolved() -> None:
+    body = '        log(rs.getString("CALC"));\n        c.setCap(1, rs.getString("CALC2"));\n        c.setX(rs.getString(1));'
+    result = resultset(body)
+    assert result.mappings == [] and (result.ambiguous, result.unresolved) == (0, 0)
 
 
 def test_a_getter_wrapped_in_calls_is_read_and_the_line_is_the_one_of_the_literal() -> None:
@@ -238,7 +255,8 @@ def test_a_parameter_that_is_hidden_by_a_local_of_another_type_gives_the_local()
         '        Other riga = new Other();\n'
         '        riga.setRagSoc(rs.getString("RAG_SOC"));\n    }\n}\n'
     )
-    assert keys(run({"app/CliDao.java": src, "app/Cli.java": BEAN}))[0][2] == "Other"
+    other = "package app;\npublic class Other {\n}\n"
+    assert keys(run({"app/CliDao.java": src, "app/Cli.java": BEAN, "app/Other.java": other}))[0][2] == "app.Other"
 
 
 def test_a_receiver_with_no_declaration_gives_nothing() -> None:
@@ -251,14 +269,14 @@ def test_a_receiver_that_is_the_result_of_a_call_gives_nothing() -> None:
     assert resultset('        c.getInner().setRagSoc(rs.getString("RAG_SOC"));').mappings == []
 
 
-def test_the_type_is_qualified_when_it_is_in_the_repo_and_the_simple_name_otherwise() -> None:
+def test_the_type_is_the_qualified_name_of_a_class_of_the_repo_and_a_type_outside_the_repo_gives_no_row() -> None:
     body = (
         '        Cli c2 = new Cli();\n        ExternalBean b = new ExternalBean();\n        com.ext.Wrapped w = new com.ext.Wrapped();\n'
         '        c2.setRagSoc(rs.getString("RAG_SOC"));\n        b.setTipoPag(rs.getString("TIPO_PAG"));\n'
         '        w.setCap(rs.getString("CAP"));'
     )
     found = {(m.column, m.code_type) for m in resultset(body).mappings}
-    assert found == {("RAG_SOC", "app.Cli"), ("TIPO_PAG", "ExternalBean"), ("CAP", "Wrapped")}
+    assert found == {("RAG_SOC", "app.Cli")}
 
 
 def test_the_type_of_a_generic_or_array_local_is_the_bare_name() -> None:
@@ -272,7 +290,7 @@ def test_var_takes_its_type_from_the_constructor() -> None:
     ]
 
 
-def test_the_type_is_looked_up_from_the_class_of_the_method(tmp_path=None) -> None:
+def test_the_type_is_looked_up_from_the_class_of_the_method() -> None:
     other_bean = "package other;\npublic class Cli {\n}\n"
     extra = {"other/Cli.java": other_bean}
     imported = dao('        c.setRagSoc(rs.getString("RAG_SOC"));').replace("import java.sql.*;", "import java.sql.*;\nimport other.Cli;")
@@ -349,7 +367,7 @@ def test_a_comment_or_a_string_that_looks_like_a_setter_is_not_read() -> None:
 
 def test_four_times_the_resultset_classes_take_about_four_times_the_time() -> None:
     def build(count: int):
-        sources = {}
+        sources = {"app/Cli.java": BEAN}
         for i in range(count):
             body = "\n".join(f'        c.setNote{j}(rs.getString("NOTE"));\n        v{j} = 1;' for j in range(6))
             sources[f"app/D{i}.java"] = dao(body, sql="SELECT NOTE FROM CLIENTI", name=f"D{i}") + "\n"
@@ -406,14 +424,123 @@ def test_a_name_that_is_declared_twice_takes_the_nearest_declaration_above() -> 
         '        { Cli a = new Cli(); a.setCap(rs.getString("CAP")); }\n'
         '        { Other a = new Other(); a.setRagSoc(rs.getString("RAG_SOC")); }'
     )
-    assert {(m.column, m.code_type) for m in resultset(body).mappings} == {("CAP", "app.Cli"), ("RAG_SOC", "Other")}
+    other = {"app/Other.java": "package app;\npublic class Other {\n}\n"}
+    assert {(m.column, m.code_type) for m in resultset(body, extra=other).mappings} == {("CAP", "app.Cli"), ("RAG_SOC", "app.Other")}
 
 
-def test_the_simple_name_of_an_outside_generic_type_has_no_type_arguments() -> None:
+def test_a_qualified_generic_type_with_a_qualified_argument_is_the_bare_class() -> None:
     src = (
         "package app;\nimport java.sql.*;\npublic class CliDao {\n"
-        '    void fill(Connection con, com.ext.Wrapper<java.lang.String> w) throws SQLException {\n'
+        '    void fill(Connection con, app.Wrapper<java.lang.String> w, com.ext.Wrapper<java.lang.String> x) throws SQLException {\n'
         '        ResultSet rs = con.prepareStatement("SELECT RAG_SOC FROM CLIENTI").executeQuery();\n'
-        '        w.setRagSoc(rs.getString("RAG_SOC"));\n    }\n}\n'
+        '        w.setRagSoc(rs.getString("RAG_SOC"));\n        x.setCap(rs.getString("CAP"));\n    }\n}\n'
     )
-    assert [m.code_type for m in run({"app/CliDao.java": src}).mappings] == ["Wrapper"]
+    wrapper = "package app;\npublic class Wrapper<T> {\n}\n"
+    assert [m.code_type for m in run({"app/CliDao.java": src, "app/Wrapper.java": wrapper}).mappings] == ["app.Wrapper"]
+
+
+# --- fix round 1 (R04a-114): setters with one argument, repo receivers, linear reads, limits -------------------------
+
+
+def test_a_jdbc_bind_is_no_bean_setter_on_any_statement_receiver() -> None:
+    body = (
+        '        CallableStatement cs = con.prepareCall("{call P(?)}");\n        Statement st = con.createStatement();\n'
+        '        ps.setString(1, rs.getString("RAG_SOC"));\n        cs.setString("P_CAP", rs.getString("CAP"));\n'
+        '        ps.setFetchSize(rs.getInt("CAP"));\n        st.setQueryTimeout(rs.getInt("CAP"));'  # one argument, not a bean
+    )
+    result = resultset(body)  # `ps` is the PreparedStatement of the fixture
+    assert result.mappings == [] and (result.ambiguous, result.unresolved) == (0, 0)
+
+
+def test_a_setter_with_two_arguments_is_no_bean_setter_but_a_comma_inside_a_call_or_a_string_does_not_count() -> None:
+    assert resultset('        c.setCap(1, rs.getString("CAP"));').mappings == []
+    body = (
+        '        c.setRagSoc(Objects.toString(rs.getString("RAG_SOC"), ""));\n'
+        '        c.setCap(rs.getString("CAP") + ", " + table[idx(1, 2)]);\n'
+        '        c.setTipoPag(pick(new int[] {1, 2}, rs.getString("TIPO_PAG")));'
+    )
+    assert sorted(m.code_field for m in resultset(body).mappings) == ["cap", "ragSoc", "tipoPag"]
+
+
+def test_a_one_argument_setter_of_a_type_outside_the_repo_is_no_mapping_and_counts_nothing() -> None:
+    body = (
+        '        java.util.Calendar cal = java.util.Calendar.getInstance();\n        cal.setTime(rs.getTimestamp("NOTE"));\n'
+        '        Locale loc = null;\n        loc.setX(rs.getString("TOTALE_CALCOLATO"));'
+    )
+    result = resultset(body, sql="SELECT 1 FROM ARTICOLI")  # NOTE is in two tables: a mapping would be ambiguous
+    assert result.mappings == [] and (result.ambiguous, result.unresolved) == (0, 0)
+
+
+def test_the_same_place_read_by_several_setters_is_one_row() -> None:
+    body = '        String v = rs.getString("RAG_SOC");\n        c.setRagSoc(v);\n        c.setRagSoc(v);\n        c.setRagSoc(v);'
+    assert keys(resultset(body)) == [("CLIENTI", "RAG_SOC", "app.Cli", "ragSoc", "same")]
+
+
+def test_limit_an_alias_that_is_a_column_of_the_schema_is_read_as_that_column() -> None:
+    result = resultset('        c.setRagSoc(rs.getString("NOTE"));', sql="SELECT RAG_SOC AS NOTE FROM CLIENTI")
+    assert keys(result) == [("CLIENTI", "NOTE", "app.Cli", "ragSoc", "different")]  # the SELECT list is not read
+
+
+def test_limit_a_getter_of_a_receiver_that_is_no_result_set_is_read_too() -> None:
+    result = resultset('        c.setRagSoc(json.getString("RAG_SOC"));')  # the type of the getter receiver is not checked
+    assert keys(result) == [("CLIENTI", "RAG_SOC", "app.Cli", "ragSoc", "same")]
+
+
+def test_limit_a_receiver_declared_by_an_enhanced_for_is_not_typed() -> None:
+    assert resultset('        for (Cli d : list) d.setRagSoc(rs.getString("RAG_SOC"));').mappings == []
+
+
+def test_a_receiver_declared_with_nested_generic_arguments_is_typed() -> None:
+    body = (
+        '        Holder<Map<String, List<Map<String, Integer>>>> h = null;\n        h.setRagSoc(rs.getString("RAG_SOC"));\n'
+        '        Holder<? extends Cli> g = null;\n        g.setCap(rs.getString("CAP"));'
+    )
+    holder = {"app/Holder.java": "package app;\npublic class Holder<T> {\n}\n"}
+    assert {(m.column, m.code_type) for m in resultset(body, extra=holder).mappings} == {("RAG_SOC", "app.Holder"), ("CAP", "app.Holder")}
+
+
+def _x4_ratio(build, count: int = 5000) -> float:
+    def timed(size: int) -> float:
+        files = java_files(build(size))
+        statements = sql_statements_of(files, "r")
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = extract_orm(files, [], SCHEMA, statements, "r")
+            times.append(time.perf_counter() - started)
+        assert len(result.mappings) == 1
+        return min(times)
+
+    small, large = timed(count), timed(4 * count)
+    return large / small
+
+
+@pytest.mark.parametrize("shape", ["x<", "a <b ", "a<b,c ", "List<"])
+def test_a_long_run_of_angle_brackets_in_a_method_takes_linear_time(shape) -> None:
+    def build(size: int) -> dict[str, str]:
+        body = "        " + shape * size + "\n" + '        c.setRagSoc(rs.getString("RAG_SOC"));'
+        return {"app/CliDao.java": dao(body), "app/Cli.java": BEAN}
+
+    ratio = _x4_ratio(build)
+    assert ratio < 8, f"x4 gave x{ratio:.1f}"
+
+
+def test_many_blocks_with_the_same_names_in_one_method_take_linear_time() -> None:
+    def build(size: int) -> dict[str, str]:
+        blocks = "".join(f'        String v = rs.getString("NOTE");\n        c.setF{i}(v);\n' for i in range(size))
+        body = blocks + '        c.setRagSoc(rs.getString("RAG_SOC"));'
+        return {"app/CliDao.java": dao(body, sql="SELECT NOTE FROM CLIENTI"), "app/Cli.java": BEAN}
+
+    def timed(size: int) -> float:
+        files = java_files(build(size))
+        statements = sql_statements_of(files, "r")
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = extract_orm(files, [], SCHEMA, statements, "r")
+            times.append(time.perf_counter() - started)
+        assert len(result.mappings) == size + 1
+        return min(times)
+
+    small, large = timed(500), timed(2000)
+    assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.2f}s, {large:.2f}s)"

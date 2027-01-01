@@ -29,7 +29,7 @@ _OPEN = re.compile(r"\s*\(")
 _KEY = re.compile(rf"\s*(?P<key>{_NAME})\s*=(?!=)")  # no blank after the `=`: ``masked`` blanks a literal that follows
 _SEPARATORS = re.compile(r"[(){}\[\],]")
 _STRING = re.compile(r'\s*"(?P<text>(?:[^"\\\n]|\\.)*)"\s*', re.DOTALL)
-_GENERIC_ARGUMENT = re.compile(r"([\w$.]+)\s*>\s*$")
+_GENERIC_ARGUMENT = re.compile(r"([\w$.]{1,200})\s{0,200}>\s{0,200}$")  # bounded: a long run must not be scanned again and again
 _JPA_PACKAGES = ("javax.persistence", "jakarta.persistence")
 _RELATION_ANNOTATIONS = frozenset({"ManyToOne", "OneToOne"})
 
@@ -100,7 +100,7 @@ def _string(text: str, span: tuple[int, int] | None) -> str | None:
 
 def _named(text: str, annotation: _Annotation) -> str | None:
     value = _string(text, annotation.args.get("name"))
-    return normalize_name(value) if value else None
+    return (normalize_name(value) or None) if value else None  # a name of blanks or quotes is no name
 
 
 class _FileReader:
