@@ -161,6 +161,7 @@ _INTEGER = re.compile(r"[+-]?\d+")
 _HEXADECIMAL = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]+)")
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
 _MAX_INTEGER_BITS = 64  # an integer constant wider than this is not a Constant (plan 04b, task 10, N1)
+_MAX_NUMBER = 2.0**_MAX_INTEGER_BITS  # the same cap for a number with a point or an exponent: below 2**64 stays
 _ESCAPE = re.compile(r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|.))", re.DOTALL)
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 
@@ -360,23 +361,24 @@ def _unescape(body: str) -> str | None:
 
 def _number(token: str) -> int | float | None:
     """The value of a numeric literal, or ``None`` if a document cannot hold it: an integer (decimal or hexadecimal)
-    of more than ``_MAX_INTEGER_BITS`` bits, or a float that is not finite. A constant that large is no limit of a
-    form, and a hexadecimal of thousands of digits would not survive ``json.dumps``."""
+    of more than ``_MAX_INTEGER_BITS`` bits, or a float that is not finite or whose absolute value is 2**64 or more.
+    A constant that large is no limit of a form, and a hexadecimal of thousands of digits would not survive
+    ``json.dumps``."""
     try:
-        value: int | None = None
+        integer: int | None = None
         if _INTEGER.fullmatch(token):
-            value = int(token)  # ValueError beyond the limit of digits of an int
+            integer = int(token)  # ValueError beyond the limit of digits of an int
         else:
             hexadecimal = _HEXADECIMAL.fullmatch(token)
             if hexadecimal is not None:
-                value = int(hexadecimal.group(1) + hexadecimal.group(2), 16)
-        if value is not None:
-            return value if value.bit_length() <= _MAX_INTEGER_BITS else None
+                integer = int(hexadecimal.group(1) + hexadecimal.group(2), 16)
+        if integer is not None:
+            return integer if integer.bit_length() <= _MAX_INTEGER_BITS else None
     except ValueError:
         return None
     if _DECIMAL.fullmatch(token):
-        value = float(token)
-        return value if math.isfinite(value) else None
+        number = float(token)
+        return number if math.isfinite(number) and abs(number) < _MAX_NUMBER else None
     return None
 
 

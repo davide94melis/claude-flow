@@ -19,12 +19,12 @@ from pathlib import Path
 import pytest
 
 from ctx_helpers import DATASET
-from phase4_helpers import as_is_snapshot, copy_project, extracted_copy, screens, validation
+from phase4_helpers import as_is_snapshot, copy_project, extracted_copy, run_cli, screens, validation
 from sdlc_asis import bridge, egress
 from sdlc_asis import bridge_frontend as bf
 from sdlc_asis.egress import EGRESS_LOG
 from sdlc_asis.render_slices import _fixed
-from sdlc_asis.scan import ScanEnvironmentError
+from sdlc_asis.scan import ScanEnvironmentError, ScanRefused
 
 AT = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
 SLICE = "of-legacy:fe/webapp"
@@ -66,6 +66,14 @@ def _headers(text: str) -> list[str]:
     return [line[4:-4] for line in text.splitlines() if line.startswith("=== ") and line.endswith(" ===")]
 
 
+def _block(text: str, name: str) -> str:
+    """The lines of the block of the source `name` in a payload (up to the next header)."""
+    lines = text.splitlines()
+    start = lines.index(f"=== {name} ===") + 1
+    stop = next((number for number in range(start, len(lines)) if lines[number].startswith("=== ")), len(lines))
+    return "\n".join(lines[start:stop])
+
+
 def _git(repo: Path, *args: str) -> str:
     done = subprocess.run(
         ["git", "-c", "user.email=t@example.org", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
@@ -74,19 +82,36 @@ def _git(repo: Path, *args: str) -> str:
     return done.stdout.decode("utf-8").strip()
 
 
-def _append_to_code(root: Path, rel: str, data: bytes) -> None:
-    """Commit `data` at the end of `rel` in the copy of the code repo; move the pins of the copy to the new commit."""
+def _commit_to_code(root: Path, files: dict[str, bytes], *, append: bool = False) -> None:
+    """Commit `files` (path -> bytes) in the copy of the code repo, new files or, with `append`, added at the end of
+    the files that are there; move the pins of the copy to the new commit."""
     repo = root.parent / "of-legacy"
-    target = repo / rel
     old_pin = _git(repo, "rev-parse", "HEAD")
-    target.write_bytes(target.read_bytes() + data)
-    _git(repo, "add", "--", rel)
-    _git(repo, "commit", "-q", "-m", "append", "--", rel)
+    for rel, data in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((target.read_bytes() if append else b"") + data)
+    _git(repo, "add", "--", *files)
+    _git(repo, "commit", "-q", "-m", "change", "--", *files)
     new_pin = _git(repo, "rev-parse", "HEAD")
     assert new_pin != old_pin
     for name in ("as-is/discovery/landscape.yaml", "as-is/manifest.json"):
         path = root / name
         path.write_bytes(path.read_bytes().replace(old_pin.encode(), new_pin.encode()))
+
+
+def _row(path: str, language: str, *, module: str | None = None, role: str = "code", content: str = "text") -> str:
+    """A line of `as-is/inventory.jsonl` for a file of `of-legacy` (the module defaults to the folder of the file)."""
+    row = {
+        "repo": "of-legacy", "path": path, "module": module or path.rsplit("/", 1)[0], "language": language,
+        "role": role, "content": content, "blob_sha": "0" * 40, "loc": 1, "complexity": 0, "churn_90d": 0,
+    }
+    return json.dumps(row)
+
+
+def _extract(root: Path) -> None:
+    done = run_cli("frontend-extract", root)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
 
 
 def _append_lines(path: Path, lines: list[str]) -> None:
@@ -307,7 +332,7 @@ def test_a_blocked_declared_statement_writes_no_payload_either(extracted4, tmp_p
 def test_a_data_table_in_a_script_is_redacted_by_the_embedded_data_limit(extracted4, tmp_path):
     root = copy_project(extracted4, tmp_path)
     table = '\nvar ANAGRAFICA = [["Mario", "Rossi"], ["Anna", "Bianchi"], ["Luca", "Verdi"]];\n'
-    _append_to_code(root, "fe/webapp/js/ordine.js", table.encode("utf-8"))
+    _commit_to_code(root, {"fe/webapp/js/ordine.js": table.encode("utf-8")}, append=True)
     before = (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()
     run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
     text = _payload_text(run)
@@ -320,12 +345,172 @@ def test_a_data_table_in_a_script_is_redacted_by_the_embedded_data_limit(extract
 
 def test_a_personal_datum_in_a_page_never_reaches_the_payload(extracted4, tmp_path):
     root = copy_project(extracted4, tmp_path)
-    _append_to_code(root, "fe/webapp/menu.jsp", b"\n<%-- contact: mario.rossi@example.com --%>\n")
+    _commit_to_code(root, {"fe/webapp/menu.jsp": b"\n<%-- contact: mario.rossi@example.com --%>\n"}, append=True)
     run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
     text = _payload_text(run)
     assert "menu.jsp" in text and "mario.rossi@example.com" not in text
     assert "mario.rossi@example.com" not in run.path.read_bytes().decode("utf-8")
     assert "‹EMAIL#1›" in text
+
+
+def test_a_secret_looking_constant_is_redacted_in_the_context_block_and_the_limits_are_not(extracted4, tmp_path):
+    """The constants of the handler enter the block as a map name -> value: the heuristic of the egress filter by the
+    name of a key (`*_PASSWORD`, `*_TOKEN`...) then takes the right value, and leaves the numbers and the other keys."""
+    root = copy_project(extracted4, tmp_path)
+    page = (
+        '\n<script>var DB_PASSWORD = "hunter2xyz99"; var MIN_PASSWORD_LENGTH = 8; var MAX_PASSWORD_LENGTH = 1024;\n'
+        "function verificaAccesso(f) {\n"
+        "  if (f.pw.value.length < MIN_PASSWORD_LENGTH || f.pw.value.length > MAX_PASSWORD_LENGTH"
+        " || f.pw.value == DB_PASSWORD) { return false; }\n"
+        "  return true;\n}</script>\n"
+        '<form name="accesso" action="menu.jsp" onsubmit="return verificaAccesso(this)"><input name="pw"></form>\n'
+    )
+    _commit_to_code(root, {"fe/webapp/menu.jsp": page.encode("utf-8")}, append=True)
+    _extract(root)
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    text = _payload_text(run)
+    assert "hunter2xyz99" not in text and "hunter2xyz99" not in run.path.read_bytes().decode("utf-8")
+    block = _block(text, VALIDATION_SOURCE)
+    assert re.search(r'"DB_PASSWORD": "‹SECRET#\d+›"', block)
+    # the limits stay, even the one with four digits under a name that looks like a secret; so do the keys of the entry
+    assert '"MIN_PASSWORD_LENGTH": 8' in block and '"MAX_PASSWORD_LENGTH": 1024' in block
+    assert '"MAX_QTA_RIGA": 9999' in block  # the constant of the trap T-FE-01, in the same shape
+    assert block.count("‹SECRET") == 1
+    for key in ('"name": "verificaAccesso"', '"path": "@of-legacy/fe/webapp/menu.jsp"', '"conditions"', '"constants"'):
+        assert key in block, key
+
+
+def test_the_constants_of_an_entry_are_a_map_of_names_to_values_with_no_position():
+    constants = [
+        {"name": "DB_PASSWORD", "value": "x", "path": "@r/a.js", "line": 3},
+        {"name": "MIN", "value": 8, "path": "@r/b.js", "line": 1},
+    ]
+    form = {"screen": "SC:@r/p.jsp", "handler": {"name": "chk", "constants": constants, "calls": [
+        {"name": "inner", "constants": constants[1:], "conditions": []}, {"name": "bare"},
+    ]}}
+    shown = bf._context_form(form)
+    assert shown["handler"]["constants"] == {"DB_PASSWORD": "x", "MIN": 8}
+    assert [call.get("constants") for call in shown["handler"]["calls"]] == [{"MIN": 8}, None]
+    assert form["handler"]["constants"] is constants  # the entry of the file is not touched
+    assert bf._context_form({"screen": "x"}) == {"screen": "x"}  # an entry with no handler goes as it is
+
+
+def test_a_data_table_in_a_script_of_an_html_page_is_redacted(extracted4, tmp_path):
+    """The language of an html page in the inventory, `html`, is not one that the limit (a) of the egress filter reads:
+    the payload gives the filter `jsp`, the same markup with the same scripts."""
+    root = copy_project(extracted4, tmp_path)
+    table = b'var T = [["Mario", "Rossi"], ["Anna", "Bianchi"], ["Luca", "Verdi"]];'
+    html = b"<html><body><script>\n" + table + b"\n</script></body></html>\n"
+    _commit_to_code(root, {"fe/webapp/storico.html": html})
+    _append_lines(root / "as-is/inventory.jsonl", [_row("fe/webapp/storico.html", "html")])
+    _extract(root)
+    before = (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    (entry,) = run.args["slices"]
+    storico = "@of-legacy/fe/webapp/storico.html"
+    assert storico in entry["sources"] and storico in entry["screens"]
+    text = _payload_text(run)
+    assert "var T = ‹VALUES›;" in text
+    for name in ("Mario", "Rossi", "Bianchi", "Verdi"):
+        assert name not in text
+    added = [json.loads(line) for line in (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()[len(before):]]
+    assert [line["redactions"] for line in added if line["prompt"] == bf.PROMPT_NAME] == [{"VALUES": 1}]
+
+
+# -- the files and the slices that are sent ----------------------------------------------------------------------
+
+
+def test_rows_of_another_role_or_that_are_not_utf8_text_stay_out_of_the_slice(extracted4, tmp_path):
+    root = copy_project(extracted4, tmp_path)
+    _commit_to_code(root, {
+        "fe/webapp/data/elenco.html": b"<html><body>elenco</body></html>\n",
+        "fe/webapp/vecchia.jsp": b"<html>caff\xe8</html>\n",
+    })
+    _append_lines(root / "as-is/inventory.jsonl", [
+        _row("fe/webapp/data/elenco.html", "html", module="fe/webapp", role="data"),  # the egress filter refuses data
+        _row("fe/webapp/vecchia.jsp", "jsp", module="fe/webapp", content="non-utf8"),  # not read: it is in the frontier
+    ])
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    (entry,) = run.args["slices"]
+    assert entry["sources"] == FILES and entry["screens"] == PAGES and run.args["skipped"] == []
+
+
+def test_a_slice_that_cannot_be_read_at_the_pin_is_skipped_and_the_skipped_keep_the_order_asked(extracted4, tmp_path):
+    root = copy_project(extracted4, tmp_path)
+    _commit_to_code(root, {"fe/stale/vecchia.jsp": b"<html>caff\xe8</html>\n"})  # the inventory below is out of date
+    _append_lines(root / "as-is/inventory.jsonl", [_row("fe/stale/vecchia.jsp", "jsp")])
+    run = bf.prepare(root, slices=["of-legacy:fe/stale", "of-legacy:it.demo.of.ordini", SLICE], now=lambda: AT)
+    assert [entry["slice"] for entry in run.args["slices"]] == [SLICE]
+    assert run.args["skipped"] == [
+        {"slice": "of-legacy:fe/stale", "reason": bf.REASON_NO_FILES},
+        {"slice": "of-legacy:it.demo.of.ordini", "reason": bf.REASON_NO_FILES},
+    ]
+    assert set(run.args["estimates"]) == {SLICE}
+
+
+@pytest.fixture(scope="module")
+def two_slices(extracted4, tmp_path_factory):
+    """A copy of `extracted4` with a second slice of the frontend, `of-legacy:fe/second`, after `frontend-extract`."""
+    root = copy_project(extracted4, tmp_path_factory.mktemp("two_slices"))
+    page = b'<html><head><title>Seconda</title></head><body><a href="menu.jsp">menu</a></body></html>\n'
+    _commit_to_code(root, {"fe/second/pagina.jsp": page})
+    _append_lines(root / "as-is/inventory.jsonl", [_row("fe/second/pagina.jsp", "jsp")])
+    _extract(root)
+    return root
+
+
+def test_two_slices_each_get_their_payload_their_estimate_and_their_own_log_line(two_slices, tmp_path):
+    root = copy_project(two_slices, tmp_path)
+    second = "of-legacy:fe/second"
+    before = (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()
+    run = bf.prepare(root, slices=[second, SLICE], now=lambda: AT)
+    assert [entry["slice"] for entry in run.args["slices"]] == [second, SLICE]
+    first, other = run.args["slices"]
+    assert (first["sources"], first["screens"], first["server_rules"]) == (
+        ["@of-legacy/fe/second/pagina.jsp"], ["@of-legacy/fe/second/pagina.jsp"], [],
+    )
+    assert other["sources"] == FILES and len(other["server_rules"]) == SERVER_RULES
+    assert {path.name for path in (root / WORK).glob("*.payload.md")} == {
+        bridge.payload_file_name(second), bridge.payload_file_name(SLICE),
+    }
+    assert set(run.args["estimates"]) == {second, SLICE} and run.args["skipped"] == []
+    added = [json.loads(line) for line in (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()[len(before):]]
+    assert [line["payload_sha256"] for line in added] == [first["payload_sha256"], other["payload_sha256"]]
+
+
+def test_a_block_on_the_second_slice_leaves_no_file_of_the_first(two_slices, tmp_path, monkeypatch):
+    root = copy_project(two_slices, tmp_path)
+    before = (root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()
+    real, built = bf.build_payload, []
+
+    def block_the_second(sources, **kwargs):
+        if built:
+            raise egress.EgressBlocked({"EMAIL": 1})
+        built.append(kwargs["prompt"])
+        return real(sources, **kwargs)
+
+    monkeypatch.setattr(bf, "build_payload", block_the_second)
+    with pytest.raises(egress.EgressBlocked):
+        bf.prepare(root, slices=["of-legacy:it.demo.of.ordini", "of-legacy:fe/second", SLICE], now=lambda: AT)
+    assert built == [bf.PROMPT_NAME]  # the first payload was built and logged, the second one was blocked
+    assert len((root / EGRESS_LOG).read_bytes().decode("utf-8").splitlines()) == len(before) + 1
+    assert not (root / WORK).exists()
+
+
+def test_a_screens_file_that_is_not_the_output_of_frontend_extract_is_an_environment_error(extracted4, tmp_path):
+    root = copy_project(extracted4, tmp_path)
+    (root / "as-is/fe/screens.json").write_bytes(b'{"nope": 1}\n')
+    with pytest.raises(ScanEnvironmentError, match="frontend-extract"):
+        bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    assert not (root / WORK).exists()
+
+
+def test_a_damaged_frontend_layer_is_refused(extracted4, tmp_path):
+    root = copy_project(extracted4, tmp_path)
+    (root / "as-is/graph/layers/frontend.nodes.csv").write_bytes(b"not,a,layer\n")
+    with pytest.raises(ScanRefused):
+        bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    assert not (root / WORK).exists()
 
 
 # -- the declared claims -----------------------------------------------------------------------------------------
