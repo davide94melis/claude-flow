@@ -34,6 +34,7 @@ from .backend_dead import CSV_COLUMNS, code_imports, dead_code
 from .backend_jobs import scheduled_jobs, tx_boundaries
 from .backend_reflection import find_reflection
 from .backend_sql import sql_uses, string_groups
+from .db_mask import mask_sql
 from .graph import CONFIDENCES, Edge, Node, evidence_ref, file_node_id, merge_layers, write_layer
 from .java import JavaFile, JavaMethod, JavaType, parse_java
 from .repos import RepoError, RepoSnapshot
@@ -319,6 +320,54 @@ def _initializer_sources(constants, owner: str, masked: str, text: str, start: i
         target = _CONSTANT_TARGET.search(masked, max(start, offset - 200), offset)
         if target is None or target.group(1) not in constants.get(owner, {}):
             yield lines.line(offset), value
+
+
+# -- SQL statements for phase 2 ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SqlStatement:
+    """One group of string literals of a method or of the class-level code, as phase 3 reads it for ``READS`` /
+    ``WRITES``. ``src`` is the node it starts from (``M:<fqn>#<name>/<arity>`` or, for an initializer, ``T:<fqn>``),
+    ``line`` the line of its first literal (of the statement that names the constant, for a constant). ``text`` has its
+    SQL string literals and comments blanked (``db_mask.mask_sql``) and is no part of ``repr``."""
+
+    src: str
+    repo: str
+    path: str
+    line: int
+    text: str = field(repr=False)
+
+
+def sql_statements_of(files: list[JavaFile], repo_id: str) -> list[SqlStatement]:
+    """EVERY group of literals of the methods and initializers of ``files`` (the parsed Java files of ``repo_id``),
+    sorted by ``(path, line, src, text)``: the statements ``extract_backend`` turns into ``READS`` / ``WRITES`` /
+    stored-routine ``CALLS`` and those that name no table (the caller counts what ``sql_uses`` finds in them).
+
+    Same sources as ``extract_backend``: the literals of a method body and the string constants it names, the
+    class-level code of a type (not the initializer of a string constant: a method that names the constant reads it).
+    A literal of the customer in the SQL (``WHERE NAME = 'x'``) is blanked, so that no text of the customer leaves here;
+    a ``--`` comment of a statement written in Java is not told from the SQL that follows it (a Java string has no line
+    break) and blanks the rest of it.
+    """
+    index = CodeIndex(files)
+    constants = _constants(files)
+    found: list[SqlStatement] = []
+
+    def take(src: str, file: JavaFile, sources) -> None:
+        found.extend(SqlStatement(src, repo_id, file.path, line, mask_sql(text)) for line, text in sources)
+
+    for file in files:
+        lines = LineMap(file.text)
+        for jtype in file.types:
+            region = _initializer_region(file, jtype, index, lines) if jtype.fqn in index.types else None
+            if region is not None and index.file_of[jtype.fqn] is file:
+                masked, text, start, end = region
+                take(f"T:{jtype.fqn}", file, _initializer_sources(constants, jtype.fqn, masked, text, start, end, lines))
+        for method in file.methods:
+            if method.body is not None:
+                take(method_id(method), file, _method_sources(index, constants, file, method, lines))
+    return sorted(found, key=lambda item: (item.path, item.line, item.src, item.text))
 
 
 # -- extraction -----------------------------------------------------------------------------------
