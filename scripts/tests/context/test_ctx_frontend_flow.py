@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from phase4_helpers import copy_project, extracted_copy, run_cli, screens
+from phase4_helpers import as_is_snapshot, copy_project, extracted_copy, run_cli, screens
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.writer import card_hash
 from test_ctx_frontend_ingest import (
@@ -229,6 +229,16 @@ def test_every_file_of_the_flow_is_in_a_contract(flow4):
 
 def test_every_exit_of_frontend_exists_after_the_flow(flow4):
     assert missing_exits(flow4[0], CONTRACTS["frontend"]) == []
+
+
+def test_every_file_the_flow_writes_is_in_the_exit_of_frontend(flow4, post_phase3_project):
+    """Not only in some contract (the test above): what the commands of the phase write or change, outside its work
+    folder, is in the `exit` of the contract of the phase (Task 14: the ledger, its logs and the manifest)."""
+    contract = CONTRACTS["frontend"]
+    before, after = as_is_snapshot(post_phase3_project), as_is_snapshot(flow4[0])
+    written = {path for path, data in after.items() if before.get(path) != data and not path.startswith(contract["work_dir"])}
+    assert {"as-is/claims.jsonl", "as-is/cost-log.jsonl", "as-is/egress-log.jsonl", "as-is/decisions.md", SCREENS} <= written
+    assert written <= set(contract["exit"]), sorted(written - set(contract["exit"]))
 
 
 def test_apply_none_rejects_every_proposal_and_leaves_the_ledger_as_it_was(ingested4c, tmp_path):

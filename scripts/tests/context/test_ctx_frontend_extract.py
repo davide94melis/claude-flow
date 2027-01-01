@@ -270,11 +270,13 @@ def test_every_exit_of_frontend_exists_after_the_extract(extracted4):
     assert all(path in exits for path in (*WRITTEN, "as-is/manifest.json"))
 
 
-def test_the_entry_of_frontend_is_what_the_command_needs_and_exists(extracted4):
+def test_the_entry_of_frontend_is_what_the_phase_needs_and_exists(extracted4):
+    # `frontend-extract` needs the landscape, the inventory and the scan layer; the half with the model adds the selection
+    # of the slices (`frontend-prepare`) and the ledger (the server rules it reads, the claims `apply` writes)
     entry = CONTRACTS["frontend"]["entry"]
     assert entry == [
-        "as-is/discovery/landscape.yaml", "as-is/inventory.jsonl",
-        "as-is/graph/layers/scan.nodes.csv", "as-is/graph/layers/scan.edges.csv",
+        "as-is/discovery/landscape.yaml", "as-is/inventory.jsonl", "as-is/slice-selection.json",
+        "as-is/graph/layers/scan.nodes.csv", "as-is/graph/layers/scan.edges.csv", "as-is/claims.jsonl",
     ]
     assert all((extracted4 / path).is_file() for path in entry)
 

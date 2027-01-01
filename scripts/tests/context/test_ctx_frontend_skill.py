@@ -1,9 +1,11 @@
-"""SKILL.md e contratto della fase 4 (`sdlc-asis-frontend`), parte deterministica (Task 7 del piano 04b).
+"""SKILL.md e contratto della fase 4 (`sdlc-asis-frontend`): la meta' deterministica (Task 7 del piano 04b) e la
+meta' con il modello (Task 14).
 
 I controlli strutturali comuni a tutte le skill as-is stanno in `test_ctx_asis_skills.py`; qui solo quelli della fase:
 il comando `frontend-extract` con le sue opzioni, l'analisi solo statica, i file di `as-is/fe/` e il report, la
-frontiera, i codici di uscita dei Prerequisiti, e il passo finale che dice la verita' sulla meta' con il modello
-(`frontend-prepare`, `frontend-ingest` e `apply` non ci sono ancora).
+frontiera e i codici di uscita dei Prerequisiti; poi `frontend-prepare`, il workflow `sdlc-asis-frontend-rules.js`
+citato con il suo `scriptPath`, le chiavi di `args.json` e del risultato, `frontend-ingest`, il gate sui gruppi in
+contraddizione (tutti i membri o nessuno) e `apply`; e il contratto di fase, che cambia nello stesso commit.
 """
 from __future__ import annotations
 
@@ -19,20 +21,45 @@ from ctx_helpers import (
     PLUGIN_ROOT, SCRIPTS, bash_blocks, check_apply_reject_all, check_cited_commands, check_commit_snippet,
     check_frontmatter, check_max_lines, check_sections_and_rules, cited_commands, clean_env, cli_choices, passi,
 )
-from phase4_helpers import WRITTEN
+from phase4_helpers import WRITTEN, extracted_copy, run_cli
+from sdlc_asis import bridge_frontend
 from sdlc_asis.fe_graph import FRONTEND_ONLY_EXTENSIONS
 from sdlc_asis.fe_outputs import summary_line
+from sdlc_asis.phases import validate_contract
 from test_ctx_asis_skills import PHASE, SLASH
+from test_ctx_frontend_ingest import SLICE, _declared_on_ordini, _result
 
 NAME = "sdlc-asis-frontend"
 LAUNCHER = SCRIPTS / "sdlc-asis.py"
 CONTRACT = PLUGIN_ROOT / "templates" / "asis" / "phases" / "frontend.json"
-COMMANDS_OF_PART_1 = ["validate", "frontend-extract"]
+PHASE_COMMANDS = ["validate", "frontend-extract", "frontend-prepare", "frontend-ingest", "apply"]
+WORKFLOW = "sdlc-asis-frontend-rules.js"
+WORKFLOW_PATH = "${CLAUDE_PLUGIN_ROOT}/workflows/" + WORKFLOW
+WORK = "as-is/.work/frontend"
 
 
 @pytest.fixture
 def text(skill_text) -> str:
     return skill_text(NAME)
+
+
+@pytest.fixture(scope="module")
+def flow(post_phase3_project, tmp_path_factory):
+    """Il demo dopo `frontend-extract`, con un claim dichiarato sulla pagina degli ordini: `frontend-prepare` sulla slice
+    del frontend e `frontend-ingest` di un risultato sintetico. Sola lettura: le righe stampate e `args.json` veri,
+    contro cui si controlla la skill."""
+    root = extracted_copy(post_phase3_project, tmp_path_factory.mktemp("skill4"))
+    _declared_on_ordini(root)
+    prepare = run_cli("frontend-prepare", root, "--slices", SLICE)
+    assert prepare.returncode == 0, prepare.stderr
+    result = root / "result.json"
+    result.write_text(json.dumps(_result()), "utf-8")
+    ingest = run_cli("frontend-ingest", root, "--result", result)
+    assert ingest.returncode == 0, ingest.stderr
+    return SimpleNamespace(
+        args=json.loads((root / WORK / "args.json").read_bytes().decode("utf-8")),
+        prepare=prepare.stdout.decode("utf-8").splitlines(), ingest=ingest.stdout.decode("utf-8").splitlines(),
+    )
 
 
 def _section(text: str, heading: str) -> str:
@@ -55,10 +82,26 @@ def _step_with(text: str, command: str) -> str:
 # --- contratto e controlli strutturali ----------------------------------------------------------------------
 
 
-def test_contract_lists_validate_and_frontend_extract():
-    contract = json.loads(CONTRACT.read_bytes().decode("utf-8"))
-    assert contract["commands"] == COMMANDS_OF_PART_1
-    assert contract["gate"] is False and contract["graph_layer"] == "frontend"
+def _contract() -> dict:
+    return json.loads(CONTRACT.read_bytes().decode("utf-8"))
+
+
+def test_contract_lists_the_five_commands_and_has_a_gate():
+    contract = _contract()
+    assert contract["commands"] == PHASE_COMMANDS
+    assert contract["gate"] is True and contract["graph_layer"] == "frontend"
+
+
+def test_contract_entry_and_exit_hold_the_files_of_the_model_half():
+    contract = _contract()
+    assert {"as-is/slice-selection.json", "as-is/claims.jsonl"} <= set(contract["entry"])
+    assert {
+        "as-is/claims.jsonl", "as-is/evidence.ndjson", "as-is/decisions.md", "as-is/egress-log.jsonl",
+        "as-is/cost-log.jsonl",
+    } <= set(contract["exit"])
+    for key in ("entry", "exit"):
+        assert len(set(contract[key])) == len(contract[key]), key
+    validate_contract(contract, "frontend.json")  # the work folder is never an exit
 
 
 def test_the_skill_passes_every_structural_check(text, tmp_path):
@@ -67,7 +110,7 @@ def test_the_skill_passes_every_structural_check(text, tmp_path):
     check_sections_and_rules(text)
     check_commit_snippet(text)
     check_apply_reject_all(text)
-    check_cited_commands(text, COMMANDS_OF_PART_1, cli_choices(LAUNCHER, tmp_path))
+    check_cited_commands(text, PHASE_COMMANDS, cli_choices(LAUNCHER, tmp_path))
 
 
 def test_the_skill_is_no_longer_a_skeleton(text):
@@ -79,13 +122,13 @@ def test_the_skill_is_no_longer_a_skeleton(text):
 
 
 def test_skill_cites_the_phase_commands_in_order(text):
-    assert cited_commands(text) == ["validate", "frontend-extract", "validate"]
+    assert cited_commands(text) == [*PHASE_COMMANDS, "validate"]
 
 
-def test_no_bash_block_cites_a_command_that_is_not_there_yet(text):
+def test_every_command_of_the_phase_has_a_bash_block_with_the_project_root(text):
     blocks = "\n".join(bash_blocks(text))
-    for missing in ("frontend-prepare", "frontend-ingest", " apply "):
-        assert missing not in blocks, missing
+    for command in PHASE_COMMANDS:
+        assert f'sdlc-asis.py" {command} "$CTX_ROOT"' in blocks, command
 
 
 # --- frontend-extract ---------------------------------------------------------------------------------------
@@ -165,37 +208,39 @@ def test_prerequisites_state_the_exit_codes_and_the_optional_backend_layer(text)
     assert "`access: granted`" in prerequisites and "commit pin" in prerequisites
 
 
-def test_orchestration_section_says_there_is_no_llm_step_yet(text):
-    section = _section(text, "## Modalità di orchestrazione")
-    assert "nessuna" in section
-    assert "scriptPath" not in text and "sdlc-asis-frontend-rules.js" not in text
-    assert "COPERTURA RIDOTTA" not in text
+def test_orchestration_section_names_the_modes_and_the_existing_workflow(text):
+    section = _section(text, "## Modalità di orchestrazione (classic | deep)")
+    assert f"scriptPath: {WORKFLOW_PATH}" in section
+    assert (PLUGIN_ROOT / "workflows" / WORKFLOW).is_file()
+    for needle in (
+        "`deep`", "`classic`", "un agente per slice", "un payload alla volta", "COPERTURA RIDOTTA", "escalation silenziosa",
+    ):
+        assert needle in section, needle
+    assert "nessuna, per ora" not in text and "Non si risolve" not in text
 
 
 # --- gate, commit e passo finale ------------------------------------------------------------------------------
 
 
-def test_the_only_gate_is_the_commit(text):
+def test_the_gates_are_the_cost_the_proposals_and_the_commit(text):
     gate = _section(text, "## Gate")
     rows = [ln for ln in gate.split("\n") if ln.startswith("| ⏸")]
-    assert len(rows) == 1 and "Commit" in rows[0]
+    assert [row.split("|")[1].strip() for row in rows] == ["⏸ Costo", "⏸ Proposte", "⏸ Commit"]
+    assert "`frontend-prepare`" in rows[0] and "`frontend-ingest`" in rows[1] and "`apply --accept`" in rows[1]
+    assert "`gate: true`" in gate and "non un gate di fase" not in gate and "`gate: false`" not in gate
     commit = next(step for step in _steps(text) if "Commit.**" in step.split("\n")[0])
     assert "AskUserQuestion" in commit or "conferma" in commit
     assert "docs(as-is): fase 4" in commit
+    assert _steps(text)[-1] == commit
 
 
-def test_the_last_step_says_the_model_half_is_not_available_yet(text):
-    last = _steps(text)[-1]
-    first_line = last.split("\n")[0]
-    assert "modello" in first_line
-    for needle in (
-        "`frontend-prepare`", "`frontend-ingest`", "`apply`", "non è ancora disponibile", "`--accept none`",
-        "ogni rifiuto lascia la sua riga", "`as-is/decisions.md`",
+def test_nothing_of_the_phase_is_said_to_be_missing_any_more(text):
+    for old in (
+        "non è ancora disponibile", "non c'è ancora", "Per ora c'è solo la metà deterministica",
+        "Non lanciare nessuno dei tre comandi", "La metà con il modello non c'è ancora", "resta vuota",
+        "Oggi la fase ha una sola metà", "Oggi la fase non ha un passo LLM",
     ):
-        assert needle in last, needle
-    # e' vero: la meta' con il modello si dice in prosa, senza un blocco di codice che la faccia partire
-    assert "```" not in last
-    assert "sdlc-asis.py" not in last
+        assert old not in text, old
 
 
 def test_rules_state_the_static_and_the_read_only_limits(text):
@@ -279,8 +324,6 @@ def test_exit_codes_are_said_once_in_the_prerequisites(text):
 def test_the_italian_does_not_confuse_the_two_halves_and_names_the_subject(text):
     assert "metà dinamica" not in text
     assert "analisi a runtime" in text
-    last = _steps(text)[-1]
-    assert "Non provare a lanciarli" not in last and "Non lanciare nessuno dei tre comandi" in last
     for line in _step_with(text, "frontend-extract").split("\n"):
         assert len(line) < 650, line[:80]
 
@@ -375,8 +418,301 @@ def test_the_skill_says_to_build_the_capabilities_again_after_the_frontend(text)
         assert needle in line[0], needle
 
 
-def test_the_commit_confirmation_is_not_a_phase_gate_and_the_contract_says_so(text):
+def test_the_gate_section_says_why_the_contract_has_a_gate(text):
     gate = _section(text, "## Gate")
-    assert len([ln for ln in gate.split("\n") if ln.startswith("| ⏸")]) == 1
-    assert "non un gate di fase" in gate and "`gate: false`" in gate and "nessuna scelta umana sul contenuto" in gate
-    assert json.loads(CONTRACT.read_bytes().decode("utf-8"))["gate"] is False
+    assert "`gate: true`" in gate and "due scelte umane sul contenuto" in gate and "conferma di processo" in gate
+    assert _contract()["gate"] is True
+
+
+# --- Task 14: la meta' con il modello -------------------------------------------------------------------------
+
+
+def _bare(steps: str) -> list[str]:
+    """Le righe dei passi che nominano `as-is/.work/frontend/` senza `$CTX_ROOT/` davanti (la riga `wrote ...` che il
+    comando stampa e' un'altra cosa)."""
+    return [ln for ln in steps.split("\n") if re.search(r"(?<!\$CTX_ROOT/)(?<!wrote )as-is/\.work/frontend/", ln)]
+
+
+def _llm_step(text: str) -> str:
+    return next(step for step in _steps(text) if "Passo LLM" in step.split("\n")[0])
+
+
+def test_the_steps_are_the_twelve_of_the_two_halves_in_order(text):
+    firsts = [step.split("\n")[0] for step in _steps(text)]
+    assert len(firsts) == 12
+    expected = (
+        "`validate`", "`frontend-extract`", "Riferisci l'esito", "`frontend-prepare`", "⏸ Stima di costo", "Passo LLM",
+        "Salva il risultato", "`frontend-ingest`", "⏸ Gate proposte", "`validate`", "Costo stimato contro costo effettivo",
+        "Commit.",
+    )
+    for number, (first, needle) in enumerate(zip(firsts, expected), start=1):
+        assert first.startswith(f"**{number}. ") and needle in first, (number, first)
+
+
+def test_the_description_and_the_intro_say_that_the_model_half_is_there(text):
+    description = next(line for line in text.split("\n") if line.startswith("description:"))
+    for needle in ("regole di validazione del client", "gruppi", "stati delle schermate", "claim dichiarati", "payload"):
+        assert needle in description, needle
+    intro = next(ln for ln in text.split("\n")[5:] if ln.strip() and not ln.startswith("#"))
+    assert intro.startswith("Due metà.") and "`frontend-extract`" in intro and "`apply`" in intro
+
+
+# --- frontend-prepare e la stima --------------------------------------------------------------------------------
+
+
+def test_prepare_step_names_the_command_the_slices_the_args_and_the_skipped_lines(text, flow):
+    step = _step_with(text, "frontend-prepare")
+    for needle in (
+        'sdlc-asis.py" frontend-prepare "$CTX_ROOT"', "`--slices`", "`<repo>:<modulo>`", "`select`",
+        "as-is/slice-selection.json", "$CTX_ROOT/as-is/.work/frontend/args.json", "guardia di egress",
+        "skipped <slice>: <motivo>", bridge_frontend.REASON_NO_FILES, "`frontend-extract`", "as-is/egress-log.jsonl",
+        "Exit 1", "Exit 2", "con almeno una pagina o uno script",
+    ):
+        assert needle in step, needle
+    assert flow.prepare[0] == f"wrote {WORK}/args.json" and f"`{flow.prepare[0]}`" in step
+    assert "`estimate:`" in step and "`with agent context:`" in step
+    assert flow.prepare[1].startswith("estimate: ") and flow.prepare[2].startswith("with agent context: ")
+
+
+def test_prepare_says_what_the_payload_holds(text):
+    step = _step_with(text, "frontend-prepare")
+    for needle in (
+        "`sources`", "as-is/fe/validation-rules.json", "regole del server", "`declared`", "che non si cita",
+        "le costanti come mappa nome → valore", "id, `statement`, `given`, `when`, `then`",
+    ):
+        assert needle in step, needle
+
+
+def test_an_empty_args_skips_the_model_half_and_the_cost_step_says_it_does_not_apply(text):
+    step = _step_with(text, "frontend-prepare")
+    match = re.search(r"Se `slices` di `args.json` è vuoto.*?salta al passo (\d+)", step)
+    assert match, "no line says what to do when args.json has no slice"
+    target = int(match.group(1))
+    assert target == 10 and "`validate`" in _steps(text)[target - 1].split("\n")[0]
+    assert "il passo 11 non si applica" in step
+    cost = _steps(text)[10]
+    assert "Costo stimato contro costo effettivo" in cost.split("\n")[0] and "non si applica" in cost
+
+
+def test_the_cost_gate_shows_both_estimates_and_asks_before_the_llm_step(text, flow):
+    steps = passi(text)
+    gate = steps[steps.index("**5. ⏸ Stima di costo.**"):steps.index("**6. Passo LLM**")]
+    for needle in (
+        "with agent context", "entrambe", "i dollari coprono solo il payload", "un agente per slice", "`estimates`",
+        "due letture del payload", "AskUserQuestion", "$CTX_ROOT/as-is/.work/frontend/args.json",
+    ):
+        assert needle in gate, needle
+    assert flow.args["estimates"][SLICE]["agents"] == 1 == bridge_frontend.AGENTS_PER_SLICE
+
+
+def test_the_gates_ask_before_the_llm_step_and_before_apply(text):
+    steps = passi(text).split("\n")
+    ask = [i for i, line in enumerate(steps) if "AskUserQuestion" in line]
+
+    def at(pattern: str) -> int:
+        return next(i for i, line in enumerate(steps) if re.search(pattern, line))
+
+    prepare, ingest, apply_, workflow = (
+        at(r"sdlc-asis\.py\"?\s+frontend-prepare\b"), at(r"sdlc-asis\.py\"?\s+frontend-ingest\b"),
+        at(r"sdlc-asis\.py\"?\s+apply\b"), at("scriptPath"),
+    )
+    assert any(prepare < i < workflow for i in ask), "cost gate between prepare and the LLM step"
+    assert any(ingest < i < apply_ for i in ask), "proposals gate between ingest and apply"
+
+
+# --- il passo LLM, le chiavi di args.json e del risultato -----------------------------------------------------
+
+
+def test_deep_mode_gives_the_workflow_the_content_of_args_json(text):
+    deep = next(line for line in _llm_step(text).split("\n") if line.startswith("- **`deep`**"))
+    for needle in (
+        f"scriptPath: {WORKFLOW_PATH}", "il **contenuto** di", '"$CTX_ROOT/as-is/.work/frontend/args.json"',
+        "`skipped` e `estimates`", '`"model"`', "non scrive nulla",
+    ):
+        assert needle in deep, needle
+
+
+def test_the_skill_names_every_key_of_the_real_args_json(text, flow):
+    llm = _llm_step(text)
+    args = flow.args
+    keys = {*args, *args["slices"][0], *args["declared"][0]}
+    assert {"prompt_version", "language", "model", "slices", "declared", "skipped", "estimates"} <= set(args)
+    assert {"slice", "payload_path", "payload_sha256", "sources", "screens", "server_rules"} <= set(args["slices"][0])
+    assert {"id", "statement", "slices"} == set(args["declared"][0])
+    for key in sorted(keys - {"estimates", "skipped", "model"}):
+        assert f"`{key}`" in llm, key
+    assert "`skipped` e `estimates`" in llm and '`"model"`' in llm  # the three the workflow ignores or takes as an option
+
+
+def test_classic_mode_spells_out_the_result_shape_of_the_workflow(text):
+    llm = _llm_step(text)
+    classic = llm[llm.index("- **`classic`**"):]
+    for needle in (
+        "args.json", "`declared`", "`language`", "`prompt_version`", "buildRulesPrompt", "sola lettura",
+        f"${{CLAUDE_PLUGIN_ROOT}}/workflows/{WORKFLOW}", "un payload alla volta", "result.json", '"partial": true',
+        '"rules"', '"states"', '"verdicts"', '"meta_run"', '"output_tokens": 0', "n/d", "mai i sorgenti",
+    ):
+        assert needle in classic, needle
+    # the keys of each entry are those that `frontend-ingest` reads (the synthetic result of the tests of ingest) ...
+    result = _result()
+    for group in ("rules", "states", "verdicts"):
+        shown = re.search(rf'"{group}": \[\{{([^}}]*)\}}\]', classic)
+        assert shown, group
+        assert {key.strip() for key in shown.group(1).split(",")} == set(result[group][0]), group
+    # ... and those of `meta_run` are the ones the workflow returns
+    source = (PLUGIN_ROOT / "workflows" / WORKFLOW).read_text("utf-8")
+    block = source.rsplit("meta_run: {", 1)[1].split("}", 1)[0]
+    meta = set(re.findall(r'"(\w+)":', re.search(r'"meta_run": \{([^}]*)\}', classic).group(1)))
+    assert meta == {"slices", "failed", "rules", "states", "verdicts", "output_tokens"}
+    assert all(re.search(rf"\b{key}\b", block) for key in meta)
+
+
+def test_the_llm_step_says_what_a_rule_a_state_and_a_verdict_are(text):
+    llm = _llm_step(text)
+    for needle in (
+        "forma EARS", "`conflicts_with`", "`conflict_group`", "`[a-z0-9][a-z0-9-]*`", "40 caratteri", "senza `cg#`",
+        "almeno due parole", "80 caratteri", "300 caratteri", "L'assenza di evidenza non è una smentita",
+        "`confirmed`", "`refuted`", "60 righe", "8 caratteri", "non si cita", "citazioni solo sul client",
+        "`as-is/fe/validation-rules.json#<slice>`", "`as-is/claims.jsonl#server-rules`",
+    ):
+        assert needle in llm, needle
+
+
+def test_the_result_is_saved_by_the_skill_and_only_there(text):
+    step = next(s for s in _steps(text) if "Salva il risultato" in s.split("\n")[0])
+    assert '"$CTX_ROOT/as-is/.work/frontend/result.json"' in step
+    assert "Il workflow non fa I/O" in step and "lo scrivi tu, e solo lì" in step
+
+
+# --- frontend-ingest -----------------------------------------------------------------------------------------
+
+
+def test_ingest_step_prints_the_lines_of_the_command_and_names_its_exit_codes(text, flow):
+    step = _step_with(text, "frontend-ingest")
+    for needle in (
+        '--result "$CTX_ROOT/as-is/.work/frontend/result.json"', "$CTX_ROOT/as-is/.work/frontend/proposals.json",
+        "as-is/cost-log.jsonl", "Exit 1", "Exit 2", "nessuna proposta", "non scrive il ledger",
+        "`created N, revised M, rejected K`", "`rejected: <cosa> -- <perché>`", "già applicato",
+    ):
+        assert needle in step, needle
+    assert f"`wrote {WORK}/proposals.json`" in step and flow.ingest[0] == f"wrote {WORK}/proposals.json"
+    assert re.sub(r"\d+", "N", flow.ingest[1]) == "created N, revised N, rejected N"
+    assert all(line.startswith("rejected: ") and " -- " in line for line in flow.ingest[2:])
+
+
+def test_ingest_says_which_proposals_are_born(text):
+    step = _step_with(text, "frontend-ingest")
+    for needle in ("`create`", "`revise`", "regola del client", "stato", "regola del server", "claim dichiarato"):
+        assert needle in step, needle
+
+
+# --- il gate sui gruppi e apply --------------------------------------------------------------------------------
+
+
+def _gate_step(text: str) -> str:
+    return next(s for s in _steps(text) if "Gate proposte" in s.split("\n")[0])
+
+
+def test_the_proposals_gate_shows_everything_and_asks_with_askuserquestion(text):
+    gate = _gate_step(text)
+    first = gate.split("\n")[0]
+    assert "AskUserQuestion" in gate
+    for needle in ("regole del client", "gruppi in contraddizione", "stati", "verdetti", "scarti con il motivo", "`refuted`"):
+        assert needle in first or needle in gate, needle
+    assert "vince sempre" in gate and "già confermato o già smentito" in gate
+
+
+def test_a_conflict_group_is_accepted_whole_or_not_at_all(text):
+    gate = _gate_step(text)
+    for needle in (
+        "tutti i membri o nessuno", "`conflict_group`", "`cg#", "regola del client", "regole del server", "`create`", "`revise`",
+        "conflict group cg#", "il modello propone", "l'umano conferma", "respingi tutto il gruppo",
+    ):
+        assert needle in gate, needle
+    rule = next(line for line in _section(text, "## Regole fondamentali").split("\n") if line.startswith("11."))
+    assert "tutti i membri o nessuno" in rule and "l'umano" in rule
+
+
+def test_apply_step_names_the_command_the_reject_all_and_the_permanent_rejections(text):
+    gate = _gate_step(text)
+    for needle in (
+        'sdlc-asis.py" apply "$CTX_ROOT"', '--proposals "$CTX_ROOT/as-is/.work/frontend/proposals.json"', '--by "<nome>"',
+        '--accept "<id1>,<id2>"', "`--accept all` solo se li accetta tutti", "`--accept none`",
+        "ogni rifiuto lascia la sua riga", "`as-is/decisions.md`", "lasciate fuori da `--accept`", "in modo permanente",
+    ):
+        assert needle in gate, needle
+    check_apply_reject_all(text)
+
+
+def test_apply_renders_the_screens_and_leaves_the_rules_of_the_server_for_phase_3(text):
+    gate = _gate_step(text)
+    for needle in (
+        "`wrote as-is/fe/screens.json`", "`states`", "`as-is/fe/screens.json`", "`frontend-extract`", "`frontend-rules`",
+        "`as-is/be/rules.jsonl`", "prossimo render della fase 3", "`behavior.phase = \"frontend\"`", "`validate` dice ok lo stesso",
+    ):
+        assert needle in gate, needle
+
+
+def test_apply_exit_1_after_the_applied_lines_does_not_ask_to_start_again(text):
+    gate = _gate_step(text)
+    assert "ledger cambiato dopo `frontend-ingest`: rifai dal passo 8" in gate
+    assert "`applied N proposal(s)`" in gate and "`rejected M proposal(s)`" in gate
+    assert "non rifare dal passo 8" in gate and "rilancia `frontend-extract`" in gate
+
+
+def test_work_paths_are_anchored_to_the_project_root(text):
+    assert _bare(passi(text)) == []
+    blocks = "\n".join(bash_blocks(text))
+    assert f'--result "$CTX_ROOT/{WORK}/result.json"' in blocks
+    assert f'--proposals "$CTX_ROOT/{WORK}/proposals.json"' in blocks
+
+
+def test_the_cost_step_compares_estimate_and_actual_and_writes_not_available_for_classic(text):
+    step = next(s for s in _steps(text) if "Costo stimato contro costo effettivo" in s.split("\n")[0])
+    for needle in ("as-is/cost-log.jsonl", "`estimated_tokens_in/out`", "`output_tokens`", "n/d", "`classic`"):
+        assert needle in step, needle
+
+
+def test_the_prerequisites_say_what_the_model_half_needs(text):
+    prerequisites = _section(text, "## Prerequisiti")
+    for needle in (
+        "as-is/slice-selection.json", "`--slices`", "as-is/claims.jsonl", "regole del server", "`frontend-extract`",
+        "Workflow tool", "COPERTURA RIDOTTA",
+    ):
+        assert needle in prerequisites, needle
+
+
+def test_the_rules_cover_the_citations_the_ledger_and_the_modes(text):
+    rules = _section(text, "## Regole fondamentali")
+    lines = [line for line in rules.split("\n") if re.match(r"\d+\. ", line)]
+    assert [line.split(".")[0] for line in lines] == [str(n) for n in range(1, 13)]
+    assert "payload" in lines[0] and "`payload_path`" in lines[0]
+    assert "`frontend-prepare`" in lines[2] and "`frontend-ingest`" in lines[2] and "`apply`" in lines[2]
+    assert "`frontend-prepare`" in lines[3] and "guardia di egress" in lines[3]
+    assert "citazioni" in lines[9] and "`frontend-ingest`" in lines[9]
+    assert "un payload alla volta" in lines[11] and "COPERTURA RIDOTTA" in lines[11]
+
+
+# --- dalla revisione del workflow: slice fallite e regole senza schermata ------------------------------------------
+
+
+def test_the_result_step_reads_the_failed_slices_and_stops_when_all_of_them_failed(text):
+    step = next(s for s in _steps(text) if "Salva il risultato" in s.split("\n")[0])
+    for needle in (
+        "`meta_run.failed`", "riportale all'umano", "tutte le slice", "fermati", "`created 0, revised 0, rejected 0`",
+        "nessuna riga di rifiuto", "`frontend-ingest` non lo vede",
+    ):
+        assert needle in step, needle
+    # the first thing the step does with the value is to save it; the check comes after, before the ingest
+    assert step.index("result.json") < step.index("`meta_run.failed`")
+
+
+def test_a_rule_with_no_screen_of_the_slice_is_said_to_be_rejected(text):
+    from sdlc_asis import bridge_frontend_ingest
+
+    step = _step_with(text, "frontend-ingest")
+    assert f"`{bridge_frontend_ingest.REASON_NO_SCREEN}`" in step
+    for needle in ("nessuna pagina della slice", "fra le righe `rejected:`", "almeno una schermata"):
+        assert needle in step, needle
+    llm = _llm_step(text)
+    assert "una regola di uno script che nessuna pagina della slice include" in llm or "nessuna pagina della slice" in llm

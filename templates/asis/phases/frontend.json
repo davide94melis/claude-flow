@@ -6,14 +6,19 @@
   "label": "fase 4 as-is",
   "commands": [
     "validate",
-    "frontend-extract"
+    "frontend-extract",
+    "frontend-prepare",
+    "frontend-ingest",
+    "apply"
   ],
   "work_dir": "as-is/.work/frontend/",
   "entry": [
     "as-is/discovery/landscape.yaml",
     "as-is/inventory.jsonl",
+    "as-is/slice-selection.json",
     "as-is/graph/layers/scan.nodes.csv",
-    "as-is/graph/layers/scan.edges.csv"
+    "as-is/graph/layers/scan.edges.csv",
+    "as-is/claims.jsonl"
   ],
   "exit": [
     "as-is/fe/screens.json",
@@ -27,8 +32,13 @@
     "as-is/graph/layers/frontend.frontier.csv",
     "as-is/graph/nodes.csv",
     "as-is/graph/edges.csv",
+    "as-is/claims.jsonl",
+    "as-is/evidence.ndjson",
+    "as-is/decisions.md",
+    "as-is/egress-log.jsonl",
+    "as-is/cost-log.jsonl",
     "as-is/manifest.json"
   ],
-  "gate": false,
+  "gate": true,
   "graph_layer": "frontend"
 }

@@ -1,11 +1,11 @@
 ---
 name: sdlc-asis-frontend
-description: Fase 4 as-is della mappa del codice esistente (brownfield) - analisi solo statica del frontend su tutto il perimetro (pagine JSP e HTML, JavaScript semplice) che trova schermate, funzioni del client, navigazione fra le schermate, chiamate del client agli endpoint del backend, campi dei form e controlli di validazione del client, con una frontiera per ciò che non si riesce a leggere. Per ora c'è solo la metà deterministica (`frontend-extract`); la metà con il modello non è ancora disponibile. Usa questa skill SOLO quando l'utente scrive `/sdlc-asis-frontend` o dice "fase 4 as-is", "frontend as-is", "schermate as-is", "navigazione as-is"; normalmente la invoca `sdlc-conductor`, non l'utente.
+description: Fase 4 as-is della mappa del codice esistente (brownfield) - analisi solo statica del frontend su tutto il perimetro (pagine JSP e HTML, JavaScript semplice) che trova schermate, funzioni del client, navigazione fra le schermate, chiamate del client agli endpoint del backend, campi dei form e controlli di validazione del client, con una frontiera per ciò che non si riesce a leggere; poi un passo LLM, sulle sole slice scelte, ricava le regole di validazione del client, propone i gruppi di claim in contraddizione con le regole del server, dà un nome agli stati delle schermate e giudica i claim dichiarati sulle schermate, leggendo i soli payload (con guardia di egress) e accettando solo risposte con citazioni verificate sul codice al commit pin. Usa questa skill SOLO quando l'utente scrive `/sdlc-asis-frontend` o dice "fase 4 as-is", "frontend as-is", "schermate as-is", "navigazione as-is"; normalmente la invoca `sdlc-conductor`, non l'utente.
 ---
 
 # SDLC As-is Frontend — fase 4 (schermate, navigazione, controlli del client)
 
-Oggi la fase ha una sola metà, quella deterministica. Il comando `frontend-extract` legge tutto il frontend del perimetro con la sola analisi statica. Poi scrive lo strato `frontend` del grafo e i file di `as-is/fe/`. La metà con il modello (le regole di validazione del client, i conflitti con le regole del server, i giudizi sui claim dichiarati sulle schermate e i nomi degli stati) non è ancora disponibile.
+Due metà. La prima è deterministica e gira sull'**intero perimetro**: il comando `frontend-extract` legge tutto il frontend con la sola analisi statica, poi scrive lo strato `frontend` del grafo e i file di `as-is/fe/`. La seconda è l'unico passo LLM, sulle sole slice comprate: ricava le regole di validazione del client, propone i gruppi di claim in contraddizione con le regole del server, giudica i claim dichiarati sulle schermate e dà un nome agli stati. Legge i **soli payload**, e le sue risposte entrano nel ledger **solo se** ogni citazione si verifica sul codice al commit pin e l'umano le accetta con `apply`.
 
 ---
 
@@ -15,7 +15,7 @@ Come nelle altre skill SDLC:
 
 1. **Profilo:** risolvi `SDLC_CFG` cercando `.sdlc-local.json` (fallback `.br-local.json`) in cwd e nelle sottocartelle (maxdepth 2). Su più progetti distinti (`MULTI`) chiedi all'utente con `AskUserQuestion`.
 2. **Radice del progetto:** `CTX_ROOT` = `project_repo` (o `profiles_repo/profilo` in modalità legacy). È la `project_root` di ogni comando `sdlc-asis.py`.
-3. **Lingua:** l'interazione segue `interaction_language` (`it`|`en`); i documenti generati dal pacchetto (messaggi, `decisions.md`) restano in inglese.
+3. **Lingua:** l'interazione segue `interaction_language` (`it`|`en`); i documenti generati dal pacchetto (messaggi, `decisions.md`) restano in inglese. Il prompt dei sottoagenti usa `language` di `args.json`.
 4. **Launcher:** `python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" <comando> "$CTX_ROOT" …`. Mai la modalità isolata di Python (`-I`): il launcher ha bisogno del proprio `sys.path`.
 
 ---
@@ -45,9 +45,13 @@ Se `ASIS_PRESENT=yes`, da `$ASIS_MANIFEST` leggi solo `repos[].commit_pin` e il 
 
 ---
 
-## Modalità di orchestrazione
+## Modalità di orchestrazione (classic | deep)
 
-nessuna, per ora: la parte che c'è oggi è deterministica e non ha un passo LLM. Non si risolve `classic|deep` e non si lancia nessun Workflow o sottoagente. Quando ci sarà la metà con il modello, questa sezione dirà come scegliere la modalità.
+Risolvi la modalità con la **cascata standard** (flag `.sdlc-local.json` → keyword nel trigger → `AskUserQuestion`, default `classic`). Banner sempre a video. La modalità riguarda solo il passo LLM (passo 6): il resto è deterministico.
+
+- **`deep`**: Workflow tool con `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-frontend-rules.js` (un agente per slice).
+- **`classic`** (default): nessun Workflow; il main loop legge **un payload alla volta** e produce lo stesso JSON, secondo le istruzioni del passo 6.
+- **Capability check:** se il Workflow tool è assente o lo script non carica, **degrada a `classic`** con banner **COPERTURA RIDOTTA**. **Mai** escalation silenziosa a `deep`.
 
 ---
 
@@ -59,12 +63,15 @@ nessuna, per ora: la parte che c'è oggi è deterministica e non ha un passo LLM
 - Il comando esce con exit 2 se manca lo strato `scan`, se un checkout manca o non è `ok` al commit pin, se manca git o se la cartella del progetto non esiste.
 - Il comando esce con exit 1 se il progetto non passa il gate, se un'impostazione di `.sdlc-local.json` non è valida, se uno strato del grafo è incompleto o malformato, se nessun repo è `granted` con un commit pin, o se non riesce a scrivere i file, a unire gli strati o ad aggiornare il manifest.
 - Se il comando rifiuta prima di scrivere (gate, impostazioni, strati, checkout), non scrive nulla. Se l'errore arriva dopo la prima scrittura, resta quello che il comando aveva già scritto: rilancialo, perché riscrive tutto con gli stessi byte.
+- Per il passo LLM servono anche: `frontend-extract` già eseguito (i file `as-is/fe/screens.json` e `as-is/fe/validation-rules.json` e lo strato `frontend`); le slice da analizzare, dalla selezione della fase 1 (`as-is/slice-selection.json`) o dall'opzione `--slices`; e, per cercare i conflitti, le regole del server nel ledger (`as-is/claims.jsonl`, fase 3). Senza regole del server il modello non ha nulla da contraddire: `conflicts_with` resta vuoto e nessun gruppo nasce.
+- La selezione della fase 1 di solito elenca i moduli Java del backend, che non hanno pagine né script: `frontend-prepare` li salta con una riga `skipped`. Le slice del frontend (`<repo>:<modulo>`) si indicano con `--slices`, oppure si rifà `select` (fase 1) con anche loro.
+- Per `deep`, il Workflow tool; altrimenti `classic` con COPERTURA RIDOTTA.
 
 ---
 
 ## Passi
 
-Esegui i passi in ordine. Ogni comando termina con exit 0 (ok), 1 (rifiutato) o 2 (ambiente/argomenti): su 1 e 2 **fermati**, riporta il messaggio `error:` così com'è e non ritentare in silenzio.
+Esegui i passi in ordine. Ogni comando termina con exit 0 (ok), 1 (rifiutato) o 2 (ambiente/argomenti): su 1 e 2 **fermati**, riporta il messaggio `error:` così com'è e non ritentare in silenzio. I codici d'uscita di `frontend-extract` sono nei Prerequisiti, quelli degli altri comandi nel loro passo; `frontend-ingest` e `apply` hanno anche un exit 1 che dipende da ciò che hanno già fatto, e lo dicono.
 
 **1. `validate`** — la mappa deve essere coerente prima di partire.
 
@@ -90,11 +97,11 @@ Oltre alla cartella del progetto ha due opzioni, che di solito non servono: `--s
 - **Crea gli archi `NAVIGATES`**, da schermata a schermata, dai link, dall'`action` dei form, da `sendRedirect` e da `jsp:forward`. Non conta i link dentro i commenti e non fa un arco per il link di una pagina a se stessa. Un link che comincia con un'espressione JSP e continua con un percorso (per esempio `${pageContext.request.contextPath}/ordini.jsp`) si legge senza l'espressione: porta a una pagina se una sola pagina dello stesso repo ha un percorso che finisce così.
 - **Non legge altre navigazioni.** `location.href` e le altre forme di `location` (`window.location`, `location.assign`, `location.replace`), `window.open`, `<meta http-equiv="refresh">`, `<c:redirect>`, `<iframe src>`, `<frame src>` e i gestori diversi da `onsubmit` (per esempio un `onclick`) non danno né un arco né una riga di frontiera. `navigates` è un numero minimo: dillo all'umano, perché un raggio d'impatto calcolato sul grafo può sembrare più piccolo di quanto sia.
 - **Crea gli archi `CONSUMES`**, da schermata o funzione a un endpoint `EP:` del backend. Nascono dalle chiamate JavaScript (`fetch`, `xhr.open`, `$.ajax`, `$.get`, `$.post`, `$.getJSON`) e anche da un `href`, dall'`action` di un form, da un `sendRedirect` (seguito come `GET`) o da un `jsp:forward` (metodo ignoto) che non portano a una pagina ma combaciano con un endpoint. Il comando non scrive nessun altro arco.
-- **Scrive `as-is/fe/screens.json`**: per ogni pagina il titolo, i form (chiave, `action`, metodo, `onsubmit` e riga), i collegamenti, gli script inclusi e le risposte d'errore `sendError`. La lista `states` resta vuota: i nomi degli stati li darà la metà con il modello.
+- **Scrive `as-is/fe/screens.json`**: per ogni pagina il titolo, i form (chiave, `action`, metodo, `onsubmit` e riga), i collegamenti, gli script inclusi e le risposte d'errore `sendError`. La lista `states` elenca gli stati che il modello ha nominato e che `apply` ha accettato (passo 9): è vuota finché non ce n'è nessuno, e un nuovo `frontend-extract` non li perde, perché li rilegge dal ledger.
 - **Dice se una pagina non si è letta.** Ogni voce di `screens.json` ha `read_error`: `null` se la pagina si è letta per intero, altrimenti il motivo (`not-utf8`, `page-parse-error` o `script-parse-error`). Con i primi due la voce non ha titolo, form né collegamenti: se una schermata ti sembra vuota, guarda `read_error`.
 - **Scrive `as-is/fe/navigation.json` e `as-is/fe/navigation.graphml`**: le schermate e gli archi `NAVIGATES`, con tipo e riga.
 - **Scrive `as-is/fe/fields.csv`**: una riga per ogni campo che ha un nome, con tipo, `required`, `maxlength`, `pattern` e riga. La colonna `form` è vuota se il campo sta fuori da ogni form. Un nome di campo che contiene un'espressione JSP diventa un modello con `*` (per esempio `art_*`).
-- **Scrive `as-is/fe/validation-rules.json`**: per ogni form con un gestore `onsubmit`, la funzione gestore, le funzioni che chiama (a un livello), le condizioni degli `if` con la loro riga e le costanti che usano (per esempio un limite massimo). Il gestore è la prima funzione che il testo di `onsubmit` chiama. Se due script della pagina dichiarano lo stesso nome (una funzione o una costante) vince l'ultima dichiarazione nell'ordine del documento. Non sono ancora regole in forma «given/when/then»: quelle le scriverà la metà con il modello.
+- **Scrive `as-is/fe/validation-rules.json`**: per ogni form con un gestore `onsubmit`, la funzione gestore, le funzioni che chiama (a un livello), le condizioni degli `if` con la loro riga e le costanti che usano (per esempio un limite massimo). Il gestore è la prima funzione che il testo di `onsubmit` chiama. Se due script della pagina dichiarano lo stesso nome (una funzione o una costante) vince l'ultima dichiarazione nell'ordine del documento. Non sono regole in forma «given/when/then»: quelle le ricava il passo LLM (passo 6).
 - **Scrive `as-is/fe/extraction-report.json`**: le cifre dell'estrazione, elencate al passo 3.
 - **Manda in frontiera** (`frontend.frontier.csv`) ciò che non sa leggere o risolvere, e non lascia mai un arco senza destinazione. I motivi sono tre:
   - `unresolved-call`: una chiamata del client che non combacia con nessun endpoint del backend, o che sta al primo livello di un file `.js` che nessuna pagina include. È anche un link o l'`action` di un form che non porta a una pagina del grafo e non combacia con nessun endpoint, per esempio `missing.jsp` o un percorso assoluto (la radice web non è nota). È anche un link con un'espressione JSP nel percorso che non si risolve in una pagina né in un endpoint (se l'espressione sta solo all'inizio, il resto si cerca prima fra le pagine e poi fra gli endpoint).
@@ -111,27 +118,78 @@ Oltre alla cartella del progetto ha due opzioni, che di solito non servono: `--s
 - `not_produced` (`as-is/fe/aria/` e `as-is/fe/tokens.json`) e `runtime_layer` (`"not run: static analysis only"`): il file dice da solo che l'analisi a runtime non è stata fatta.
 - Se la fase 6 (`sdlc-asis-capabilities`) è già stata costruita, rilancia `capabilities-build` dopo `frontend-extract`: gli archi `NAVIGATES` e `CONSUMES` cambiano i gruppi, e la mappa delle capability non si aggiorna da sola. Nessun controllo lo segnala, e `validate` dice ok lo stesso.
 
-**4. `validate`** — la mappa deve restare coerente dopo la scrittura dello strato.
+**4. `frontend-prepare`** — costruisce un payload per ogni slice comprata che contiene pagine o script, con guardia di egress (PII e segreti redatti, file di dati rifiutati), e scrive `$CTX_ROOT/as-is/.work/frontend/args.json` con path assoluti dei payload. Vuole l'output di `frontend-extract` (passo 2). Di default prepara le slice della selezione (`as-is/slice-selection.json`); `--slices ID[,ID]` (gli id sono `<repo>:<modulo>`) le sostituisce. La selezione di solito elenca i moduli Java del backend, che non hanno pagine: per le slice del frontend usa `--slices`, oppure rifai `select` (fase 1) con anche loro. Solo le slice con almeno una pagina o uno script, in un repo `granted` con commit pin, vanno al modello: le altre le dice la riga `skipped`.
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" frontend-prepare "$CTX_ROOT" --slices "<repo>:<modulo>"
+```
+
+Stampa `wrote as-is/.work/frontend/args.json`, due righe di stima (`estimate:` e `with agent context:`) e una riga `skipped <slice>: <motivo>` per ogni slice esclusa, per esempio `no page or script in the slice: nothing for the model to read`. Accoda righe a `as-is/egress-log.jsonl`. Il payload di ogni slice ha il codice (le pagine JSP e HTML e gli script JavaScript della slice: sono le sole `sources` che una citazione può nominare) e, come contesto che non si cita, le voci di `as-is/fe/validation-rules.json` delle sue pagine (le costanti come mappa nome → valore, le condizioni redatte) e le regole del server che le sue pagine raggiungono (id, `statement`, `given`, `when`, `then`: quelle dei moduli Java che le pagine importano). Fuori dal payload, in `args.json`, ci sono i claim dichiarati che toccano le schermate o gli endpoint della slice (`declared`).
+
+Exit 1: il gate, un'impostazione o un payload che la guardia di egress blocca (il messaggio riporta solo conteggi, mai i valori). Exit 2: né selezione né `--slices`, strato `scan` o `frontend-extract` mancanti, checkout mancante.
+
+Se `slices` di `args.json` è vuoto, per qualunque motivo (leggi le righe `skipped`), non c'è nulla da dare al modello: dillo e salta al passo 10. In quel caso il passo 11 non si applica, perché non c'è stato nessun passo LLM.
+
+**5. ⏸ Stima di costo.** `frontend-prepare` stampa due righe: la stima sul **solo payload** (token in ingresso e in uscita, dollari) e `with agent context: about N tokens`, che aggiunge il contesto fisso dell'agente (per lo più input in cache). Mostra all'umano **entrambe** (per slice leggi `estimates` in `"$CTX_ROOT/as-is/.work/frontend/args.json"`), più le slice saltate col motivo. Digli che **i dollari coprono solo il payload**, che si lancia **un agente per slice** (la fase 3 ne lancia due) e che la stima è prudente: conta due letture del payload, il workflow ne fa una. Chiedi conferma con `AskUserQuestion` prima di lanciare il passo LLM.
+
+**6. Passo LLM** — solo sui payload.
+
+- **`deep`**: Workflow tool con `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-frontend-rules.js` e `args` = il **contenuto** di `"$CTX_ROOT/as-is/.work/frontend/args.json"` (il workflow ignora `skipped` e `estimates`; un `"model"` opzionale in `args` sostituisce il modello dei sottoagenti). Lancia un agente per slice e **ritorna** il risultato: non scrive nulla.
+- **`classic`** (il default), senza Workflow tool:
+  1. leggi `"$CTX_ROOT/as-is/.work/frontend/args.json"` e prendi `slices` (per slice: `slice`, `payload_path`, `payload_sha256`, `sources`, i soli file citabili, `screens`, gli id delle schermate senza `SC:`, e `server_rules`, gli id delle regole del server nel payload, le sole ammesse in `conflicts_with`), `declared` (i claim da confermare o smentire: per ognuno `id`, `statement` e `slices`), `language` (la lingua di regole e nomi) e `prompt_version`;
+  2. leggi (sola lettura) il testo del prompt di `${CLAUDE_PLUGIN_ROOT}/workflows/sdlc-asis-frontend-rules.js` (`buildRulesPrompt`) e segui quelle istruzioni per regole, conflitti, stati, verdetti e citazioni: sono la fonte delle istruzioni, non le riscrivi;
+  3. **un payload alla volta**: per ogni slice leggi solo il file in `payload_path` (mai i sorgenti), estrai regole, stati e verdetti, solo con citazioni, poi passa alla slice dopo;
+  4. scrivi `result.json` (passo 7) **esattamente nella forma di ritorno del workflow**: `{"partial": true, "prompt_version": "<da args>", "rules": [{slice, screens, statement, given, when, then, confidence, citations, conflicts_with, conflict_group}], "states": [{slice, screen, name, description, citations}], "verdicts": [{slice, claim_id, verdict, rationale, citations}], "meta_run": {"slices": N, "failed": [<slice fallite>], "rules": N, "states": N, "verdicts": N, "output_tokens": 0}}`. `output_tokens` resta 0: non è misurabile, e al passo 11 il costo effettivo è «n/d».
+
+Che cosa si chiede al modello, in `deep` e in `classic`:
+
+- **Una regola del client** è un controllo che il client fa prima dell'invio (campo obbligatorio, lunghezza, formato, limite, intervallo, combinazione di campi): `statement` in forma EARS, `given`, `when`, `then`, `confidence` (0-1), `screens` (gli id della slice senza `SC:`, almeno uno se la slice ha schermate) e citazioni solo sul client. Una regola di uno script che nessuna pagina della slice include non ha una schermata da indicare, e `frontend-ingest` la scarta.
+- **Il conflitto con il server.** `conflicts_with` elenca gli id delle regole del server (le `server_rules` della slice, e nessun'altra) che la regola del client **contraddice** sulla stessa grandezza: non basta lo stesso argomento. `conflict_group` c'è solo se `conflicts_with` non è vuoto: uno slug `[a-z0-9][a-z0-9-]*` di al più 40 caratteri, senza `cg#` (lo aggiunge il pacchetto). Il modello propone il gruppo, l'umano lo conferma al passo 9.
+- **Uno stato** è una condizione riconoscibile in cui la schermata risponde, che la pagina distingue con un ramo: `screen`, `name` (almeno due parole, al più 80 caratteri, senza due punti né a capo), `description` (una frase di al più 300 caratteri) e citazioni sulle righe della pagina che lo distinguono.
+- **Un verdetto** vale solo su un claim di `declared` della slice: `claim_id`, `verdict` (`confirmed` o `refuted`), `rationale` e citazioni. L'assenza di evidenza non è una smentita: senza righe che provano o contraddicono il claim, nessun verdetto.
+- **Le citazioni** sono `{source_file, locator, quote}`: `source_file` è uno dei `sources` della slice, `locator` è `L<n>` o `L<a>-L<b>` (al più 60 righe), `quote` è copiata dal payload (almeno 8 caratteri non spazio). I due blocchi di contesto del payload (`as-is/fe/validation-rules.json#<slice>` e `as-is/claims.jsonl#server-rules`) non si citano, e nemmeno il codice del server: il legame con il server lo dice `conflicts_with`. Una voce senza citazioni verificabili verrà scartata al passo 8: non inventarle.
+
+**7. Salva il risultato** in `"$CTX_ROOT/as-is/.work/frontend/result.json"`. Il workflow non fa I/O: ritorna il valore e non scrive nulla, quindi lo scrivi tu, e solo lì (in `deep` il valore ritornato dal Workflow tool, in `classic` quello che hai prodotto). Poi leggi `meta_run.failed`: sono le slice per cui il workflow non ha avuto risposta, e riportale all'umano. Se sono fallite tutte le slice, fermati e dillo: `frontend-ingest` uscirebbe con 0 e stamperebbe `created 0, revised 0, rejected 0`, senza nessuna riga di rifiuto, e sembrerebbe una slice senza regole. Il fallimento sta nel risultato e `frontend-ingest` non lo vede. Per riprovare riparti dal passo 6.
+
+**8. `frontend-ingest`** — controlla ogni citazione contro i sorgenti al commit pin (la citazione nomina una `source` della slice, il locator esiste, la `quote` sta nelle righe del file come le ha viste il modello) e scrive `$CTX_ROOT/as-is/.work/frontend/proposals.json`; accoda una riga a `as-is/cost-log.jsonl` e non scrive il ledger.
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" frontend-ingest "$CTX_ROOT" --result "$CTX_ROOT/as-is/.work/frontend/result.json"
+```
+
+Stampa `wrote as-is/.work/frontend/proposals.json`, poi `created N, revised M, rejected K` e una riga `rejected: <cosa> -- <perché>` per ogni scarto. Le proposte sono: una `create` per ogni regola del client e per ogni stato; una `revise` per ogni regola del server che entra in un gruppo; una `revise` per ogni claim dichiarato giudicato. L'umano può vedere, fra le righe `rejected:`, per esempio la regola di uno script che nessuna pagina della slice include, scartata con `malformed rule: at least one screen of the slice is required` (una regola di una slice con pagine vuole almeno una schermata), un `conflicts_with` che non è una regola del server inviata per la slice e una citazione fuori dai `sources`: riportale tutte, perché sono il lavoro del modello che non è entrato. Exit 1: un'impostazione non valida, oppure il risultato aveva regole o stati e non è nata nessuna proposta (un verdetto che fa una `revise` conta come proposta). Exit 2: risultato illeggibile, `args.json` mancante (rifai il passo 4) o checkout mancante. Non rilanciarlo su un `result.json` già applicato con `apply`: le regole nascerebbero una seconda volta (si riconoscono come già presenti solo gli stati già nominati).
+
+**9. ⏸ Gate proposte.** Mostra con `AskUserQuestion`, in quest'ordine: le **regole del client** create (given/when/then, schermate, citazioni); i **gruppi in contraddizione** (per ogni `cg#…`, la regola del client e le regole del server che entrano nel gruppo); gli **stati** proposti (schermata, nome, descrizione, citazioni); i **verdetti** sui claim dichiarati (`confirmed` o `refuted`: `refuted` vince sempre, e un verdetto può rivedere un claim già confermato o già smentito); e gli **scarti con il motivo**. L'umano accetta tutto o sceglie gli id.
+
+**Gruppi: tutti i membri o nessuno.** Un gruppo si compone di una proposta `create` (la regola del client, con `conflict_group: cg#…`) e di una `revise` per ogni regola del server che non ne faceva già parte (nel riepilogo, `conflict group cg#… with <id>`). Il `cg#` sta nel campo `claim.conflict_group` di ogni proposta del gruppo. Le proposte con lo stesso `cg#` si accettano **tutte insieme o nessuna**: un gruppo con le sole regole del server, o con la sola regola del client, dice una contraddizione che nel ledger non c'è. Il gruppo è una proposta: il modello propone, l'umano conferma qui. Se non è d'accordo con un solo membro, respingi tutto il gruppo e dillo. Una regola del client senza `cg#` non ha gruppo (nessuna contraddizione, o nessuna regola del server valida).
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" apply "$CTX_ROOT" --proposals "$CTX_ROOT/as-is/.work/frontend/proposals.json" --by "<nome>" --accept "<id1>,<id2>"
+```
+
+`--accept all` solo se li accetta tutti; `--accept none` se li respinge tutti (il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`). **Attenzione:** le proposte lasciate fuori da `--accept` vengono respinte e registrate in `as-is/decisions.md` in modo permanente: dillo all'umano prima di applicare. Dopo `apply` la fase riscrive `as-is/fe/screens.json`, con gli stati accettati nella lista `states` di ogni schermata (l'ultima riga stampata è `wrote as-is/fe/screens.json`), e se il ledger ha almeno uno stato registra nel manifest `frontend-rules` e l'hash dei claim di stato. Il render vuole `as-is/fe/screens.json`: se manca, `apply` scrive il ledger e poi esce con 1; non rifare dal passo 8, rilancia `frontend-extract` (che riscrive il file e tiene gli stati) e poi `validate`.
+
+**`as-is/be/rules.jsonl` non si riscrive qui.** Il file si aggiorna al prossimo render della fase 3, cioè al prossimo `apply` della fase 3: allora porta i `conflict_group` delle regole del server e salta le regole del client, che hanno `behavior.phase = "frontend"`. Fino a quel momento il file è quello di prima, e `validate` dice ok lo stesso: dillo all'umano.
+
+Exit 1 = rifiutato o annullato (ledger cambiato dopo `frontend-ingest`: rifai dal passo 8). Se invece l'exit 1 arriva dopo le righe `applied N proposal(s)` e `rejected M proposal(s)`, che `apply` stampa quando ha scritto il ledger, le proposte accettate sono già nel ledger: non rifare dal passo 8, correggi la causa riportata su stderr (di solito il file `screens.json` mancante).
+
+**10. `validate`**
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-asis.py" validate "$CTX_ROOT"
 ```
 
-**5. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
+**11. Costo stimato contro costo effettivo.** Se al passo 4 hai saltato al passo 10, questo passo non si applica. Altrimenti leggi l'ultima riga di `as-is/cost-log.jsonl` e riporta `estimated_tokens_in/out` contro `output_tokens`. `output_tokens` è l'output del workflow (differenza del contatore di budget fra fine e avvio dello script) ed è approssimato. In `classic`, dove l'output non è misurato, scrivi «n/d». Segnala scostamenti grandi: servono a tarare la prossima stima.
+
+**12. Commit.** Proponi il commit della **sola** cartella `as-is/` nel `project_repo`, **senza** i checkout (`asis_checkouts_dir` di `.sdlc-local.json`, default `as-is/.checkouts`, quando sta sotto `as-is/`) e senza i file intermedi (`as-is/.work`); mostra `git status` prima e committa solo su conferma. Il push è una conferma separata.
 
 ```bash
 CHK=$(grep -oP '"asis_checkouts_dir"\s*:\s*"\K[^"]+' "$CTX_CFG" 2>/dev/null); CHK="${CHK:-as-is/.checkouts}"; CHK="${CHK#./}"; CHK="${CHK%/}"
 EXCL=(':(exclude)as-is/.work')
 case "$CHK" in as-is/*) EXCL+=(":(exclude)$CHK") ;; esac   # i checkout, se stanno sotto as-is/
 git -C "$CTX_ROOT" add -- as-is "${EXCL[@]}"
-git -C "$CTX_ROOT" commit -m "docs(as-is): fase 4 - frontend, schermate, navigazione e controlli del client"
+git -C "$CTX_ROOT" commit -m "docs(as-is): fase 4 - frontend, schermate, navigazione, regole e stati del client"
 ```
-
-**6. La metà con il modello non c'è ancora.** Chiudi dicendo all'umano che la fase, per ora, ha solo la metà deterministica.
-
-- **Che cosa non c'è.** La metà con il modello (`frontend-prepare`, `frontend-ingest` e `apply`) non è ancora disponibile. `frontend-prepare` e `frontend-ingest` non esistono ancora. `apply` esiste, perché lo usano le altre fasi, ma questa fase non ha ancora proposte da dargli.
-- **Che cosa fare.** Non lanciare nessuno dei tre comandi per questa fase, e non inventare a mano un risultato. Per ora il ledger non cambia: `frontend-extract` non lo scrive.
-- **Che cosa succederà.** La metà con il modello avrà un suo passo per le regole del client, i conflitti con il server, i giudizi sui claim dichiarati e i nomi degli stati. In quel passo `apply` offrirà sempre anche `--accept none`: l'umano respinge tutte le proposte, il ledger resta com'è e ogni rifiuto lascia la sua riga in `as-is/decisions.md`.
 
 ---
 
@@ -139,20 +197,25 @@ git -C "$CTX_ROOT" commit -m "docs(as-is): fase 4 - frontend, schermate, navigaz
 
 | Gate | Quando | Come | Cosa sblocca |
 |---|---|---|---|
+| ⏸ Costo | dopo `frontend-prepare` | `AskUserQuestion` con la stima | il passo LLM (passo 6) |
+| ⏸ Proposte | dopo `frontend-ingest`, prima di `apply` | `AskUserQuestion` su regole, gruppi, stati, verdetti e scarti | scrittura nel ledger, solo con `apply --accept` |
 | ⏸ Commit | a fine fase | conferma esplicita | commit di `as-is/` |
 
-La conferma del commit è una conferma di processo e non un gate di fase: il contratto della fase ha `gate: false`, perché la Parte 1 non ha nessuna scelta umana sul contenuto.
+Il contratto della fase ha `gate: true`, per le due scelte umane sul contenuto (il costo e le proposte). La conferma del commit è una conferma di processo. Se `args.json` non ha nessuna slice da dare al modello, restano solo il commit e il `validate`.
 
 ---
 
 ## Regole fondamentali
 
-1. mai leggere i sorgenti del cliente nel passo LLM: solo i payload. Oggi la fase non ha un passo LLM: `frontend-extract` legge il codice da solo, dagli oggetti git al commit pin, e tu non apri i file dei repo di codice, nemmeno per «dare un'occhiata». Quando ci sarà la metà con il modello, vedrà solo i payload.
+1. mai leggere i sorgenti del cliente nel passo LLM: solo i payload. `frontend-extract`, `frontend-prepare` e `frontend-ingest` leggono il codice da soli, dagli oggetti git al commit pin, e tu non apri i file dei repo di codice, nemmeno per «dare un'occhiata». Nel passo 6 si aprono i file in `payload_path` e nient'altro; né nel repo né nei checkout. Le citazioni portano righe e testo del payload.
 2. mai scrivere nei checkout né nei repo di codice. Si scrive solo sotto `as-is/` del `project_repo`. Niente `checkout`, `reset`, `clean`, `commit` dentro un checkout; si legge dagli oggetti git al commit pin, mai dal working tree.
-3. il ledger si scrive solo con `apply`. `frontend-extract` non lo tocca. Mai modificare a mano `claims.jsonl`, `evidence.ndjson` o `decisions.md`.
-4. nessun dato letto da un DB o da un file di dati entra in un prompt. Qui non ci sono prompt: la regola vale per la metà con il modello e per le fasi successive.
+3. il ledger si scrive solo con `apply`. `frontend-extract`, `frontend-prepare` e `frontend-ingest` non lo toccano. Mai modificare a mano `claims.jsonl`, `evidence.ndjson` o `decisions.md`; `result.json` e `proposals.json` sono lavoro intermedio: non si modificano a mano e non si applicano da un altro percorso.
+4. nessun dato letto da un DB o da un file di dati entra in un prompt. I file di ruolo `data` sono già rifiutati dalla guardia di egress; se `frontend-prepare` esce con 1 per un payload bloccato, non aggirarlo né rimuovere la redazione: riporta il conteggio all'umano.
 5. l'analisi è solo statica: niente crawl, niente applicazione in esecuzione, niente `as-is/fe/aria/` né `as-is/fe/tokens.json`. Il report dichiara «not run: static analysis only» e non va contraddetto.
-6. `frontend-extract` copre l'intero perimetro (invariante 7): le slice scelte in fase 1 limitano solo la metà con il modello. Lo strato `frontend` e i file di `as-is/fe/` li produce il comando: non si modificano a mano, si rigenerano rilanciandolo.
+6. `frontend-extract` copre l'intero perimetro (invariante 7): le slice scelte in fase 1 limitano solo la metà con il modello. Lo strato `frontend` e i file di `as-is/fe/` li producono i comandi: non si modificano a mano, si rigenerano rilanciandoli.
 7. va in frontiera ciò che il comando non sa leggere come file (un file in una lingua che non legge, un file che non è testo UTF-8, un file che un lettore rifiuta) e ciò che non sa risolvere (una chiamata o un link senza destinazione), e lo dici all'umano. Le forme di JavaScript che il lettore non riconosce (le funzioni freccia, i metodi di un oggetto, le funzioni annidate e quelle dentro una funzione che si esegue subito) non danno né un nodo né una riga di frontiera: se `functions` ti sembra basso, dillo. Lo stesso vale per le navigazioni che il comando non legge (`location.href`, `window.open`, `<meta http-equiv="refresh">`, `<iframe src>` e simili): se `navigates` ti sembra basso, dillo. Non completare nulla a memoria e non aprire i sorgenti per «sistemarlo».
 8. ogni decisione umana passa da `AskUserQuestion`; il nome in `--by` è quello della persona che decide, non il tuo.
 9. un exit 1 o 2 si riporta com'è e ci si ferma: niente aggiramenti, niente ritentativi automatici, niente `--force`. Mai la modalità isolata di Python (`-I`).
+10. una regola, uno stato o un verdetto senza citazioni valide non esiste: non completare a memoria un `quote` o un `locator` che `frontend-ingest` scarterebbe, e non citare i due blocchi di contesto del payload né il codice del server.
+11. un gruppo in contraddizione si accetta per intero, tutti i membri o nessuno: lo propone il modello e lo conferma l'umano con `apply`.
+12. in `classic` un payload alla volta; in `deep` solo con il Workflow tool disponibile. Mai escalation silenziosa, mai degradazione senza banner COPERTURA RIDOTTA.
