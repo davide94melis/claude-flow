@@ -17,6 +17,7 @@ from typing import Callable
 
 import pytest
 from backend_data import CRONTAB_SRC, EMAIL, JAVA_PATH, JAVA_SRC, REPO, SCRIPT_SRC, SLICE
+from db_data import DEMO_DATABASES, REPO_FILES, databases_block
 
 from sdlc_asis.backend import backend_extract
 from sdlc_asis.scan import scan, select
@@ -585,3 +586,78 @@ def make_backend_project(built_backend_project: Path, tmp_path: Path) -> Path:
     destination = tmp_path / "project"
     shutil.copytree(built_backend_project, destination)
     return destination
+
+
+# ---------------------------------------------------------------------------
+# A project for the extraction of phase 2: the churn repo plus the files of ``db_data``, and a landscape with databases
+# ---------------------------------------------------------------------------
+
+_DB_COMMIT_DATE = "2026-11-12T10:00:00"
+_DEMO_CODE = Path(__file__).resolve().parents[3] / "examples" / "ordini-fatturazione-brownfield" / "code"
+
+
+def _commit_files(repo: Path, git_run: Callable[..., str], files: dict[str, bytes], message: str) -> tuple[Path, str]:
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    git_run(repo, "add", "-A", date=_DB_COMMIT_DATE)
+    git_run(repo, "commit", "-q", "-m", message, date=_DB_COMMIT_DATE)
+    return repo, git_run(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture(scope="module")
+def db_repo_template(scan_repo_template, tmp_path_factory, git_run) -> tuple[Path, str]:
+    """``(repo folder, head sha)``: the churn repo plus one commit with the DDL, the package, a seed, a cp1252 ``.sql``
+    file, a DAO and its bean (see ``db_data``). A NEW fixture, like ``backend_repo_template``. Built once per module."""
+    base, _head = scan_repo_template
+    repo = tmp_path_factory.mktemp("db-template")
+    shutil.copytree(base, repo, dirs_exist_ok=True)
+    git_run(repo, "reset", "-q", "--hard", "HEAD")  # the template was built by fast-import: its working tree is empty
+    return _commit_files(repo, git_run, REPO_FILES, "database files")
+
+
+def _with_databases(root: Path, block: str) -> Path:
+    """Append ``block`` (a ``databases:`` section) LAST to the landscape, and refresh the manifest."""
+    facts = [json.loads(line) for line in (root / "as-is/evidence.ndjson").read_text("utf-8").splitlines()]
+    _append_text(root, "as-is/discovery/landscape.yaml", block.replace("{authorization}", facts[1]["fact_id"]))
+    refresh_manifest(root)
+    return root
+
+
+@pytest.fixture(scope="module")
+def built_db_project(
+    tmp_path_factory: pytest.TempPathFactory, app_repo_template: tuple[Path, str], db_repo_template: tuple[Path, str]
+) -> Path:
+    """The project of ``make_db_project``, built ONCE per module: tests copy it, never write to it."""
+    folder = tmp_path_factory.mktemp("db-project") / "project"
+    root = write_scan_project(write_code_project(write_project(folder), *app_repo_template), *db_repo_template)
+    return _with_databases(root, databases_block("{authorization}"))
+
+
+@pytest.fixture
+def make_db_project(built_db_project: Path, tmp_path: Path) -> Path:
+    """Root of a copy of the database project: a code project whose repo ``ba-back-end`` holds the files of ``db_data``
+    (DDL, a package, a seed, a cp1252 ``.sql`` file, a DAO and a JPA bean), and the repo ``app``. The landscape lists a
+    ``pending`` and a ``granted`` database, last, after the repos. The manifest is refreshed; nothing is extracted."""
+    destination = tmp_path / "project"
+    shutil.copytree(built_db_project, destination)
+    return destination
+
+
+@pytest.fixture(scope="module")
+def db_demo_repo_template(tmp_path_factory, git_run) -> tuple[Path, str]:
+    """``(repo folder, head sha)``: a git repo that holds the code of the demo codebase, as it is on disk."""
+    repo = tmp_path_factory.mktemp("db-demo-template")
+    git_run(repo, "init", "-q", "-b", "main")
+    files = {path.relative_to(_DEMO_CODE).as_posix(): path.read_bytes() for path in sorted(_DEMO_CODE.rglob("*")) if path.is_file()}
+    return _commit_files(repo, git_run, files, "demo code")
+
+
+@pytest.fixture(scope="module")
+def built_db_demo_project(tmp_path_factory: pytest.TempPathFactory, db_demo_repo_template: tuple[Path, str]) -> Path:
+    """A project whose only repo, ``ba-back-end``, holds the demo code; the landscape lists the database the way the
+    discovery renders it (quoted id, pending, production). Built ONCE per module; tests copy it."""
+    folder = tmp_path_factory.mktemp("db-demo-project") / "project"
+    root = write_scan_project(write_project(folder), *db_demo_repo_template)
+    return _with_databases(root, DEMO_DATABASES)
