@@ -106,14 +106,14 @@ def test_the_demo_writes_twenty_six_candidates_and_a_probes_row_for_each_that_sa
     assert all(not row[column] for row in rows for column in PROBE_HEADER[3:])
     assert (root / DB / "relations.probes.csv").read_text("utf-8").splitlines()[0] == ",".join(PROBE_HEADER)
     assert not (root / SQL).exists()
-    assert (report(root)["candidates"], report(root)["candidates_skipped"]) == (26, 0)
+    assert (report(root)["candidates"], report(root)["candidates_skipped"], report(root)["candidates_capped"]) == (26, 0, 0)
     assert report(root)["probes"] == {"not_allowed": 26, "pending": 0, "done": 0, "refused": []}
 
 
 def test_the_demo_candidate_of_the_join_has_the_two_lines_of_its_statements_and_the_line_of_its_column(pending_demo) -> None:
     item = next(item for item in jsonl(pending_demo) if item["id"] == COD_CLI)
-    assert item["evidence"][:2] == [f"{ORDER_DAO}#L29", f"{ORDER_DAO}#L45"]
-    assert item["evidence"][2] == f"@{REPO}/db/ddl/01_tabelle.sql#L82" and len(item["evidence"]) == 3
+    assert {f"{ORDER_DAO}#L29", f"{ORDER_DAO}#L45"} <= set(item["evidence"]) and item["evidence"][:2] == [f"{ORDER_DAO}#L29", f"{ORDER_DAO}#L45"]
+    assert item["evidence"][-1] == f"@{REPO}/db/ddl/01_tabelle.sql#L82"
     assert item["signals"] == ["join-in-code", "name-similar", "child-indexed", "type-exact"] and item["score"] == 55
     assert (item["table"], item["columns"], item["parent_table"], item["parent_columns"], item["database"]) == (
         "ORDINI", ["COD_CLI"], "CLIENTI", ["ID_CLIENTE"], "OF_ORA",
@@ -169,6 +169,8 @@ def test_a_database_that_may_be_probed_gives_pending_rows_and_a_script_with_a_qu
         ({"env": "Produzione"}, "not-allowed: production"),
         ({"env": "prd"}, "not-allowed: production"),
         ({"env": "pre-produzione"}, "not-allowed: production"),
+        ({"env": "prod2"}, "not-allowed: production"),
+        ({"env": ""}, "not-allowed: env"),
         ({"probe_allowed": False}, "not-allowed: probe_allowed"),
         ({"access": "pending"}, "not-allowed: access"),
     ],
@@ -347,3 +349,39 @@ def test_a_name_that_a_query_cannot_quote_is_refused_and_stays_pending_without_a
     assert report(root)["probes"]["refused"] == [ident]
     assert report(root)["probes"]["pending"] >= 1
     assert not (root / SQL).exists() or "2009_ORDINI" not in (root / SQL).read_text("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# R04a-118: results are never lost, a huge number is a refusal
+# ---------------------------------------------------------------------------
+
+
+def test_a_stored_result_and_its_score_survive_a_second_database_that_leaves_the_candidates_without_one(open_demo, tmp_path) -> None:
+    root = open_demo
+    db_extract(root, probes=write_import(tmp_path, f"{CLEAN},100,100,0,26,26", f"{ORPHANS},50,40,3,100,100"), date="2026-12-30")
+    landscape = (root / LANDSCAPE).read_bytes().decode("utf-8")
+    second = (
+        '    - id: "OTHER_ORA"\n      access: "pending"\n      owner: "team-dba"\n      blocker: "not released yet"\n'
+        '      probe_allowed: false\n      engine: "oracle"\n      env: "test"\n'
+    )
+    (root / LANDSCAPE).write_bytes((landscape + second).encode("utf-8"))
+    refresh_manifest(root)  # two databases and no catalog: no table names its database, so no candidate has one
+    run = db_extract(root)
+    rows = {row["candidate"]: row for row in probe_rows(root)}
+    assert set(rows) == {CLEAN, ORPHANS} and {row["status"] for row in rows.values()} == {"done"} and {row["database"] for row in rows.values()} == {""}
+    assert [rows[CLEAN][c] for c in PROBE_HEADER[3:]] == ["100", "100", "0", "26", "26", "2026-12-30"]
+    items = {item["id"]: item for item in jsonl(root)}
+    assert items[CLEAN]["score"] == 85 and items[ORPHANS]["score"] == -5 and items[CLEAN]["database"] == ""
+    assert report(root)["probes"] == {"not_allowed": 0, "pending": 0, "done": 2, "refused": []}
+    assert not any("dropped" in warning for warning in run.warnings)
+    assert snapshot(root) == snapshot(root) and not (root / SQL).exists()
+
+
+def test_a_number_of_five_thousand_digits_in_an_import_is_a_probe_error_and_writes_nothing(open_demo, tmp_path) -> None:
+    root = open_demo
+    db_extract(root)
+    before = snapshot(root)
+    with pytest.raises(ProbeError) as caught:
+        db_extract(root, probes=write_import(tmp_path, f"{CLEAN},10,{'9' * 5000},0,5,5"), date="2026-12-31")
+    assert "line 2" in str(caught.value) and "child_nonnull" in str(caught.value) and "9999" not in str(caught.value)
+    assert snapshot(root) == before

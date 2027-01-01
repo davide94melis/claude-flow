@@ -224,6 +224,7 @@ def _report(
         "declared_fks": sum(len(table.foreign_keys) for table in tables),
         "candidates": relations["candidates"],
         "candidates_skipped": relations["candidates_skipped"],
+        "candidates_capped": relations["candidates_capped"],
         "edges": edges,
         "collisions": sorted(schema.collisions, key=lambda item: item["name"]),
         "duplicates": sorted(schema.duplicates, key=lambda i: (i["name"], i["repo"], i["path"], i["line"])),

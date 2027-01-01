@@ -6,15 +6,19 @@ it writes the text of ONE query (``probe_sql``) into ``as-is/.work/db/probes.sql
 as a CSV file (``read_probe_results``); ``relations.probes.csv`` records, for each candidate that has a database, the status of
 its probe and the counts (``probes_csv``).
 
-* ``probe_status`` is the rule of DP04a-7: a database is probed only when its access is ``granted``, ``probe_allowed`` is
-  ``true`` and the words of ``env`` (lower case, split on ``[^a-z0-9]+``) hold none of ``PRODUCTION_TOKENS`` (``prd`` and
-  ``pre-produzione`` are blocked, ``preprod`` and ``prodotti`` are not). The values are ``not-allowed: access``,
-  ``not-allowed: probe_allowed``, ``not-allowed: production`` (in this order of precedence), ``pending`` and ``done``.
+* ``probe_status`` is the rule of DP04a-7 as amended by R04a-118: a database is probed only when its access is ``granted``,
+  ``probe_allowed`` is ``true``, ``env`` is a non-empty string with at least one word, and no word of ``env`` (lower case, split
+  on ``[^a-z0-9]+``) is a ``PRODUCTION_TOKENS`` word followed by digits (``prod2``, ``prd01`` and ``pre-produzione`` are
+  blocked, ``preprod`` and ``prodotti`` are not). It fails closed: a missing, empty or non-string ``env`` is refused. The
+  values are ``not-allowed: access``, ``not-allowed: probe_allowed``, ``not-allowed: env``, ``not-allowed: production`` (in this
+  order of precedence), ``pending`` and ``done``.
 * The query returns counts only: no value of the customer's data leaves the database, and the text holds names only. Every
   identifier (schema, table, column) is written between double quotes and only when it is ``[A-Za-z_][A-Za-z0-9_$#]*``;
   for any other name ``probe_sql`` raises ``IdentifierRefused`` and the candidate stays ``pending`` with no query, listed in
   ``probes.refused`` of the report. The literal that labels the row is built from the names that passed, never from an id.
-* An import accepts only non-negative integers written with the digits 0-9. A refusal is a :class:`ProbeError` (a
+* An import accepts only non-negative integers of 1 to ``MAX_DIGITS`` digits (0-9), and counts that can be true
+  (``orphan_rows <= child_nonnull <= child_rows`` and ``parent_distinct <= parent_rows``). ``parent_rows`` counts the parent
+  rows whose key is not null, so that a unique key that allows NULLs can still be ``probe-clean``. A refusal is a :class:`ProbeError` (a
   ``ScanRefused``: the command line closes with exit 1) that names the file, the line and the column and never repeats a
   cell, an id or any text of the file. It is refused too: an unknown or repeated candidate, a candidate whose database may not
   be probed (the message gives the status), and a missing or invalid ``--date``.
@@ -34,11 +38,12 @@ from .db_candidates import Candidate
 from .scan import ScanRefused
 
 __all__ = [
-    "HEADER", "PRODUCTION_TOKENS", "IdentifierRefused", "ProbeError", "ProbePlan", "ProbeResult", "import_blocks", "plan_probes",
+    "HEADER", "MAX_DIGITS", "PRODUCTION_TOKENS", "IdentifierRefused", "ProbeError", "ProbePlan", "ProbeResult", "import_blocks", "plan_probes",
     "probe_date", "probe_sql", "probe_status", "probes_csv", "read_probe_results", "read_stored_results",
 ]
 
 PRODUCTION_TOKENS = ("prod", "produzione", "production", "prd")
+MAX_DIGITS = 18
 PENDING, DONE = "pending", "done"
 NOT_ALLOWED = "not-allowed: "
 HEADER = (
@@ -48,12 +53,14 @@ _COUNTS = HEADER[3:8]
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$#]*")
 _WORDS = re.compile(r"[^a-z0-9]+")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_NUMBER = re.compile(r"[0-9]+")
+_NUMBER = re.compile(rf"[0-9]{{1,{MAX_DIGITS}}}")
+_PRODUCTION_WORD = re.compile(rf"(?:{'|'.join(PRODUCTION_TOKENS)})[0-9]*")
 _DATABASE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
 _SCRIPT_HEADER = (
     "-- Phase 2 probe queries: read-only (SELECT only), counts only, no data value leaves the database.",
     "-- Run the block of each database on that database and save the result sets as a CSV file with the header",
     "--   candidate,child_rows,child_nonnull,orphan_rows,parent_rows,parent_distinct",
+    "-- (ONE comma-separated file for all the result sets of all the queries: the import refuses a semicolon-separated export)",
     "-- then hand it back with: db-extract --probes <file> --date <YYYY-MM-DD>",
     "-- Names are quoted in upper case, as Oracle stores a name created without quotes: adapt them for an engine that stores lower case.",
 )
@@ -90,7 +97,10 @@ def probe_status(asset: Mapping | None) -> str:
     if asset.get("probe_allowed") is not True:
         return f"{NOT_ALLOWED}probe_allowed"
     env = asset.get("env")
-    if isinstance(env, str) and set(_WORDS.split(env.lower())) & set(PRODUCTION_TOKENS):
+    words = [word for word in _WORDS.split(env.lower()) if word] if isinstance(env, str) else []
+    if not words:
+        return f"{NOT_ALLOWED}env"
+    if any(_PRODUCTION_WORD.fullmatch(word) for word in words):
         return f"{NOT_ALLOWED}production"
     return PENDING
 
@@ -116,7 +126,8 @@ def _not_null(alias: str, columns: Sequence[str]) -> str:
 def probe_sql(candidate: Candidate, schema_of: Mapping[str, str]) -> str:
     """The anti-join query of ``candidate``: one row ``candidate, child_rows, child_nonnull, orphan_rows, parent_rows,
     parent_distinct``. A child row is an orphan when all its columns are non-null and no parent row has those values (the
-    ``NOT EXISTS`` with the null-safe clause). ``schema_of`` maps a table to its schema (``""`` or absent: none).
+    ``NOT EXISTS`` with the null-safe clause; ``parent_rows`` and ``parent_distinct`` both leave out the parent rows whose
+    key is null). ``schema_of`` maps a table to its schema (``""`` or absent: none).
 
     Raises:
         IdentifierRefused: a schema, table or column name is not ``[A-Za-z_][A-Za-z0-9_$#]*``.
@@ -135,7 +146,7 @@ def probe_sql(candidate: Candidate, schema_of: Mapping[str, str]) -> str:
         f"       COUNT(CASE WHEN {_not_null('c', columns)} THEN 1 END) AS child_nonnull,\n"
         f"       (SELECT COUNT(*) FROM {child} o WHERE {_not_null('o', columns)} AND NOT EXISTS "
         f"(SELECT 1 FROM {parent} p WHERE {same})) AS orphan_rows,\n"
-        f"       (SELECT COUNT(*) FROM {parent}) AS parent_rows,\n"
+        f"       (SELECT COUNT(*) FROM {parent} WHERE {_not_null('', keys)}) AS parent_rows,\n"
         f"       (SELECT COUNT(*) FROM (SELECT DISTINCT {', '.join(keys)} FROM {parent} WHERE {_not_null('', keys)}) d) "
         f"AS parent_distinct\n"
         f"FROM {child} c;"
@@ -183,9 +194,10 @@ def _read_rows(path: Path, required: Sequence[str]) -> tuple[dict[str, int], lis
     index: dict[str, int] = {}
     for position, name in enumerate(header):
         index.setdefault(name.strip().lower(), position)
+    hint = " (the file must be comma-separated)" if any(";" in name for name in header) else ""
     for name in required:
         if name not in index:
-            raise ProbeError(f"{path.name}, line 1: the header has no column {name}")
+            raise ProbeError(f"{path.name}, line 1: the header has no column {name}{hint}")
     return index, rows
 
 
@@ -201,8 +213,16 @@ def _counts(path: Path, line: int, row: Sequence[str], index: Mapping[str, int])
     for column in _COUNTS:
         cell = _cell(path, line, column, row, index)
         if not _NUMBER.fullmatch(cell):
-            raise ProbeError(f"{path.name}, line {line}, column {column}: not a non-negative integer")
+            raise ProbeError(
+                f"{path.name}, line {line}, column {column}: not a non-negative integer of at most {MAX_DIGITS} digits"
+            )
         values.append(int(cell))
+    child_rows, child_nonnull, orphan_rows, parent_rows, parent_distinct = values
+    if not (orphan_rows <= child_nonnull <= child_rows and parent_distinct <= parent_rows):
+        raise ProbeError(
+            f"{path.name}, line {line}: the counts cannot be true "
+            "(orphan_rows <= child_nonnull <= child_rows and parent_distinct <= parent_rows)"
+        )
     return values
 
 
@@ -271,7 +291,8 @@ def read_stored_results(path: Path) -> dict[str, ProbeResult]:
 
 
 def probes_csv(candidates: Iterable[Candidate], statuses: Mapping[str, str], results: Mapping[str, ProbeResult]) -> str:
-    """``relations.probes.csv``: one row per candidate that has a status (a candidate with no database has none), ordered by
+    """``relations.probes.csv``: one row per candidate that has a status (a candidate with no database has one only when it
+    holds a result, with an empty database), ordered by
     id; the counts and the date only on a ``done`` row. UTF-8 text with LF line ends (the caller writes the bytes)."""
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
@@ -329,18 +350,19 @@ def _script(queries: Mapping[str, Sequence[str]]) -> str:
 def plan_probes(
     items: Iterable[Candidate], assets: Mapping[str, Mapping], results: Mapping[str, ProbeResult], schema_of: Mapping[str, str]
 ) -> ProbePlan:
-    """Status, query and refusal of each candidate that has a database: ``done`` with a result in ``results``, else the
-    status ``probe_status`` gives for its database in ``assets``, and a query when that is ``pending``."""
+    """Status, query and refusal of each candidate: ``done`` with a result in ``results`` (even with no database any more:
+    R04a-118), else, for a candidate that has a database, the status ``probe_status`` gives for it in ``assets``, and a query
+    when that is ``pending``."""
     statuses: dict[str, str] = {}
     found: dict[str, ProbeResult] = {}
     queries: dict[str, list[str]] = defaultdict(list)
     refused: list[str] = []
     for item in sorted(items, key=lambda candidate: candidate.id):
-        if not item.database:
-            continue
-        if item.id in results:
+        if item.id in results:  # a result is never lost, whatever the database of its candidate has become
             statuses[item.id] = DONE
             found[item.id] = results[item.id]
+            continue
+        if not item.database:
             continue
         statuses[item.id] = status = probe_status(assets.get(item.database))
         if status != PENDING:

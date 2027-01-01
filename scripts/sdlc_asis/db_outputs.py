@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .db_plsql import Routine
 
 __all__ = [
-    "CANDIDATES_PATH", "CATALOG_DIR", "CLASSIFICATION_PATH", "CRUD_PATH", "DB_DIR", "ERD_PATH", "FRONTIER_PATH",
+    "CANDIDATES_PATH", "CATALOG_DIR", "CLAIM_NAME", "CLASSIFICATION_PATH", "CRUD_PATH", "DB_DIR", "ERD_PATH", "FRONTIER_PATH",
     "MAPPING_PATH", "PROBES_PATH", "PROBES_SQL_PATH", "REPORT_PATH", "SCHEMA_PATH", "WORK_DIR", "column_anchor",
     "crud_text", "frontier_text", "json_text", "mapping_table", "mapping_text", "schema_document",
 ]
@@ -56,7 +56,7 @@ CRUD_HEADER = ("unit", "table", "C", "R", "U", "D", "repo", "path", "evidence")
 MAPPING_HEADER = ("table", "column", "code_type", "code_field", "match", "source", "evidence")
 FRONTIER_HEADER = ("node", "reason", "evidence")
 _CATALOG_COLUMNS = f"{CATALOG_DIR}/columns.csv"
-_NAME = re.compile(r"[A-Z0-9_$#]+")  # the grammar of a table or column name in a claim (claim.schema.json)
+CLAIM_NAME = re.compile(r"[A-Z0-9_$#]+")  # the grammar of a table or column name in a claim (claim.schema.json)
 
 
 def json_text(document: Any) -> str:
@@ -198,7 +198,7 @@ def mapping_table(mappings: Iterable[ColumnMapping]) -> tuple[list[list[str]], i
     skipped = 0
     for key in sorted(places):
         table, column, code_type, code_field, source = key
-        if not (_NAME.fullmatch(table) and _NAME.fullmatch(column)):
+        if not (CLAIM_NAME.fullmatch(table) and CLAIM_NAME.fullmatch(column)):
             skipped += 1
             continue
         match, found = places[key]

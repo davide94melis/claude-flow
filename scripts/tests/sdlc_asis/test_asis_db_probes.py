@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -52,14 +53,24 @@ def result(ident: str = COD_CLI, *numbers: int, date: str = "2026-12-31") -> Pro
         ({"access": "granted", "probe_allowed": True, "env": "UAT / PROD"}, "not-allowed: production"),
         ({"access": "granted", "probe_allowed": True, "env": "prod_01"}, "not-allowed: production"),
         ({"access": "granted", "probe_allowed": True, "env": "Production-EU"}, "not-allowed: production"),
-        ({"access": "granted", "probe_allowed": True, "env": "prod2"}, "pending"),  # a word with a digit is another word
+        ({"access": "granted", "probe_allowed": True, "env": "prod2"}, "not-allowed: production"),  # a production word and digits
+        ({"access": "granted", "probe_allowed": True, "env": "prod1"}, "not-allowed: production"),
+        ({"access": "granted", "probe_allowed": True, "env": "prd01"}, "not-allowed: production"),
+        ({"access": "granted", "probe_allowed": True, "env": "Produzione2"}, "not-allowed: production"),
+        ({"access": "granted", "probe_allowed": True, "env": "eu-prod7 / uat"}, "not-allowed: production"),
         ({"access": "granted", "probe_allowed": True, "env": "2prd"}, "pending"),
         ({"access": "granted", "probe_allowed": True, "env": "preprod"}, "pending"),
         ({"access": "granted", "probe_allowed": True, "env": "prodotti"}, "pending"),
         ({"access": "granted", "probe_allowed": True, "env": "collaudo"}, "pending"),
-        ({"access": "granted", "probe_allowed": True, "env": ""}, "pending"),
-        ({"access": "granted", "probe_allowed": True}, "pending"),
-        ({"access": "granted", "probe_allowed": True, "env": 3}, "pending"),
+        ({"access": "granted", "probe_allowed": True, "env": ""}, "not-allowed: env"),  # no environment: fail closed
+        ({"access": "granted", "probe_allowed": True, "env": "  "}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": True, "env": "---"}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": True}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": True, "env": None}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": True, "env": 3}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": True, "env": ["prod"]}, "not-allowed: env"),
+        ({"access": "granted", "probe_allowed": False, "env": ""}, "not-allowed: probe_allowed"),  # the first reason wins
+        ({"access": "pending", "probe_allowed": True, "env": ""}, "not-allowed: access"),
         ({"access": "pending", "probe_allowed": False, "env": "produzione"}, "not-allowed: access"),  # the first reason wins
         ({"access": "granted", "probe_allowed": False, "env": "produzione"}, "not-allowed: probe_allowed"),
     ],
@@ -84,7 +95,7 @@ EXPECTED_SQL = """SELECT 'ORDINI.COD_CLI=CLIENTI.ID_CLIENTE' AS candidate,
        COUNT(*) AS child_rows,
        COUNT(CASE WHEN c."COD_CLI" IS NOT NULL THEN 1 END) AS child_nonnull,
        (SELECT COUNT(*) FROM "ORDINI" o WHERE o."COD_CLI" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "CLIENTI" p WHERE p."ID_CLIENTE" = o."COD_CLI")) AS orphan_rows,
-       (SELECT COUNT(*) FROM "CLIENTI") AS parent_rows,
+       (SELECT COUNT(*) FROM "CLIENTI" WHERE "ID_CLIENTE" IS NOT NULL) AS parent_rows,
        (SELECT COUNT(*) FROM (SELECT DISTINCT "ID_CLIENTE" FROM "CLIENTI" WHERE "ID_CLIENTE" IS NOT NULL) d) AS parent_distinct
 FROM "ORDINI" c;"""
 
@@ -104,7 +115,7 @@ def test_the_query_holds_names_and_no_value() -> None:
 
 def test_schemas_composite_keys_and_self_references_come_out_quoted_and_complete() -> None:
     sql = probe_sql(cand(), {"ORDINI": "OFAPP", "CLIENTI": "OFOWNER"})
-    assert 'FROM "OFAPP"."ORDINI" c;' in sql and 'FROM "OFOWNER"."CLIENTI" p' in sql and 'FROM "OFOWNER"."CLIENTI")' in sql
+    assert 'FROM "OFAPP"."ORDINI" c;' in sql and 'FROM "OFOWNER"."CLIENTI" p' in sql and 'FROM "OFOWNER"."CLIENTI" WHERE' in sql
     composite = probe_sql(cand("NOTE", ("ID_ORD", "NUM_R"), "RIGHE", ("ID_ORD", "NUM_R")), {})
     assert 'c."ID_ORD" IS NOT NULL AND c."NUM_R" IS NOT NULL THEN 1' in composite
     assert 'o."ID_ORD" IS NOT NULL AND o."NUM_R" IS NOT NULL AND NOT EXISTS' in composite
@@ -324,3 +335,68 @@ def test_the_import_is_blocked_for_a_candidate_that_has_no_row_or_whose_database
     closed = cand("FATTURE", ("ID_ORDINE",), "ORDINI", ("ID_ORDINE",), database="DB2")
     nowhere = cand("RIGHE", ("ID_ORDINE",), "ORDINI", ("ID_ORDINE",), database="")
     assert import_blocks([open_one, closed, nowhere], ASSETS) == {closed.id: "not-allowed: access", nowhere.id: "no database"}
+
+
+# ---------------------------------------------------------------------------
+# R04a-118: a result is never lost, a number has a size, the counts make sense, the query runs
+# ---------------------------------------------------------------------------
+
+
+def test_a_done_result_keeps_its_row_when_its_candidate_no_longer_has_a_database() -> None:
+    nowhere = cand("RIGHE", ("ID_X",), "ORDINI", ("ID_ORDINE",), database="")
+    other = cand("FATTURE", ("ID_ORDINE",), "ORDINI", ("ID_ORDINE",), database="")
+    stored = result(nowhere.id, 7, 6, 1, 5, 5, date="2026-12-01")
+    plan = plan_probes([nowhere, other], ASSETS, {nowhere.id: stored}, {})
+    assert plan.statuses == {nowhere.id: "done"} and plan.results == {nowhere.id: stored}  # the other one has no row: no result
+    text = probes_csv([nowhere, other], plan.statuses, plan.results)
+    assert text.splitlines()[1] == f"{nowhere.id},,done,7,6,1,5,5,2026-12-01" and len(text.splitlines()) == 2
+    assert plan.counts() == {"not_allowed": 0, "pending": 0, "done": 1, "refused": []}
+
+
+HUGE = "9" * 5000
+
+
+def test_a_number_over_eighteen_digits_is_a_probe_error_that_names_the_place_and_never_a_value_error(tmp_path) -> None:
+    known = {COD_CLI}
+    for cell in (HUGE, "9" * 19, "1" + "0" * 18):
+        with pytest.raises(ProbeError) as caught:
+            read_probe_results(write(tmp_path, f"{HEADER}\n{COD_CLI},1,{cell},0,1,1\n"), known, date="2026-12-31")
+        message = str(caught.value)
+        assert "probes.csv" in message and "line 2" in message and "child_nonnull" in message and "999999" not in message
+    assert read_probe_results(write(tmp_path, f"{HEADER}\n{COD_CLI},{'9' * 18},0,0,1,1\n"), known, date="2026-12-31")[COD_CLI].child_rows == 10**18 - 1
+    header = "candidate,database,status,child_rows,child_nonnull,orphan_rows,parent_rows,parent_distinct,run_date"
+    with pytest.raises(ProbeError) as stored:
+        read_stored_results(write(tmp_path, f"{header}\n{COD_CLI},DB1,done,1,1,0,{HUGE},1,2026-12-31\n", "relations.probes.csv"))
+    assert "relations.probes.csv" in str(stored.value) and "line 2" in str(stored.value) and "parent_rows" in str(stored.value)
+
+
+@pytest.mark.parametrize("row", ["1,5,9,3,3", "5,5,0,1,2", "4,5,0,3,3"])
+def test_counts_that_cannot_be_true_are_refused_by_line_without_a_cell(tmp_path, row) -> None:
+    with pytest.raises(ProbeError) as caught:
+        read_probe_results(write(tmp_path, f"{HEADER}\n{COD_CLI},{row}\n"), {COD_CLI}, date="2026-12-31")
+    assert "line 2" in str(caught.value) and "probes.csv" in str(caught.value)
+    assert not any(cell in str(caught.value) for cell in (COD_CLI,))
+
+
+def test_a_semicolon_separated_export_is_refused_with_a_hint_about_the_comma(tmp_path) -> None:
+    with pytest.raises(ProbeError) as caught:
+        read_probe_results(write(tmp_path, HEADER.replace(",", ";") + f"\n{COD_CLI};1;1;0;1;1\n"), {COD_CLI}, date="2026-12-31")
+    assert "comma" in str(caught.value) and "line 1" in str(caught.value)
+
+
+def test_the_query_runs_and_counts_nulls_orphans_and_parents_with_a_key_on_a_single_and_a_composite_key() -> None:
+    db = sqlite3.connect(":memory:")
+    db.executescript(
+        """
+        CREATE TABLE PADRE (ID INTEGER, SUB INTEGER, UNICO INTEGER);
+        INSERT INTO PADRE VALUES (1, 10, 1), (2, 20, 2), (3, 30, NULL), (4, 40, NULL);
+        CREATE TABLE FIGLIO (ID_P INTEGER, SUB_P INTEGER);
+        INSERT INTO FIGLIO VALUES (1, 10), (1, 10), (2, 20), (9, 90), (NULL, 10), (3, NULL), (NULL, NULL);
+        """
+    )
+    single = db.execute(probe_sql(cand("FIGLIO", ("ID_P",), "PADRE", ("ID",)), {})).fetchall()
+    assert single == [("FIGLIO.ID_P=PADRE.ID", 7, 5, 1, 4, 4)]  # 9 is the only orphan; the NULLs are not
+    composite = db.execute(probe_sql(cand("FIGLIO", ("ID_P", "SUB_P"), "PADRE", ("ID", "SUB")), {})).fetchall()
+    assert composite == [("FIGLIO.ID_P+SUB_P=PADRE.ID+SUB", 7, 4, 1, 4, 4)]
+    unique = db.execute(probe_sql(cand("FIGLIO", ("ID_P",), "PADRE", ("UNICO",)), {})).fetchall()
+    assert unique == [("FIGLIO.ID_P=PADRE.UNICO", 7, 5, 2, 2, 2)]  # the two parents with no key are not rows of the key: unique, so clean

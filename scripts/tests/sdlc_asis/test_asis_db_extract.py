@@ -381,7 +381,7 @@ def test_the_report_has_the_documented_keys_and_counters(extracted) -> None:
     report = report_of(root)
     assert list(report) == [
         "engine", "engine_version", "dialect", "files", "skipped", "tables", "views", "columns", "routines",
-        "declared_fks", "candidates", "candidates_skipped", "edges", "collisions", "duplicates", "only_in_ddl",
+        "declared_fks", "candidates", "candidates_skipped", "candidates_capped", "edges", "collisions", "duplicates", "only_in_ddl",
         "only_in_catalog", "catalog", "probes", "mapping", "orm", "statements_ignored", "undeclared",
     ]
     assert (report["engine"], report["engine_version"], report["dialect"]) == ("db", "1.0", "oracle")
@@ -391,7 +391,7 @@ def test_the_report_has_the_documented_keys_and_counters(extracted) -> None:
     assert report["skipped"] == [{"path": f"{SOURCE}/{LEGACY_PATH}", "reason": "non-utf8"}]
     assert (report["tables"], report["views"], report["columns"], report["routines"], report["declared_fks"]) == (3, 1, 8, 3, 1)
     # CLIENTI.STATO against STATI.COD_STATO; the foreign key the DDL declares and the join that repeats it are no candidate
-    assert (report["candidates"], report["candidates_skipped"]) == (1, 0)
+    assert (report["candidates"], report["candidates_skipped"], report["candidates_capped"]) == (1, 0, 0)
     assert report["probes"] == {"not_allowed": 0, "pending": 0, "done": 0, "refused": []}  # two databases: no table names one
     assert report["catalog"] == {"database": "", "imported": False}
     assert (report["collisions"], report["duplicates"], report["only_in_ddl"], report["only_in_catalog"]) == ([], [], [], [])
@@ -544,3 +544,21 @@ def test_an_unreadable_previous_report_is_a_warning_and_no_catalog(make_db_proje
     run = db_extract(root)
     assert any("extraction-report.json" in warning for warning in run.warnings)
     assert report_of(root)["catalog"] == {"database": "", "imported": False}
+
+
+def test_the_ddl_line_of_a_candidate_column_of_a_merged_table_is_given_and_a_column_of_the_export_alone_has_none(make_db_project, tmp_path) -> None:
+    """End to end: without ``ddl_schema`` in ``relation_files`` a ``ddl+catalog`` table has no DDL pointer at all (R04a-118 5)."""
+    root = make_db_project
+    files = export_files()
+    files["columns.csv"] = [
+        *files["columns.csv"],
+        ("OFAPP", "CLIENTI", "STATO", "4", "VARCHAR2", "2", "", "", "N", "'AT'"),  # a column the DDL declares
+        ("OFAPP", "CLIENTI", "COD_STATO", "5", "VARCHAR2", "2", "", "", "Y", ""),  # a column of the export alone
+    ]
+    db_extract(root, catalog=write_export(tmp_path / "export", files), database=GRANTED_DB)
+    assert table_of(root, "CLIENTI")["source"] == "ddl+catalog"
+    lines = (root / DB / "relations.candidates.jsonl").read_text("utf-8").splitlines()
+    items = {item["id"]: item for item in map(json.loads, lines)}
+    from_ddl, from_export = items["CLIENTI.STATO=STATI.COD_STATO"], items["CLIENTI.COD_STATO=STATI.COD_STATO"]
+    assert from_ddl["evidence"] == [f"{SOURCE}/{DDL_PATH}#L5"]  # the line of STATO in the DDL, not a line of columns.csv
+    assert from_export["evidence"] == [] and from_ddl["database"] == from_export["database"] == GRANTED_DB

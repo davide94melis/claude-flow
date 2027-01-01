@@ -15,9 +15,10 @@ declares and the probe results: the same input gives the same list, whatever the
 * ``WEIGHTS`` are the weights of the table «Segnali» of the plan, in its order; the score is their sum over the signals of the
   candidate, ``signals`` follow ``SIGNALS``. A candidate with a score of 0 or less is kept (``relations.candidates.jsonl`` has
   them all) and never goes to the model. A probe result changes the score and never creates a candidate.
-* Cost: the pairs of the names come from indexes (by name and by token prefix) and not from the product columns x keys; a name
-  or a token that more than ``MAX_SHARED_KEYS`` parent keys of one family share says nothing and generates no pair (a strong
-  signal is never capped). Time is linear in the columns, up to that constant.
+* Cost: the pairs of the names come from indexes (``db_candidate_index``: by name and by token prefix) and not from the product
+  columns x keys. A name or a token that more than ``MAX_SHARED_KEYS`` parent keys of one family share keeps only the keys whose
+  table satisfies the parent-name rule (and only while that set is itself within the cap); every such lookup is counted
+  (``candidates_with_cuts``), and a strong signal is never capped. Time is linear in the columns, up to that constant.
 * ``evidence``: the pointers of the joins and of the ORM relations, one list sorted by (repo, path, line as a number), then the
   DDL line of the child column when the DDL declares it (``ddl_schema``, the schema of the DDL before a catalog merge, tells a
   column of the export from a column of the DDL; without it only a table with source ``ddl`` has one). Nothing is read from a file.
@@ -27,13 +28,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from .db_model import Column, SchemaModel, Table
+from .db_candidate_index import (
+    GENERIC_TOKENS, MAX_SHARED_KEYS, PARENT_NAME_PREFIX, KeyIndex, common_prefix, name_tokens, type_family,
+)
+from .db_model import SchemaModel, Table
+from .db_outputs import CLAIM_NAME
 from .db_relations import relation_id
 from .graph import evidence_ref
 
@@ -43,34 +46,17 @@ if TYPE_CHECKING:
     from .db_probes import ProbeResult
 
 __all__ = [
-    "GENERIC_TOKENS", "MAX_SHARED_KEYS", "SIGNALS", "WEIGHTS", "Candidate", "candidates", "candidates_text", "in_claim_grammar",
-    "name_tokens", "type_family",
+    "GENERIC_TOKENS", "MAX_SHARED_KEYS", "SIGNALS", "WEIGHTS", "Candidate", "candidates", "candidates_text", "candidates_with_cuts",
+    "in_claim_grammar", "name_tokens", "type_family",
 ]
 
-GENERIC_TOKENS = frozenset({"COD", "CODE", "NUM", "NBR", "KEY", "REF", "SEQ", "IDX", "FLG", "FLAG"})
 WEIGHTS: dict[str, int] = {
     "orm-declared": 40, "join-in-code": 30, "probe-clean": 30, "comment-mention": 20, "name-match": 20, "name-similar": 10,
     "parent-name": 10, "child-indexed": 10, "type-exact": 5, "pk-to-pk": -30, "probe-orphans": -50,
 }
 SIGNALS = tuple(WEIGHTS)
-MAX_SHARED_KEYS = 64
-_MIN_TOKEN, _PARENT_NAME_PREFIX = 3, 4
-
-_NUMERIC = (
-    "NUMBER NUMERIC DECIMAL DEC INT INTEGER SMALLINT BIGINT TINYINT MEDIUMINT FLOAT REAL DOUBLE SERIAL BIGSERIAL SMALLSERIAL "
-    "BINARY_INTEGER PLS_INTEGER"
-)
-_CHARACTER = "VARCHAR VARCHAR2 NVARCHAR NVARCHAR2 CHAR NCHAR CHARACTER BPCHAR"
-_RAW = "RAW BINARY VARBINARY UUID UNIQUEIDENTIFIER"
-_FAMILY = {
-    **dict.fromkeys(_NUMERIC.split(), "numeric"), **dict.fromkeys(_CHARACTER.split(), "character"), **dict.fromkeys(_RAW.split(), "raw"),
-}
-_BASE_TYPE = re.compile(r"[A-Z][A-Z0-9_$#]*")
 _SIZE_UNIT = re.compile(r"\s+(?:BYTE|CHAR)\s*\)")
-_SEPARATORS = re.compile(r"[_$#]+")
-_DIGITS = re.compile(r"[0-9]+")
 _WORD = re.compile(r"[A-Za-z0-9_$#]+")
-_CLAIM_NAME = re.compile(r"[A-Z0-9_$#]+")  # the grammar of a table or column name in a claim (claim.schema.json)
 
 
 @dataclass(frozen=True)
@@ -91,110 +77,18 @@ class Candidate:
 # -- names and types -------------------------------------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=1 << 16)
-def name_tokens(name: str) -> tuple[str, ...]:
-    """The tokens of a name: split on ``_``, ``$`` and ``#``; the all-digit ones, the ones under 3 characters and the
-    ``GENERIC_TOKENS`` are dropped; each token once, in order (``ORD_STORICO_2009`` gives ``ORD`` and ``STORICO``)."""
-    tokens: list[str] = []
-    for token in _SEPARATORS.split(name.upper()):
-        if len(token) >= _MIN_TOKEN and not _DIGITS.fullmatch(token) and token not in GENERIC_TOKENS and token not in tokens:
-            tokens.append(token)
-    return tuple(tokens)
-
-
-@lru_cache(maxsize=1 << 14)
-def type_family(type_text: str) -> str | None:
-    """``numeric``, ``character`` or ``raw`` by the first word of a normalized type, else ``None`` (a date has no family)."""
-    found = _BASE_TYPE.match(type_text.upper())
-    return _FAMILY.get(found.group()) if found else None
-
-
 def _exact_type(type_text: str) -> str:
     """The type with its arguments and without a ``BYTE`` or ``CHAR`` unit: ``VARCHAR2(80 CHAR)`` is ``VARCHAR2(80)``."""
     return _SIZE_UNIT.sub(")", type_text.upper())
 
 
-def _common_prefix(left: str, right: str) -> int:
-    size = 0
-    for one, other in zip(left, right):
-        if one != other:
-            break
-        size += 1
-    return size
-
-
 def in_claim_grammar(item: Candidate) -> bool:
     """Whether every name of ``item`` can be written in a claim (``[A-Z0-9_$#]+``)."""
     names = (item.table, item.parent_table, *item.columns, *item.parent_columns)
-    return all(_CLAIM_NAME.fullmatch(name) for name in names)
+    return all(CLAIM_NAME.fullmatch(name) for name in names)
 
-
-# -- the schema, indexed ---------------------------------------------------------------------------------------------------
 
 _Key = tuple[str, tuple[str, ...], str, tuple[str, ...]]  # table, columns, parent table, parent columns
-
-
-class _Model:
-    """The tables of a schema and the index of its parent keys: by (family, name) and by (family, token prefix)."""
-
-    def __init__(self, schema: SchemaModel) -> None:
-        self.tables: dict[str, Table] = {n: t for n, t in sorted(schema.tables.items()) if t.kind == "table"}
-        self.cols = {name: {column.name: column for column in table.columns} for name, table in self.tables.items()}
-        self.keys = {name: self._keys_of(table, self.cols[name]) for name, table in self.tables.items()}
-        self.by_name: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
-        self.exact: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
-        self.by_prefix: dict[tuple[str, str], dict[tuple[str, str], None]] = defaultdict(dict)
-        for table, names in self.keys.items():
-            for name in names:
-                family = type_family(self.cols[table][name].type)
-                self.by_name[family, name].append((table, name))
-                for token in self.key_tokens(table, name):
-                    self.exact[family, token].append((table, name))
-                    for size in range(_MIN_TOKEN, len(token) + 1):
-                        self.by_prefix[family, token[:size]][table, name] = None
-        self._heads: dict[str, set[tuple[str, ...]]] = {}
-
-    @staticmethod
-    def _keys_of(table: Table, columns: Mapping[str, Column]) -> list[str]:
-        found: list[str] = []
-        if table.primary_key is not None and len(table.primary_key.columns) == 1:
-            found.append(table.primary_key.columns[0])
-        found += [item.columns[0] for item in table.unique if len(item.columns) == 1]
-        found += [index.columns[0] for index in table.indexes if index.unique and len(index.columns) == 1]
-        good = [name for name in found if name in columns and type_family(columns[name].type) is not None]
-        return list(dict.fromkeys(good))
-
-    @staticmethod
-    def key_tokens(table: str, column: str) -> tuple[str, ...]:
-        """The tokens of a key: its own, else the ones of its table when it has none (``ID`` in ``CLIENTI``)."""
-        return name_tokens(column) or name_tokens(table)
-
-    def is_key(self, table: str, column: str) -> bool:
-        return column in self.keys.get(table, ())
-
-    def heads(self, table: str) -> set[tuple[str, ...]]:
-        """The leading column lists of the indexes of ``table`` that are not its single-column primary key."""
-        if table not in self._heads:
-            found = self.tables[table]
-            key = found.primary_key.columns if found.primary_key is not None and len(found.primary_key.columns) == 1 else None
-            self._heads[table] = {
-                tuple(index.columns[:size]) for index in found.indexes if tuple(index.columns) != key
-                for size in range(1, len(index.columns) + 1)
-            }
-        return self._heads[table]
-
-    def by_names(self, family: str, name: str, tokens: Iterable[str]) -> Iterable[tuple[str, str]]:
-        """The keys of ``family`` that a child column named ``name`` (with ``tokens``) may point at: the same name, or a token
-        that is the prefix of a token of the key, or has a token of the key as its prefix."""
-        yield from self._shared(self.by_name.get((family, name)))
-        for token in tokens:
-            yield from self._shared(self.by_prefix.get((family, token)))
-            for size in range(_MIN_TOKEN, len(token)):
-                yield from self._shared(self.exact.get((family, token[:size])))
-
-    @staticmethod
-    def _shared(bucket: Iterable[tuple[str, str]] | None) -> Iterable[tuple[str, str]]:
-        return bucket if bucket is not None and len(bucket) <= MAX_SHARED_KEYS else ()  # type: ignore[arg-type]
 
 
 @dataclass(slots=True)
@@ -217,7 +111,7 @@ def _pair(pairs: dict[_Key, _Evidence], table: str, columns: tuple[str, ...], pa
 # -- where the pairs come from ---------------------------------------------------------------------------------------------
 
 
-def _from_names(model: _Model, pairs: dict[_Key, _Evidence]) -> None:
+def _from_names(model: KeyIndex, pairs: dict[_Key, _Evidence]) -> None:
     for table, found in model.tables.items():
         for column in found.columns:
             family = type_family(column.type)
@@ -227,7 +121,7 @@ def _from_names(model: _Model, pairs: dict[_Key, _Evidence]) -> None:
                 _pair(pairs, table, (column.name,), parent, (key,))  # a pair inside one table is judged by _signals
 
 
-def _from_comments(model: _Model, blocks: Mapping[str, tuple[str, int]], pairs: dict[_Key, _Evidence]) -> None:
+def _from_comments(model: KeyIndex, blocks: Mapping[str, tuple[str, int]], pairs: dict[_Key, _Evidence]) -> None:
     for table, found in model.tables.items():
         texts = [blocks[table][0]] if table in blocks else []
         texts += [found.comment] if found.comment else []
@@ -241,7 +135,7 @@ def _from_comments(model: _Model, blocks: Mapping[str, tuple[str, int]], pairs: 
                         _pair(pairs, table, (child,), parent, (key,)).comment = True
 
 
-def _from_joins(model: _Model, joins: Iterable[JoinEvidence], pairs: dict[_Key, _Evidence]) -> None:
+def _from_joins(model: KeyIndex, joins: Iterable[JoinEvidence], pairs: dict[_Key, _Evidence]) -> None:
     for join in joins:
         for table, column, parent, key in (
             (join.table_a, join.col_a, join.table_b, join.col_b), (join.table_b, join.col_b, join.table_a, join.col_a),
@@ -252,7 +146,7 @@ def _from_joins(model: _Model, joins: Iterable[JoinEvidence], pairs: dict[_Key, 
                 found.place(join.repo, join.path, join.line)
 
 
-def _from_orm(model: _Model, relations: Iterable[OrmRelation], pairs: dict[_Key, _Evidence]) -> None:
+def _from_orm(model: KeyIndex, relations: Iterable[OrmRelation], pairs: dict[_Key, _Evidence]) -> None:
     for relation in relations:
         columns, keys = tuple(relation.columns), tuple(relation.parent_columns)
         child, parent = model.cols.get(relation.table), model.cols.get(relation.parent_table)
@@ -267,7 +161,7 @@ def _from_orm(model: _Model, relations: Iterable[OrmRelation], pairs: dict[_Key,
 # -- the signals -----------------------------------------------------------------------------------------------------------
 
 
-def _declared(model: _Model) -> set[_Key]:
+def _declared(model: KeyIndex) -> set[_Key]:
     """The foreign keys the DDL declares; one that names no parent column points at the primary key of its parent."""
     declared: set[_Key] = set()
     for table, found in model.tables.items():
@@ -285,7 +179,7 @@ def _similar(left: Iterable[str], right: Iterable[str]) -> bool:
     return any(one.startswith(other) or other.startswith(one) for one in left for other in right)
 
 
-def _signals(model: _Model, key: _Key, found: _Evidence) -> set[str] | None:
+def _signals(model: KeyIndex, key: _Key, found: _Evidence) -> set[str] | None:
     """The signals of a pair that is a candidate, else ``None`` (the rules of the module docstring)."""
     table, columns, parent, keys = key
     strong = found.orm or found.join or found.comment
@@ -305,7 +199,7 @@ def _signals(model: _Model, key: _Key, found: _Evidence) -> set[str] | None:
             ("orm-declared", found.orm), ("join-in-code", found.join), ("comment-mention", found.comment),
             ("name-match", match), ("name-similar", similar),
             ("parent-name", any(
-                _common_prefix(a, b) >= _PARENT_NAME_PREFIX for c in columns for a in name_tokens(c) for b in name_tokens(parent)
+                common_prefix(a, b) >= PARENT_NAME_PREFIX for c in columns for a in name_tokens(c) for b in name_tokens(parent)
             )),
             ("child-indexed", columns in model.heads(table)),
             ("type-exact", all(_exact_type(child[c].type) == _exact_type(mother[k].type) for c, k in zip(columns, keys))),
@@ -329,7 +223,7 @@ def _ddl_pointer(table: Table, column: str, ddl_schema: SchemaModel | None) -> s
 
 
 def _build(
-    model: _Model, key: _Key, found: _Evidence, probes: Mapping[str, ProbeResult], default_database: str,
+    model: KeyIndex, key: _Key, found: _Evidence, probes: Mapping[str, ProbeResult], default_database: str,
     ddl_schema: SchemaModel | None,
 ) -> Candidate | None:
     table, columns, parent, keys = key
@@ -363,12 +257,29 @@ def candidates(
     ddl_schema: SchemaModel | None = None,
 ) -> list[Candidate]:
     """The candidate foreign keys of ``schema``, ordered by (descending score, id); see the module docstring.
+    :func:`candidates_with_cuts` also says how many lookups of the name indexes were cut by the cap.
 
     ``comment_blocks`` is ``DdlResult.comment_blocks`` (table to the text of the ``--`` lines right above its ``CREATE`` and
     the line of the first). ``probes`` maps a candidate id to its :class:`~sdlc_asis.db_probes.ProbeResult`; the keywords are
     optional: ``default_database`` is the database of a table that names none, ``ddl_schema`` the schema of the DDL alone.
     """
-    model = _Model(schema)
+    return candidates_with_cuts(
+        schema, comment_blocks, joins, orm, probes, default_database=default_database, ddl_schema=ddl_schema
+    )[0]
+
+
+def candidates_with_cuts(
+    schema: SchemaModel,
+    comment_blocks: Mapping[str, tuple[str, int]],
+    joins: Iterable[JoinEvidence],
+    orm: Iterable[OrmRelation],
+    probes: Mapping[str, ProbeResult],
+    *,
+    default_database: str = "",
+    ddl_schema: SchemaModel | None = None,
+) -> tuple[list[Candidate], int]:
+    """``candidates`` and the number of lookups of a name index that found more than ``MAX_SHARED_KEYS`` keys (R04a-118)."""
+    model = KeyIndex(schema)
     pairs: dict[_Key, _Evidence] = {}
     _from_names(model, pairs)
     _from_comments(model, comment_blocks, pairs)
@@ -376,7 +287,8 @@ def candidates(
     _from_orm(model, orm, pairs)
     declared = _declared(model)
     built = (_build(model, key, found, probes, default_database, ddl_schema) for key, found in pairs.items() if key not in declared)
-    return sorted((item for item in built if item is not None), key=lambda item: (-item.score, item.id))
+    found = sorted((item for item in built if item is not None), key=lambda item: (-item.score, item.id))
+    return found, model.capped
 
 
 def candidates_text(items: Iterable[Candidate]) -> str:
