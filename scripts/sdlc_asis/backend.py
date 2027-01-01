@@ -34,7 +34,7 @@ from .backend_dead import CSV_COLUMNS, code_imports, dead_code
 from .backend_jobs import scheduled_jobs, tx_boundaries
 from .backend_reflection import find_reflection
 from .backend_sql import sql_uses, string_groups
-from .db_mask import mask_sql
+from .db_mask import iter_spans, mask_sql
 from .graph import CONFIDENCES, Edge, Node, evidence_ref, file_node_id, merge_layers, write_layer
 from .java import JavaFile, JavaMethod, JavaType, parse_java
 from .repos import RepoError, RepoSnapshot
@@ -330,13 +330,51 @@ class SqlStatement:
     """One group of string literals of a method or of the class-level code, as phase 3 reads it for ``READS`` /
     ``WRITES``. ``src`` is the node it starts from (``M:<fqn>#<name>/<arity>`` or, for an initializer, ``T:<fqn>``),
     ``line`` the line of its first literal (of the statement that names the constant, for a constant). ``text`` has its
-    SQL string literals and comments blanked (``db_mask.mask_sql``) and is no part of ``repr``."""
+    SQL string literals and comments blanked (``db_mask.mask_sql``) and is no part of ``repr``.
+
+    The text is for reading in memory only and is never written (to a file, a catalog or a report): the masking leaves a
+    double-quoted literal (``WHERE NOME = "Mario Rossi"``) and any text that is no SQL (a log line, a path) as it is."""
 
     src: str
     repo: str
     path: str
     line: int
     text: str = field(repr=False)
+
+
+_WORD_CHARACTER = re.compile(r"[\w$#]")
+
+
+def _ends_in_literal(text: str, inside: bool) -> bool:
+    """Whether ``text`` ends inside a SQL string literal, when it starts inside one (``inside``) or outside. An apostrophe
+    that follows a letter or a digit (``l'ordine``, ``can't``) opens no literal: a SQL literal is not glued to a word
+    (``N'..'`` apart), so the prose of a message does not count."""
+    if "'" not in text:
+        return inside
+    probe = "'" + text if inside else text
+    last = None
+    for last in iter_spans(probe, 0, len(probe)):
+        pass
+    if last is None or last[1] != len(probe):
+        return False
+    start, _, kind = last
+    if kind == "q":
+        return not probe.endswith("'")
+    if kind != "string" or probe.count("'", start) % 2 == 0:
+        return False
+    before = probe[start - 1] if start > 0 else ""
+    glued = _WORD_CHARACTER.match(before) is not None and not (
+        before in "nN" and (start < 2 or _WORD_CHARACTER.match(probe[start - 2]) is None)
+    )
+    return not glued
+
+
+def _mask_whatever_the_parity(text: str) -> str:
+    """``text`` where a character stays only if ``mask_sql`` keeps it whether the text starts outside a SQL literal or
+    inside one (``mask_sql(text)`` and ``mask_sql("'" + text)[1:]``): for a group that the Java code cut inside a literal,
+    nothing of the value is left, whatever the cut."""
+    outside, inside = mask_sql(text), mask_sql("'" + text)[1:]
+    return "".join(char if char == a == b else " " for char, a, b in zip(text, outside, inside))
 
 
 def sql_statements_of(files: list[JavaFile], repo_id: str) -> list[SqlStatement]:
@@ -346,16 +384,23 @@ def sql_statements_of(files: list[JavaFile], repo_id: str) -> list[SqlStatement]
 
     Same sources as ``extract_backend``: the literals of a method body and the string constants it names, the
     class-level code of a type (not the initializer of a string constant: a method that names the constant reads it).
-    A literal of the customer in the SQL (``WHERE NAME = 'x'``) is blanked, so that no text of the customer leaves here;
-    a ``--`` comment of a statement written in Java is not told from the SQL that follows it (a Java string has no line
-    break) and blanks the rest of it.
+    A literal of the customer in the SQL (``WHERE NAME = 'x'``) is blanked, so that no SQL literal of the customer is in
+    the text; a ``--`` comment of a statement written in Java is not told from the SQL that follows it (a Java string has
+    no line break) and blanks the rest of it. When the Java code cuts a group inside a SQL literal (``"WHERE N = '" +
+    esc(n) + "Mario' AND .."``) the next group starts inside it, and the parity of its quotes is not the one ``mask_sql``
+    assumes: the groups of one source that follow a literal left open (until a group closes it) are masked with both
+    parities and keep only what both keep, which is nothing. The text is for reading in memory only: ``SqlStatement``.
     """
     index = CodeIndex(files)
     constants = _constants(files)
     found: list[SqlStatement] = []
 
     def take(src: str, file: JavaFile, sources) -> None:
-        found.extend(SqlStatement(src, repo_id, file.path, line, mask_sql(text)) for line, text in sources)
+        inside = False  # the group before left a SQL literal open: this one may start inside it
+        for line, text in sources:
+            masked = _mask_whatever_the_parity(text) if inside else mask_sql(text)
+            found.append(SqlStatement(src, repo_id, file.path, line, masked))
+            inside = _ends_in_literal(text, inside)
 
     for file in files:
         lines = LineMap(file.text)

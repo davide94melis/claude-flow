@@ -603,3 +603,175 @@ def test_four_times_the_methods_take_about_four_times_the_time() -> None:
 
     small, large = best(300), best(1200)
     assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.2f}s, {large:.2f}s)"
+
+
+# ---------------------------------------------------------------------------
+# fix round 1 (R04a-111): the branches of a set operation, the text of a split group, a CTE named like a table
+# ---------------------------------------------------------------------------
+
+OLD = ("CLIENTI", "ID", "ORDINI", "CID")
+HISTORY = ("CLIENTI", "ID", "ORDINI_STORICO", "CID")
+BRANCH = "SELECT * FROM {table} o JOIN CLIENTI c ON c.ID = o.CID"
+
+
+def two_branches(operator: str) -> str:
+    return f"{BRANCH.format(table='ORDINI')} {operator} {BRANCH.format(table='ORDINI_STORICO')}"
+
+
+@pytest.mark.parametrize("operator", ["UNION", "UNION ALL", "INTERSECT", "MINUS", "EXCEPT", "union all", ";"])
+def test_each_branch_of_a_set_operation_resolves_its_own_aliases(operator: str) -> None:
+    assert sql_joins(two_branches(operator)) == [OLD, HISTORY]
+
+
+def test_the_aliases_of_a_branch_do_not_leak_into_the_next_one_and_three_branches_work() -> None:
+    swapped = "SELECT * FROM CLIENTI o JOIN ORDINI c ON o.ID = c.CID"  # the same aliases over the other tables
+    statement = f"{two_branches('UNION')} UNION ALL {swapped}"
+    assert sql_joins(statement) == [OLD, HISTORY, ("CLIENTI", "ID", "ORDINI", "CID")]
+    assert sql_joins(f"{BRANCH.format(table='ORDINI')} UNION SELECT * FROM FATTURE o WHERE o.X = 1") == [OLD]
+
+
+def test_a_set_operation_inside_a_cte_a_subquery_or_a_derived_table_keeps_its_branches_apart() -> None:
+    cte = f"WITH v AS ({two_branches('UNION ALL')}) SELECT * FROM v"
+    assert sql_joins(cte) == [OLD, HISTORY]
+    in_subquery = f"SELECT * FROM FATTURE f WHERE f.ID IN ({two_branches('UNION')})"
+    assert sql_joins(in_subquery) == [OLD, HISTORY]
+    derived = f"SELECT * FROM ({two_branches('MINUS')}) d JOIN FATTURE f ON f.ID = d.ID"
+    assert sql_joins(derived) == [OLD, HISTORY]
+    parenthesized = f"({BRANCH.format(table='ORDINI')}) UNION ALL ({BRANCH.format(table='ORDINI_STORICO')})"
+    assert sql_joins(parenthesized) == [OLD, HISTORY]
+
+
+def test_a_branch_still_sees_an_alias_of_the_outer_query_that_is_defined_after_it() -> None:
+    statement = (
+        "SELECT (SELECT 1 FROM ARTICOLI a WHERE a.K = x.K UNION SELECT 1 FROM FATTURE a WHERE a.K = x.K) FROM ORDINI x"
+    )
+    assert sql_joins(statement) == [("ARTICOLI", "K", "ORDINI", "K"), ("FATTURE", "K", "ORDINI", "K")]
+
+
+def test_a_set_operation_gives_the_joins_of_its_branches_in_the_evidence_of_the_code() -> None:
+    statement = SqlStatement("M:p.A#m/0", "r", "p/A.java", 3, two_branches("UNION ALL"))
+    assert [(j.table_a, j.table_b) for j in code_joins([statement], [])] == [("CLIENTI", "ORDINI"), ("CLIENTI", "ORDINI_STORICO")]
+
+
+SPLIT = (
+    "package p;\npublic class S {\n    void m(String n) {\n        run(\"SELECT ID FROM CLIENTI WHERE COD = '\" + esc(n) "
+    "+ \"' AND RAG_SOC = 'Mario Rossi' AND NOTE = 'note segreta'\");\n    }\n}\n"
+)
+
+
+def test_a_group_cut_inside_a_sql_literal_by_a_call_leaves_no_value_in_clear() -> None:
+    statements = synthetic({"p/S.java": SPLIT})
+    assert len(statements) == 2
+    assert all("Rossi" not in s.text and "segreta" not in s.text for s in statements)
+    assert any(sql_uses(s.text) == (["CLIENTI"], [], []) for s in statements)  # the part before the quote is read
+
+
+@pytest.mark.parametrize(
+    "java",
+    [
+        "run(\"SELECT ID FROM CLIENTI WHERE RAG_SOC = '\" + (n == null ? \"x\" : n) + \"Mario Rossi' AND ID = 1\");",
+        "sb.append(\"SELECT ID FROM CLIENTI WHERE RAG_SOC = '\"); sb.append(esc(n)); sb.append(\"Mario Rossi' AND ID = 1\");",
+        "run(\"SELECT ID FROM CLIENTI WHERE RAG_SOC = '\" + esc(n) + \"Mario\" + esc(m) + \" Rossi' AND ID = 1\");",
+        "run(\"SELECT ID FROM CLIENTI WHERE A = 'x\" + esc(n) + \"' AND RAG_SOC = 'Mario Rossi'\");",
+    ],
+)
+def test_no_value_of_the_customer_is_left_whatever_expression_cuts_the_group(java: str) -> None:
+    src = f"package p;\npublic class S {{\n    void m(String n, String m, StringBuilder sb) {{\n        {java}\n    }}\n}}\n"
+    statements = synthetic({"p/S.java": src})
+    assert len(statements) >= 2
+    assert not any("Rossi" in s.text or "Mario" in s.text for s in statements)
+    assert any("CLIENTI" in sql_uses(s.text)[0] for s in statements)
+
+
+def test_a_literal_that_is_closed_in_a_later_group_does_not_blank_the_statements_after_it() -> None:
+    src = (
+        "package p;\npublic class S {\n    void m(String n) {\n"
+        "        run(\"SELECT ID FROM CLIENTI WHERE COD = '\" + esc(n) + \"' AND X = 1\");\n"
+        "        run(\"SELECT ID FROM ORDINI\");\n    }\n}\n"
+    )
+    assert [s.text for s in synthetic({"p/S.java": src}) if s.line == 5] == ["SELECT ID FROM ORDINI"]
+
+
+def test_an_apostrophe_inside_a_word_opens_no_literal() -> None:
+    src = (
+        "package p;\npublic class S {\n    void m() {\n"
+        "        log(\"L'ordine non e' stato trovato\");\n        run(\"SELECT ID FROM ORDINI\");\n    }\n}\n"
+    )
+    assert [s.text for s in synthetic({"p/S.java": src}) if s.line == 5] == ["SELECT ID FROM ORDINI"]
+
+
+def test_the_text_of_a_statement_is_only_for_reading_in_memory() -> None:
+    assert "memory" in (SqlStatement.__doc__ or "") and "never written" in (SqlStatement.__doc__ or "")
+
+
+def test_the_statement_of_a_cte_that_reads_the_table_it_is_named_after_keeps_the_read() -> None:
+    text = "WITH ORDINI AS (SELECT * FROM ORDINI WHERE STATO = 1) SELECT * FROM ORDINI"
+    assert [(r.table, set(r.verbs)) for r in crud_rows([_statement("M:p.A#m/0", 3, text)], EMPTY_PLSQL)] == [("ORDINI", {"R"})]
+    joined = "WITH ORDINI AS (SELECT * FROM ORDINI o, CLIENTI c WHERE c.ID = o.CID) SELECT * FROM ORDINI"
+    assert [r.table for r in crud_rows([_statement("M:p.A#m/0", 3, joined)], EMPTY_PLSQL)] == ["CLIENTI", "ORDINI"]
+
+
+def test_a_cte_that_reads_another_table_or_is_recursive_is_still_no_table() -> None:
+    other = "WITH VISTA AS (SELECT * FROM ORDINI) SELECT * FROM VISTA"
+    recursive = "WITH RECURSIVE VISTA (N) AS (SELECT 1 FROM DUAL UNION ALL SELECT N FROM VISTA) SELECT * FROM VISTA"
+    rows = crud_rows([_statement("M:p.A#m/0", 3, other), _statement("M:p.A#n/0", 4, recursive)], EMPTY_PLSQL)
+    assert [(r.unit, r.table) for r in rows] == [("M:p.A#m/0", "ORDINI")]
+
+
+def test_a_cte_of_a_plsql_statement_named_like_the_table_it_reads_keeps_the_read() -> None:
+    routine = Routine("M:PKG_T.P", "PKG_T", "P", "procedure", "r", "db/pkg_t.sql", 1, 9)
+    text = "WITH ORDINI AS (SELECT * FROM ORDINI WHERE STATO = 1) SELECT COUNT(*) FROM ORDINI"
+    plsql = PlsqlResult(
+        [routine], [RoutineAccess("M:PKG_T.P", "ORDINI", frozenset("R"), 5)], [], [("r", "db/pkg_t.sql", 5, text)], [], [], [],
+    )
+    assert [(r.table, set(r.verbs)) for r in crud_rows([], plsql)] == [("ORDINI", {"R"})]
+
+
+@pytest.mark.parametrize("modifier", ["MATERIALIZED", "NOT MATERIALIZED", "not materialized"])
+def test_a_materialized_cte_is_a_cte(modifier: str) -> None:
+    text = f"WITH VISTA AS {modifier} (SELECT ID FROM CLIENTI) SELECT * FROM VISTA JOIN ORDINI o ON o.CID = VISTA.ID"
+    assert [r.table for r in crud_rows([_statement("M:p.A#m/0", 3, text)], EMPTY_PLSQL)] == ["CLIENTI", "ORDINI"]
+    assert sql_joins(text) == []  # a CTE is no table to join
+
+
+def test_a_table_with_a_database_link_keeps_its_alias_for_the_joins() -> None:
+    assert sql_joins("SELECT * FROM ORDINI@LNK o JOIN CLIENTI@LNK c ON c.ID = o.CID") == [OLD]
+    assert sql_joins("SELECT * FROM ORDINI@LNK JOIN CLIENTI ON CLIENTI.ID = ORDINI.CID") == [OLD]
+
+
+def java_method(*lines: str) -> str:
+    body = "\n".join(f"        {line}" for line in lines)
+    return f"package p;\npublic class S {{\n    void m(String n) {{\n{body}\n    }}\n}}\n"
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        "SELECT ID FROM CLIENTI WHERE RAG_SOC = N'",  # a national literal: the N is a prefix, not a word before an apostrophe
+        "SELECT ID FROM CLIENTI WHERE RAG_SOC = q'[",  # an alternative quoting literal that the cut leaves open
+    ],
+)
+def test_a_literal_with_a_prefix_that_is_cut_by_a_call_is_open_too(opener: str) -> None:
+    src = java_method(f'run("{opener}" + esc(n) + "Mario Rossi]\'");')
+    statements = synthetic({"p/S.java": src})
+    assert len(statements) == 2 and not any("Rossi" in s.text for s in statements)
+    assert any(sql_uses(s.text)[0] == ["CLIENTI"] for s in statements)
+
+
+def test_a_group_after_a_literal_that_is_never_closed_is_blanked_whole_whichever_parity_it_has() -> None:
+    src = java_method(
+        "run(\"SELECT ID FROM CLIENTI WHERE COD = '\" + esc(n));",
+        "run(\"SELECT ID FROM ORDINI WHERE RAG_SOC = 'Mario Rossi'\");",
+    )
+    texts = {s.line: s.text for s in synthetic({"p/S.java": src})}
+    assert sql_uses(texts[4]) == (["CLIENTI"], [], [])
+    assert texts[5].strip() == ""  # the statement after the open literal may be inside it: nothing of it stays
+
+
+def test_a_group_that_ends_with_a_closed_literal_leaves_the_next_group_as_it_is() -> None:
+    src = java_method("run(\"SELECT ID FROM CLIENTI WHERE A = 'x'\");", "run(\"SELECT ID FROM ORDINI WHERE B = 1\");")
+    assert [s.text for s in synthetic({"p/S.java": src}) if s.line == 5] == ["SELECT ID FROM ORDINI WHERE B = 1"]
+
+
+def test_a_database_link_with_a_dotted_name_keeps_its_alias_too() -> None:
+    assert sql_joins("SELECT * FROM ORDINI@LNK.WORLD o JOIN CLIENTI c ON c.ID = o.CID") == [OLD]

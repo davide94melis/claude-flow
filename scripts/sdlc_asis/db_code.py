@@ -5,8 +5,10 @@
   SQL (``M:<fqn>#<name>/<arity>``, ``T:<fqn>`` for the class-level code, ``M:<PKG>.<ROUTINE>`` for a routine), with the verbs
   (``C``, ``R``, ``U``, ``D``) of all its statements on that table and the lines of those statements. The verbs come from
   ``backend_sql.sql_verbs``. The name of a CTE that a statement defines (``WITH v AS (SELECT ..)``) and only reads is no
-  table: it gives no row (the frozen ``sql_uses`` reads it as one). Any other name that is not a table of the schema stays:
-  the matrix does not know the schema, the caller does.
+  table: it gives no row (the frozen ``sql_uses`` reads it as one), unless the body of its own definition reads that name
+  (``WITH ORDINI AS (SELECT * FROM ORDINI ..)``: a CTE that shadows a table reads it) and the statement is not
+  ``WITH RECURSIVE``. Any other name that is not a table of the schema stays: the matrix does not know the schema, the
+  caller does.
 * ``sql_joins`` reads the equalities between two qualified columns of two different elements of the query (``FROM`` and
   ``JOIN`` items, the target of an ``UPDATE`` or of a ``MERGE``, a ``MERGE .. USING`` table), with the aliases resolved
   and, for a subquery, the elements of the outer query in sight; ``USING (c)`` is the join of the element before the
@@ -15,7 +17,11 @@
   and a CTE are elements that name no table, and an equality that involves one is not read; nor is one with a literal, a
   bind variable, an expression (``a.x = b.y + 1``) or a function, nor an assignment of a ``SET`` clause (``SET o.X = c.Y``);
   the ``(+)`` of an outer join is skipped. Parenthesis that do not balance are read as far as they go. Two aliases of one
-  table are two elements: ``a.ID_PADRE = p.ID_ARTICOLO`` over ``ARTICOLI a JOIN ARTICOLI p`` is a join.
+  table are two elements: ``a.ID_PADRE = p.ID_ARTICOLO`` over ``ARTICOLI a JOIN ARTICOLI p`` is a join. Each branch of a
+  set operation (``UNION [ALL]``, ``INTERSECT``, ``MINUS``, ``EXCEPT``) and each statement after a ``;`` has its own
+  aliases (the elements of an enclosing query stay in sight). A database link (``ORDINI@LNK o``) is skipped. A quoted name
+  (``"Ordini"``) is a table for the joins but not for ``sql_verbs`` (frozen), so a statement that quotes its tables has
+  joins and no CRUD row.
 * ``code_joins`` gathers the joins of the Java statements and of the PL/SQL statements with the line of the statement.
 
 No function here returns the text of a statement: ``crud_rows`` and ``code_joins`` give names, verbs and lines.
@@ -36,13 +42,31 @@ from .db_tokens import tokenize
 __all__ = ["CrudRow", "JoinEvidence", "code_joins", "crud_rows", "sql_joins"]
 
 _READ_ONLY = frozenset("R")
-_CTE = re.compile(  # `name [(columns)] AS (SELECT` or `.. AS (WITH`: only a common table expression is written so
-    r"(?<![\w$#.])(?P<n>[A-Za-z_][\w$#]*)(?![\w$#])\s*(?:\([^()]*\)\s*)?(?i:AS)\s*\(\s*(?i:SELECT|WITH)(?![\w$#])"
+_CTE = re.compile(  # `name [(columns)] AS [[NOT] MATERIALIZED] (SELECT` or `.. (WITH`: only a CTE is written so
+    r"(?<![\w$#.])(?P<n>[A-Za-z_][\w$#]*)(?![\w$#])\s*(?:\([^()]*\)\s*)?(?i:AS)\s*(?:(?i:NOT\s+)?(?i:MATERIALIZED)\s*)?"
+    r"(?P<open>\()\s*(?i:SELECT|WITH)(?![\w$#])"
 )
+_PAREN = re.compile(r"[()]")
+_RECURSIVE = re.compile(r"(?<![\w$#])WITH\s+RECURSIVE(?![\w$#])", re.IGNORECASE)
 
 
 def _cte_names(masked: str) -> frozenset[str]:
-    return frozenset(found.group("n").upper() for found in _CTE.finditer(masked))
+    """The names a statement defines with ``WITH name AS (..)`` and that name no table: not the name whose own body reads
+    it (``WITH ORDINI AS (SELECT * FROM ORDINI ..)`` reads the table, unless the statement is ``WITH RECURSIVE``, where
+    the body may name the CTE itself)."""
+    bodies: dict[str, list[str]] = defaultdict(list)
+    for found in _CTE.finditer(masked):
+        depth, end = 0, len(masked)
+        for paren in _PAREN.finditer(masked, found.start("open")):
+            depth += 1 if paren.group() == "(" else -1
+            if depth == 0:
+                end = paren.start()
+                break
+        bodies[found.group("n").upper()].append(masked[found.end("open") : end])
+    recursive = bool(bodies) and _RECURSIVE.search(masked) is not None
+    return frozenset(
+        name for name, texts in bodies.items() if recursive or not any(name in sql_verbs(text) for text in texts)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +141,7 @@ _CLAUSE_END = frozenset(
     "WHERE GROUP ORDER HAVING UNION INTERSECT MINUS EXCEPT CONNECT START FETCH LIMIT OFFSET FOR WINDOW SET RETURNING".split()
 )
 _END_OF_SET = frozenset("WHERE WHEN FROM RETURNING INSERT ON".split())
+_SET_OPERATORS = frozenset("UNION INTERSECT MINUS EXCEPT".split())
 _NOT_ALIAS = _CLAUSE_END | frozenset(
     "ON USING JOIN LEFT RIGHT INNER OUTER CROSS FULL NATURAL SELECT FROM WITH VALUES INSERT UPDATE DELETE MERGE WHEN "
     "AND OR NOT".split()
@@ -205,7 +230,15 @@ class _Reader:
             return self.close_paren(i)
         if value == "," and frame.flat and frame.scope.in_from:
             frame.scope.expect = True
+        elif value == ";" and frame.flat:
+            self.next_branch(frame)
         return i + 1
+
+    @staticmethod
+    def next_branch(frame: _Frame) -> None:
+        """A set operation or a ``;`` starts another query: its own aliases, the same enclosing query. The pairs already
+        read keep the scope they were read in, so each branch resolves its aliases against its own elements."""
+        frame.scope = _Scope(frame.scope.parent)
 
     def open_paren(self, i: int) -> int:
         skipped = self.after_outer_join_mark(i)
@@ -261,6 +294,9 @@ class _Reader:
             return self.using(i)
         if not frame.flat:  # EXTRACT(YEAR FROM d), TRIM(BOTH ' ' FROM x), OVER (ORDER BY ..)
             return i + 1
+        if value in _SET_OPERATORS:
+            self.next_branch(frame)
+            return i + 1
         if value == "SET":
             scope.in_set = True
         elif value in _END_OF_SET:
@@ -279,6 +315,8 @@ class _Reader:
     def item(self, parts: list[str], j: int) -> int:
         """A ``FROM``/``JOIN`` item whose name is ``parts``, then its alias; ``j`` is the index after the name."""
         scope = self.stack[-1].scope
+        if self.is_symbol(j, "@") and self.at(j + 1)[0] in _WORDS:  # a database link: ORDINI@LNK o
+            j = self.chain(j + 1)[1]
         if self.is_symbol(j, "("):  # a table function
             scope.expect = False
             return j
