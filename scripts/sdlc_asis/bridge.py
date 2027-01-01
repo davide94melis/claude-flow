@@ -22,6 +22,8 @@ facts of both.
 
 ``render_rules`` writes ``as-is/be/rules.jsonl`` (the last-revision ``design-recovery`` claims that hold
 ``behavior.given``, ordered by id) and records its ``card_hash`` in the manifest; ``apply`` calls it for phase ``backend``.
+It skips the claims whose ``behavior.phase`` is a string other than ``backend``: they are the rules of another phase
+(DP04b-11 of plan 04b).
 """
 from __future__ import annotations
 
