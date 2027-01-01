@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from phase4_helpers import copy_project, extracted_copy
+from phase4_helpers import append_lines, commit_to_code, copy_project, extract, extracted_copy, inventory_row
 from phase6_helpers import citation
 from sdlc_asis import bridge_frontend as bf
+from sdlc_asis import bridge_frontend_ingest as bi
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.writer import apply_proposals
 
@@ -214,3 +215,35 @@ def test_the_server_rules_of_the_demo_keep_their_text_when_they_join_a_group(ing
     assert {key: value for key, value in claim.items() if key not in ("rev", "conflict_group")} == {
         key: value for key, value in last["AS-ORDINI-011"].items() if key not in ("rev", "conflict_group")
     }
+
+
+def test_a_quote_on_a_line_the_filter_shaped_in_an_html_page_is_found(extracted4, tmp_path, monkeypatch):
+    """The inventory calls the page `html` and the payload redacted it as `jsp` (a table of data in its `<script>` is
+    `‹VALUES›` there, not in `html`): the model quotes that line, and `ingest` has to read the page the same way."""
+    root = copy_project(extracted4, tmp_path)
+    page = (
+        "<html><body>\n<script>\n"
+        'var STORICO = [["Mario", "Rossi"], ["Anna", "Bianchi"], ["Luca", "Verdi"]];\n'
+        "</script>\n</body></html>\n"
+    )
+    commit_to_code(root, {"fe/webapp/storico.html": page.encode("utf-8")})
+    append_lines(root / "as-is/inventory.jsonl", [inventory_row("fe/webapp/storico.html", "html")])
+    extract(root)
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    storico = "@of-legacy/fe/webapp/storico.html"
+    assert "var STORICO = ‹VALUES›;" in Path(run.args["slices"][0]["payload_path"]).read_text("utf-8")
+    assert storico in run.args["slices"][0]["sources"] and storico in run.args["slices"][0]["screens"]
+    rule = {
+        "slice": SLICE, "screens": [storico], "statement": "WHEN the history page is shown THE SYSTEM SHALL list the rows",
+        "given": "the history page", "when": "it is shown", "then": "the rows are listed", "confidence": 0.8,
+        "citations": [{"source_file": storico, "locator": "L3", "quote": "var STORICO = ‹VALUES›;"}],
+    }
+    result = root / WORK / "result.json"
+    result.write_text(json.dumps({"rules": [rule]}), "utf-8")
+    outcome = bf.ingest(root, result, now=lambda: AT)
+    assert (outcome.created, outcome.rejected) == (1, [])
+    fact = json.loads((root / WORK / "proposals.json").read_text("utf-8"))["proposals"][0]["facts"][0]
+    assert (fact["source_file"], fact["locator"]) == (storico, "L3")
+    monkeypatch.setattr(bi, "PAYLOAD_LANGUAGE", {})  # read as `html`, the line is not shaped: the quote is not in it
+    again = bf.ingest(root, result, now=lambda: AT)
+    assert again.created == 0 and again.rejected[0][1].startswith("no valid citation (quote not found in the redacted lines L3")

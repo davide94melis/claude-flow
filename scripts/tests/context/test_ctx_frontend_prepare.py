@@ -11,7 +11,6 @@ import hashlib
 import json
 import math
 import re
-import subprocess
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -19,7 +18,10 @@ from pathlib import Path
 import pytest
 
 from ctx_helpers import DATASET
-from phase4_helpers import as_is_snapshot, copy_project, extracted_copy, run_cli, screens, validation
+from phase4_helpers import (
+    append_lines as _append_lines, as_is_snapshot, commit_to_code as _commit_to_code, copy_project, extract as _extract,
+    extracted_copy, inventory_row as _row, screens, validation,
+)
 from sdlc_asis import bridge, egress
 from sdlc_asis import bridge_frontend as bf
 from sdlc_asis.egress import EGRESS_LOG
@@ -72,54 +74,6 @@ def _block(text: str, name: str) -> str:
     start = lines.index(f"=== {name} ===") + 1
     stop = next((number for number in range(start, len(lines)) if lines[number].startswith("=== ")), len(lines))
     return "\n".join(lines[start:stop])
-
-
-def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-c", "user.email=t@example.org", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
-        cwd=repo, capture_output=True, check=True,
-    )
-    return done.stdout.decode("utf-8").strip()
-
-
-def _commit_to_code(root: Path, files: dict[str, bytes], *, append: bool = False) -> None:
-    """Commit `files` (path -> bytes) in the copy of the code repo, new files or, with `append`, added at the end of
-    the files that are there; move the pins of the copy to the new commit."""
-    repo = root.parent / "of-legacy"
-    old_pin = _git(repo, "rev-parse", "HEAD")
-    for rel, data in files.items():
-        target = repo / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((target.read_bytes() if append else b"") + data)
-    _git(repo, "add", "--", *files)
-    _git(repo, "commit", "-q", "-m", "change", "--", *files)
-    new_pin = _git(repo, "rev-parse", "HEAD")
-    assert new_pin != old_pin
-    for name in ("as-is/discovery/landscape.yaml", "as-is/manifest.json"):
-        path = root / name
-        path.write_bytes(path.read_bytes().replace(old_pin.encode(), new_pin.encode()))
-
-
-def _row(path: str, language: str, *, module: str | None = None, role: str = "code", content: str = "text") -> str:
-    """A line of `as-is/inventory.jsonl` for a file of `of-legacy` (the module defaults to the folder of the file)."""
-    row = {
-        "repo": "of-legacy", "path": path, "module": module or path.rsplit("/", 1)[0], "language": language,
-        "role": role, "content": content, "blob_sha": "0" * 40, "loc": 1, "complexity": 0, "churn_90d": 0,
-    }
-    return json.dumps(row)
-
-
-def _extract(root: Path) -> None:
-    done = run_cli("frontend-extract", root)
-    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-
-
-def _append_lines(path: Path, lines: list[str]) -> None:
-    """Add lines to a ledger or a layer file of a copy (LF, a missing last line break added)."""
-    data = path.read_bytes()
-    if data and not data.endswith(b"\n"):
-        data += b"\n"
-    path.write_bytes(data + "".join(line + "\n" for line in lines).encode("utf-8"))
 
 
 def _declared(
@@ -435,6 +389,37 @@ def test_the_text_of_a_condition_is_redacted_for_the_handler_and_for_each_call()
     assert shown["handler"]["calls"][0]["conditions"] == [{"line": 3, "text": "‹VALUES›.indexOf(x) < 0"}]
     assert "conditions" not in shown["handler"]["calls"][1]
     assert form["handler"]["conditions"][0] is condition and condition["text"].startswith("[")  # the file entry is as it was
+
+
+def test_two_values_in_two_conditions_of_a_block_get_two_placeholders(extracted4, tmp_path):
+    """The conditions are redacted before `build_payload` (which numbers by itself and does not see them again): one
+    numbering for the whole block, or two different e-mail addresses would both be `‹EMAIL#1›`."""
+    def entry(address: str) -> dict:
+        return {"form": "f", "screen": "SC:@r/p.jsp", "handler": {"name": "chk", "conditions": [
+            {"line": 1, "text": f'f.mail.value == "{address}"'}, {"line": 2, "text": 'f.cc.value == "other.person@example.org"'},
+        ]}}
+
+    numbering = egress.ValueNumbering()
+    first = bf._context_form(entry("one.person@example.org"), numbering)
+    second = bf._context_form(entry("two.person@example.org"), numbering)
+    texts = [[c["text"] for c in shown["handler"]["conditions"]] for shown in (first, second)]
+    assert texts == [
+        ['f.mail.value == "‹EMAIL#1›"', 'f.cc.value == "‹EMAIL#2›"'], ['f.mail.value == "‹EMAIL#3›"', 'f.cc.value == "‹EMAIL#2›"'],
+    ]
+    alone = bf._context_form(entry("one.person@example.org"))  # no numbering given: the one of this entry
+    assert [c["text"] for c in alone["handler"]["conditions"]] == texts[0]
+    root = copy_project(extracted4, tmp_path)
+    page = (
+        "\n<script>function chk(f) {\n  if (f.m.value == \"one.person@example.org\") { return false; }\n  return true;\n}\n"
+        "function chk2(f) {\n  if (f.m.value == \"two.person@example.org\") { return false; }\n  return true;\n}</script>\n"
+        '<form name="uno" action="menu.jsp" onsubmit="return chk(this)"><input name="m"></form>\n'
+        '<form name="due" action="menu.jsp" onsubmit="return chk2(this)"><input name="m"></form>\n'
+    )
+    _commit_to_code(root, {"fe/webapp/menu.jsp": page.encode("utf-8")}, append=True)
+    _extract(root)
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    block = _block(_payload_text(run), VALIDATION_SOURCE)
+    assert "‹EMAIL#1›" in block and "‹EMAIL#2›" in block and "person@example.org" not in block
 
 
 def test_a_secret_word_in_a_name_does_not_replace_a_key_of_the_block(extracted4, tmp_path):

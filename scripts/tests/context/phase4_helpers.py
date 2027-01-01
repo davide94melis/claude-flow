@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
 from pathlib import Path
 
 from phase6_helpers import copy_project, run_cli
 
 __all__ = [
     "FE_FILES", "FIELDS", "FRONTIER", "GRAPHML", "LAYER_FILES", "NAVIGATION", "REPORT", "SCREENS", "VALIDATION",
-    "WRITTEN", "as_is_snapshot", "copy_project", "extracted_copy", "field_rows", "navigation", "report", "run_cli",
-    "screens", "text_of", "validation",
+    "WRITTEN", "append_lines", "as_is_snapshot", "commit_to_code", "copy_project", "extract", "extracted_copy",
+    "field_rows", "git", "inventory_row", "navigation", "report", "run_cli", "screens", "text_of", "validation",
 ]
 
 SCREENS = "as-is/fe/screens.json"
@@ -87,3 +88,55 @@ def field_rows(root: Path) -> list[dict]:
 def as_is_snapshot(root: Path) -> dict[str, bytes]:
     """Ogni file sotto `as-is/` come `{percorso relativo: byte}`, per provare che un comando non ha scritto nulla."""
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "as-is").rglob("*") if p.is_file()}
+
+
+def git(repo: Path, *args: str) -> str:
+    """Un comando git nella copia di un repo di codice, con un'identita' fissa e senza conversione dei fine riga."""
+    done = subprocess.run(
+        ["git", "-c", "user.email=t@example.org", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
+        cwd=repo, capture_output=True, check=True,
+    )
+    return done.stdout.decode("utf-8").strip()
+
+
+def commit_to_code(root: Path, files: dict[str, bytes], *, append: bool = False) -> None:
+    """Fa un commit di `files` (percorso -> byte) nella copia del repo di codice `of-legacy`, file nuovi o, con `append`,
+    aggiunti in coda a quelli che ci sono; sposta i pin della copia sul commit nuovo."""
+    repo = root.parent / "of-legacy"
+    old_pin = git(repo, "rev-parse", "HEAD")
+    for rel, data in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((target.read_bytes() if append else b"") + data)
+    git(repo, "add", "--", *files)
+    git(repo, "commit", "-q", "-m", "change", "--", *files)
+    new_pin = git(repo, "rev-parse", "HEAD")
+    assert new_pin != old_pin
+    for name in ("as-is/discovery/landscape.yaml", "as-is/manifest.json"):
+        path = root / name
+        path.write_bytes(path.read_bytes().replace(old_pin.encode(), new_pin.encode()))
+
+
+def inventory_row(
+    path: str, language: str, *, module: str | None = None, role: str = "code", content: str = "text"
+) -> str:
+    """Una riga di `as-is/inventory.jsonl` per un file di `of-legacy` (il modulo e' la cartella del file se manca)."""
+    row = {
+        "repo": "of-legacy", "path": path, "module": module or path.rsplit("/", 1)[0], "language": language,
+        "role": role, "content": content, "blob_sha": "0" * 40, "loc": 1, "complexity": 0, "churn_90d": 0,
+    }
+    return json.dumps(row)
+
+
+def append_lines(path: Path, lines: list[str]) -> None:
+    """Aggiunge righe a un ledger o a un file di strato di una copia (LF, l'a capo finale mancante viene aggiunto)."""
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    path.write_bytes(data + "".join(line + "\n" for line in lines).encode("utf-8"))
+
+
+def extract(root: Path) -> None:
+    """`frontend-extract` sulla copia; `AssertionError` con l'errore se il comando fallisce."""
+    done = run_cli("frontend-extract", root)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")

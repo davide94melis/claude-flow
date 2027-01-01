@@ -5,8 +5,12 @@ kinds of entries and nothing in them is trusted (invariants 3 and 7). ``ingest``
 that ``prepare`` left (``as-is/.work/frontend/args.json``) and against the code at the pin, and writes
 ``as-is/.work/frontend/proposals.json``. The ledger is written by ``apply`` only, and one line goes to
 ``as-is/cost-log.jsonl``. It does not use ``bridge_common.ingest_document``: that has the shape of the rules of phase 3
-(contracts, section 5, R91). It uses the primitives under it (``check_citation``, ``CitedSources``) and the rules of the
-names and of the verdicts of phase 6 (``bridge_capabilities``). The shape of the claims is DP04b-12.
+(contracts, section 5, R91). It uses the primitives under it (``check_citation``, ``CitedSources``) and the code of
+phase 6 (``bridge_capabilities``): ``check_name``, ``checked_facts`` (the citations of an entry and the lines of the
+report) and ``verdict_revision`` are called, not copied, so that the two phases write the same text in the ledger. The
+shape of the claims is DP04b-12. A string of the result that cannot be written as UTF-8 (a lone surrogate) rejects its
+entry (``not valid UTF-8 text``) and the lines of the report carry it with a ``?``: one entry never costs the proposals
+of the others.
 
 * ``rules[]``, the validation rules of the client. A rule is a ``design-recovery`` claim with ``status: inferred`` and
   ``behavior = {given, when, then, phase: "frontend"}`` (DP04b-11). Its ``scope`` holds the repo, the module and the
@@ -15,7 +19,8 @@ names and of the verdicts of phase 6 (``bridge_capabilities``). The shape of the
   page as ``jsp``, ``bridge_frontend.PAYLOAD_LANGUAGE``): a rule of the client cites the client, and ties the server's
   rules to itself with ``conflicts_with``, never with a citation.
 * ``conflicts_with`` and ``conflict_group``. ``conflicts_with`` holds ids of rules of the server that ``prepare`` sent for
-  the slice and that are still live rules of the server in the ledger. If one of them is in a group already, the rule of
+  the slice and that are still live rules of the server in the ledger (``bridge_frontend.is_server_rule``, the predicate
+  that ``prepare`` sends by). If one of them is in a group already, the rule of
   the client takes that group (the first one in the order of ``conflicts_with`` when they are in different groups: the
   others are left out and logged). Else the group is ``cg#<slug>`` with the slug of the model, which must be
   ``[a-z0-9][a-z0-9-]*`` (``fullmatch``), at most 40 characters and not used in the ledger or by an earlier rule of the
@@ -28,9 +33,10 @@ names and of the verdicts of phase 6 (``bridge_capabilities``). The shape of the
   description follow the rules of phase 6 (``bridge_capabilities.check_name`` and ``MAX_DESCRIPTION_CHARS``). The name is
   stored as ``" ".join(name.split())``. A state that the ledger has already (same screen and same name, ignoring case)
   or that an earlier entry of the run has is not made twice.
-* ``verdicts[]``, the judgements on declared claims, with the verdicts of phase 6: ``refuted`` always wins, a claim judged
-  again with nothing new gets no revision. The scope of the claim is not touched (phase 6 adds the capabilities that
-  judged; here there is nothing to add: the claim was offered by its screens or its endpoints).
+* ``verdicts[]``, the judgements on declared claims, with the function of phase 6 (``verdict_revision``): ``refuted``
+  always wins, a claim judged again with nothing new gets no revision. The scope of the claim is not touched (phase 6
+  adds the capabilities that judged; here there is nothing to add: the claim was offered by its screens or its endpoints).
+  ``Judged.capability`` is the slice.
 
 A result may hold rules, states and verdicts of the slices that ``prepare`` sent and of none other. The proposals are in
 the order: the claims created (rules, then states, in the order of the result), the ``revise`` of the server rules that
@@ -38,23 +44,20 @@ join a group (by id), the ``revise`` of the declared claims (by id).
 """
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from .bridge_capabilities import MAX_DESCRIPTION_CHARS, VERDICTS, check_name
+from . import bridge_capabilities
+from .bridge_capabilities import MAX_DESCRIPTION_CHARS, VERDICTS, Judged, _shown, check_name, checked_facts
 from .bridge_common import (
-    VERDICT_CONFIDENCE, CitedSources, IngestResult, _confidence, _list_of, _text, _valid_facts, log_cost, read_args,
-    read_result, read_rows, split_slice, utc_now,
+    VERDICT_CONFIDENCE, CitedSources, IngestResult, _confidence, _list_of, _text, log_cost, read_args, read_result,
+    read_rows, split_slice, utc_now,
 )
-from .bridge_frontend import FRONTEND, JUDGED_STATUSES, PAYLOAD_LANGUAGE, PROMPT_VERSION, SERVER_PHASE
-from .capabilities import rule_claims
+from .bridge_frontend import FRONTEND, JUDGED_STATUSES, PAYLOAD_LANGUAGE, PROMPT_VERSION, is_server_rule
 from .fe_outputs import name_key, state_of
 from .inventory import INVENTORY_PATH
 from .scan import ScanEnvironmentError, _claims_last_rev, _settings, _targets
@@ -63,11 +66,9 @@ from .writer import Proposal, ledger_sha256, next_claim_id, revise, write_propos
 __all__ = ["IngestRun", "Judged", "STATE_CONFIDENCE", "ingest", "verdict_revision"]
 
 IngestRun = IngestResult  # proposals_path, created, revised, rejected, rules_seen (DP04b-12)
-CLIENT_PHASE = "frontend"
 STATE_CONFIDENCE = VERDICT_CONFIDENCE  # a state carries no confidence from the model: a fixed, middling one
 MAX_SLUG_CHARS = 40
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
-_MARKERS_RE = re.compile(r" \[(?:conflicting verdict: [^\]]*|previously confirmed)\]")
 REASON_RULE = "malformed rule: statement, given, when, then and a numeric confidence are required"
 REASON_SCREENS = "malformed rule: screens must be a list of the screens of the slice"
 REASON_NO_SCREEN = "malformed rule: at least one screen of the slice is required"
@@ -85,15 +86,25 @@ REASON_STATE_NAME = (
 REASON_DESCRIPTION = f"malformed description: one sentence of at most {MAX_DESCRIPTION_CHARS} characters"
 REASON_VERDICT = "malformed verdict: claim_id and verdict (confirmed or refuted) are required"
 REASON_NOT_OFFERED = "claim not sent to the model for this slice"
+REASON_TEXT = "not valid UTF-8 text"
 
 
-def _shown(value: Any) -> str:
-    """A string as it is, anything else as one line of JSON (for a message about an untrusted value)."""
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=repr)
+def _encodable(*values: Any) -> bool:
+    """Whether every string of ``values`` can be written as UTF-8: a lone surrogate (an emoji that a JavaScript ``slice``
+    cut in two) cannot, and ``write_proposals`` would stop on it and lose the proposals of the other entries."""
+    try:
+        for value in values:
+            if isinstance(value, str):
+                value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
-def _unique(items: Iterable[Any]) -> list[Any]:
-    return list(dict.fromkeys(items))
+def _clean(text: str) -> str:
+    """``text`` with what cannot be written as UTF-8 replaced by ``?``: a line of the report is made of the words of the
+    model (the statement of a rule, an id that it made up)."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _by_key(items: Any, key: str) -> dict[str, dict]:
@@ -104,65 +115,23 @@ def _by_key(items: Any, key: str) -> dict[str, dict]:
     }
 
 
-def _is_server_rule(claim: Mapping[str, Any] | None, claim_id: str) -> bool:
-    """A live rule of the server: ``capabilities.rule_claims`` (design-recovery with a ``behavior.given``, not refuted)
-    that is not the rule of another phase (``behavior.phase`` absent or ``backend``, DP04b-11)."""
-    if claim is None or not rule_claims({claim_id: claim}):
-        return False
-    phase = claim["behavior"].get("phase")
-    return not (isinstance(phase, str) and phase != SERVER_PHASE)
-
-
 # ---------------------------------------------------------------------------
 # the verdicts
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Judged:
-    """One valid verdict of the model on a declared claim, from the slice ``slice``."""
-
-    verdict: str
-    slice: str
-    rationale: str
-    facts: tuple[dict, ...]
+def _keep_scope(scope: dict, _judged: list[Judged]) -> dict:
+    """The scope of a declared claim judged by the code of a slice is the one it had: it was offered by its screens or its
+    endpoints, and nothing says who judged it but the summary and the facts (phase 6 adds the capabilities here)."""
+    return scope
 
 
 def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal | None:
-    """One revision of a declared claim from every verdict on it: ``refuted`` always wins (the rules of phase 6).
-
-    ``None`` when the revision would be equal to the last one (same ``status``, ``evidence``, ``refuted_by`` and
-    ``refutation``): a claim judged again with nothing new gets no new revision. A rationale is added to the refutation
-    only when it is not already one of its parts (the text between ``"; "``), and the conflict note is not repeated for
-    the same slices. With opposite verdicts, or a confirmation of a claim already refuted, ``refuted_by`` holds the facts
-    of both sides and the refutation says so.
-    """
-    refuting = [item for item in judged if item.verdict == "refuted"]
-    confirming = [item for item in judged if item.verdict == "confirmed"]
-    facts = list({fact["fact_id"]: fact for item in refuting + confirming for fact in item.facts}.values())
-    slices = sorted({item.slice for item in judged})
-    if refuting or claim["status"] == "refuted":
-        refuted_by = _unique(list(claim.get("refuted_by") or []) + [fact["fact_id"] for fact in facts])
-        old = (claim.get("refutation") or "") if claim["status"] == "refuted" else ""
-        parts = _MARKERS_RE.sub("", old).split("; ") if old else []
-        reasons = ([old] if old else []) + [r for r in _unique(item.rationale for item in refuting) if r not in parts]
-        text = "; ".join(reasons)
-        if confirming:
-            where = ", ".join(sorted({item.slice for item in confirming}))
-            note = f" [conflicting verdict: confirmed on {where}; refuted wins]"
-            if note not in old:
-                text += note
-        if claim["status"] == "confirmed":
-            text += " [previously confirmed]"
-        revised = revise(claim, status="refuted", refuted_by=refuted_by, refutation=text)
-    else:
-        evidence = list(claim["evidence"])
-        evidence += [fact["fact_id"] for fact in facts if fact["fact_id"] not in evidence]
-        revised = revise(claim, status="confirmed", evidence=evidence)
-    if all(revised.get(key) == claim.get(key) for key in ("status", "evidence", "refuted_by", "refutation")):
-        return None
-    summary = f"{claim['id']}: {revised['status']} by the code of {', '.join(slices)}"
-    return Proposal(claim["id"], "revise", revised, tuple(facts), summary)
+    """One revision of a declared claim from every verdict on it: ``bridge_capabilities.verdict_revision``, the function
+    of phase 6 (``refuted`` always wins, a claim judged again with nothing new gets no revision, the notes of the
+    refutation are written and read in one place), with the scope of the claim left alone and the summary naming the
+    slices (``Judged.capability`` is the slice, and so is ``Judged.tree``)."""
+    return bridge_capabilities.verdict_revision(claim, judged, scope_of=_keep_scope, judges="the code of")
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +154,7 @@ class _State:
         self.judged: dict[str, list[Judged]] = defaultdict(list)
 
     def reject(self, description: str, reason: str) -> None:
-        self.rejected.append((description, reason))
+        self.rejected.append((_clean(description), _clean(reason)))
 
     def slice_of(self, name: Any) -> dict | None:
         """The entry of ``args["slices"]`` named ``name``; ``None`` unless it is a string that was sent (untrusted input)."""
@@ -193,13 +162,7 @@ class _State:
 
     def facts(self, label: str, citations: Any, sent: set[str], confidence: float) -> list[dict] | None:
         """The valid facts, or ``None`` after rejecting ``label`` (the dropped citations are logged either way)."""
-        facts, reasons = _valid_facts(FRONTEND, citations, sent, self.sources, confidence)
-        if not facts:
-            self.reject(label, "no valid citation" + (f" ({'; '.join(reasons)})" if reasons else ""))
-            return None
-        for number, reason in enumerate(reasons, start=1):
-            self.reject(f"{label} (dropped citation {number})", reason)
-        return facts
+        return checked_facts(FRONTEND, label, citations, sent, self.sources, confidence, self.reject)
 
     def new_id(self, label: str, module: str) -> str | None:
         try:
@@ -238,6 +201,8 @@ class _State:
         parts = [_text(entry.get(key)) for key in ("given", "when", "then")]
         if statement is None or confidence is None or None in parts:
             return self.reject(label, REASON_RULE)
+        if not _encodable(statement, *parts):
+            return self.reject(label, REASON_TEXT)
         item = self.slice_of(entry.get("slice"))
         if item is None:
             return self.reject(label, f"slice not sent to the model: {_shown(entry.get('slice'))}")
@@ -261,7 +226,7 @@ class _State:
         }
         if group is not None:
             claim["conflict_group"] = group
-        claim["behavior"] = {**dict(zip(("given", "when", "then"), parts)), "phase": CLIENT_PHASE}
+        claim["behavior"] = {**dict(zip(("given", "when", "then"), parts)), "phase": FRONTEND.phase}
         self.created.append(Proposal(claim_id, "create", claim, tuple(facts), f"{claim_id}: client rule of {item['slice']}"))
         for member in joining:
             revised = revise(self.claims[member], conflict_group=group)
@@ -296,7 +261,7 @@ class _State:
             what = f"{label} (conflicts_with {_shown(member)})"
             if not isinstance(member, str) or member not in sent:
                 self.reject(what, REASON_NOT_SENT)
-            elif not _is_server_rule(self.claims.get(member), member):
+            elif not is_server_rule(self.claims.get(member)):
                 self.reject(what, REASON_NOT_LIVE)
             elif member not in members:
                 members.append(member)
@@ -329,6 +294,8 @@ class _State:
             return self.reject("<malformed state entry>", REASON_STATE)
         screen = screen.removeprefix("SC:")
         label = f"state {name} of {screen}"
+        if not _encodable(name, description):
+            return self.reject(label, REASON_TEXT)
         item = self.slice_of(entry.get("slice"))
         if item is None:
             return self.reject(label, f"slice not sent to the model: {_shown(entry.get('slice'))}")
@@ -373,11 +340,13 @@ class _State:
             return self.reject(label, "the claim is not a declared claim")
         if claim.get("status") not in JUDGED_STATUSES:
             return self.reject(label, f"the claim can no longer be judged (status {claim.get('status')})")
+        rationale = _text(entry.get("rationale")) or "see the cited code"
+        if not _encodable(rationale):
+            return self.reject(label, REASON_TEXT)
         facts = self.facts(label, entry.get("citations"), set(item.get("sources") or []), VERDICT_CONFIDENCE)
         if facts is None:
             return
-        rationale = _text(entry.get("rationale")) or "see the cited code"
-        self.judged[claim_id].append(Judged(verdict, slice_name, rationale, tuple(facts)))
+        self.judged[claim_id].append(Judged(verdict, slice_name, slice_name, rationale, tuple(facts)))
 
     def revisions(self) -> list[Proposal]:
         """The ``revise`` of the server rules that joined a group (by id), then of the declared claims judged (by id)."""
@@ -388,6 +357,22 @@ class _State:
 # ---------------------------------------------------------------------------
 # ingest
 # ---------------------------------------------------------------------------
+
+
+def _cost_args(args: dict, names: list[str]) -> dict:
+    """What ``log_cost`` reads of ``args.json``, as far as it is what ``prepare`` writes: the slices that the ingest took
+    (the same ones as ``_State``) and, for each, the estimates that are whole numbers."""
+    found = args.get("estimates")
+    estimates = found if isinstance(found, dict) else {}
+    kept = {}
+    for name in names:
+        item = estimates.get(name)
+        item = item if isinstance(item, dict) else {}
+        kept[name] = {
+            key: item[key] for key in ("tokens_in", "tokens_out")
+            if isinstance(item.get(key), int) and not isinstance(item.get(key), bool)
+        }
+    return {"slices": [{"slice": name} for name in names], "estimates": kept}
 
 
 def ingest(
@@ -440,5 +425,5 @@ def ingest(
         path, phase=FRONTEND.phase, proposals=state.created + revisions, claims_sha256=ledger_sha256(root),
         extra={"prompt_version": PROMPT_VERSION, "rejected": [list(item) for item in state.rejected]},
     )
-    log_cost(root, FRONTEND, args, document, clock)
+    log_cost(root, FRONTEND, _cost_args(args, list(state.slices)), document, clock)
     return IngestRun(path, len(state.created), len(revisions), state.rejected, len(rules) + len(states))

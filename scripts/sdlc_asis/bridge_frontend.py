@@ -22,7 +22,7 @@ says ``blocked``). ``prepare`` writes ``as-is/.work/frontend/args.json`` and one
 (``payload_path`` is absolute, ruling R53). The estimate is its own: one agent per slice, as phase 6 counts one per
 tree. The lines ``frontend-prepare`` prints are those of phase 3 (``summary_lines``): ``estimates`` carries the count.
 
-Four things keep the egress filter honest here (invariant 3), and each has a test:
+Five things keep the egress filter honest here (invariant 3), and each has a test:
 
 * The filter reads a value by the NAME of its key (``*_PASSWORD``, ``*_TOKEN``...). A constant of a handler written as
   ``{"name": "DB_PASSWORD", "value": "..."}`` would give it the next key, not the value: so the block shows the
@@ -41,6 +41,11 @@ Four things keep the egress filter honest here (invariant 3), and each has a tes
   (the last key). The ``id`` of a function ends in ``/<arity>``, which no key can end with. A limit that stays, with
   no leak: a constant whose string value holds one of the words, followed by another constant, still takes the name of
   that constant.
+* The conditions are redacted before ``build_payload`` sees the block, with ONE ``ValueNumbering`` for the block of a
+  slice (two different e-mail addresses in two conditions are ``‹EMAIL#1›`` and ``‹EMAIL#2›``). Two limits stay, with no
+  leak: ``egress-log.jsonl`` counts only what ``build_payload`` redacts, not what the conditions had already lost (a
+  table, an address), because ``build_payload`` takes no numbering and sees the text with the placeholders in it; and
+  the numbers of the block are its own, so a ``‹EMAIL#1›`` of the block and one of a source can be two different values.
 * The inventory calls an HTML page ``html``, which ``egress_embedded.EMBEDDED_LANGUAGES`` does not read: a table of data
   in its ``<script>`` would go out as it is. The payload gives the filter ``jsp`` for those files
   (``PAYLOAD_LANGUAGE``), the same markup with the same scripts. At ``ingest`` ``bridge_common.CitedSources`` reads the
@@ -90,7 +95,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AGENTS_PER_SLICE", "DECLARED_PROMPT", "FRONTEND", "IngestRun", "PROMPT_NAME", "PROMPT_VERSION", "PrepareRun", "Reach",
-    "declared_for", "ingest", "prepare", "server_rules", "summary_lines",
+    "declared_for", "ingest", "is_server_rule", "prepare", "server_rules", "summary_lines",
 ]
 
 PHASE = "frontend"
@@ -234,26 +239,36 @@ def _fact_module(fact: Any, module_of: Mapping[tuple[str, str], str]) -> tuple[s
     return (located[0], module) if located is not None and module is not None else None
 
 
+def is_server_rule(claim: Mapping[str, Any] | None) -> bool:
+    """Whether ``claim`` (the last revision of a claim of the ledger) is a rule of the server (DP04b-11): a
+    ``design-recovery`` claim with a string ``behavior.given`` that is not refuted (``capabilities.rule_claims``) and is
+    not the rule of another phase. A ``behavior.phase`` that is a string other than ``backend`` is the client's; a claim
+    with no ``phase``, or with one that is not a string, is the server's.
+
+    The one predicate of the phase: ``server_rules`` (what ``prepare`` sends to the model) and ``ingest`` (what it takes
+    as the member of a conflict group) both call it, so what is sent is what is accepted.
+    """
+    if not isinstance(claim, Mapping) or not rule_claims({"": claim}):
+        return False
+    phase = claim["behavior"].get("phase")
+    return not (isinstance(phase, str) and phase != SERVER_PHASE)
+
+
 def server_rules(
     claims: Mapping[str, dict], facts: Mapping[str, dict], module_of: Mapping[tuple[str, str], str],
     imported: set[tuple[str, str]],
 ) -> list[dict]:
     """The rules of the server the model reads next to the client (DP04b-13), by claim id.
 
-    A rule is a last-revision ``design-recovery`` claim with a string ``behavior.given`` that is not refuted
-    (``capabilities.rule_claims``) and is not the rule of another phase: a ``behavior.phase`` that is a string other
-    than ``backend`` is the client's (DP04b-11), while a claim with no ``phase`` is the server's. ``imported`` holds the
-    ``(repo, module)`` of the Java modules that the slice imports; a rule counts when one of its facts is anchored on a
-    file of one of them. ``module_of`` maps ``(repo, path)`` to the module of the inventory.
+    A rule is one that ``is_server_rule`` says. ``imported`` holds the ``(repo, module)`` of the Java modules that the
+    slice imports; a rule counts when one of its facts is anchored on a file of one of them. ``module_of`` maps
+    ``(repo, path)`` to the module of the inventory.
     """
-    found = []
-    for rule in rule_claims(claims):
-        phase = rule["behavior"].get("phase")
-        if isinstance(phase, str) and phase != SERVER_PHASE:
-            continue
-        if any(_fact_module(facts.get(fact_id), module_of) in imported for fact_id in rule.get("evidence") or []):
-            found.append(rule)
-    return found
+    return [
+        rule for rule in rule_claims(claims)
+        if is_server_rule(rule)
+        and any(_fact_module(facts.get(fact_id), module_of) in imported for fact_id in rule.get("evidence") or [])
+    ]
 
 
 def _imported_modules(
@@ -279,47 +294,52 @@ def _constants_map(constants: Any) -> Any:
     return {item["name"]: item.get("value") for item in constants if isinstance(item, dict) and "name" in item}
 
 
-def _redacted_conditions(conditions: Any) -> Any:
+def _redacted_conditions(conditions: Any, numbering: ValueNumbering) -> Any:
     """The ``conditions`` of a function with the ``text`` of each one through the embedded-data limit, as the code of the
     page goes: a table of data written in an ``if`` becomes ``‹VALUES›``. Anything else is returned as it is."""
     if not isinstance(conditions, list):
         return conditions
     return [
-        {**item, "text": redact(item["text"], language=CONDITION_LANGUAGE).text}
+        {**item, "text": redact(item["text"], language=CONDITION_LANGUAGE, numbering=numbering).text}
         if isinstance(item, dict) and isinstance(item.get("text"), str) else item
         for item in conditions
     ]
 
 
-def _context_function(function: Mapping[str, Any]) -> dict:
+def _context_function(function: Mapping[str, Any], numbering: ValueNumbering) -> dict:
     """A function of an entry (the handler or one it calls) as the block shows it: no ``path`` (it is in the ``id``),
     the ``constants`` as a map name -> value and the text of each condition redacted."""
     shown = {key: value for key, value in function.items() if key != "path"}
     if "constants" in shown:
         shown["constants"] = _constants_map(shown["constants"])
     if "conditions" in shown:
-        shown["conditions"] = _redacted_conditions(shown["conditions"])
+        shown["conditions"] = _redacted_conditions(shown["conditions"], numbering)
     return shown
 
 
-def _context_form(form: dict) -> dict:
+def _context_form(form: dict, numbering: ValueNumbering | None = None) -> dict:
     """An entry of ``validation-rules.json`` as the context block of the payload shows it. The entry of the file is not
     changed. See the module docstring for why of each of the three:
 
     * ``screen`` and ``form`` become one string, ``<screen>#<form>``, under ``screen``, the last of the sorted keys (so
       a form named ``secretForm`` is not followed by a comma and a key);
     * the handler and each function it calls lose their ``path`` (``name`` is then their last key), their ``constants``
-      become a map name -> value and the ``text`` of each of their conditions goes through the embedded-data limit;
+      become a map name -> value and the ``text`` of each of their conditions goes through the embedded-data limit, all
+      the conditions of the block with ONE ``numbering`` (two different values are two placeholders; without one, the
+      numbering is the one of this entry);
     * an entry with no handler goes as it is.
     """
+    numbering = numbering if numbering is not None else ValueNumbering()
     shown = dict(form)
     if isinstance(form.get("screen"), str) and isinstance(form.get("form"), str):
         shown["screen"] = f"{form['screen']}#{shown.pop('form')}"
     handler = form.get("handler")
     if isinstance(handler, dict):
-        function = _context_function(handler)
+        function = _context_function(handler, numbering)
         if isinstance(handler.get("calls"), list):
-            function["calls"] = [_context_function(call) if isinstance(call, dict) else call for call in handler["calls"]]
+            function["calls"] = [
+                _context_function(call, numbering) if isinstance(call, dict) else call for call in handler["calls"]
+            ]
         shown["handler"] = function
     return shown
 
@@ -447,7 +467,8 @@ def _slice_sources(
     consumed = frozenset().union(
         *(project.consumes.get((row["repo"], row["path"]), frozenset()) for row in rows)
     )
-    shown = json_bytes({"forms": [_context_form(form) for form in forms]}).decode("utf-8")
+    numbering = ValueNumbering()  # one for the conditions of the whole block of the slice
+    shown = json_bytes({"forms": [_context_form(form, numbering) for form in forms]}).decode("utf-8")
     sources = [
         PayloadSource(f"{VALIDATION_PATH}#{name}", shown, "doc", CONTEXT_LANGUAGE),
         PayloadSource(RULES_SOURCE, _rules_text(rules), "doc", None),

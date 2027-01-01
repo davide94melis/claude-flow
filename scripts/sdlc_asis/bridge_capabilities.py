@@ -435,9 +435,32 @@ def _unique(items: Iterable[Any]) -> list[Any]:
     return list(dict.fromkeys(items))
 
 
+def checked_facts(
+    bridge: PhaseBridge, label: str, citations: Any, sent: set[str], sources: CitedSources, confidence: float,
+    reject: Callable[[str, str], None],
+) -> list[dict] | None:
+    """The valid facts of the citations of the entry ``label`` of a result, or ``None`` after rejecting the entry.
+
+    A citation that is not valid is reported with ``reject`` as ``<label> (dropped citation N)`` and the entry keeps the
+    others; with none valid the entry is rejected with ``no valid citation`` and the reason of each. One function for
+    phase 6 and phase 4 (``bridge_frontend_ingest``), so that the lines of the report read the same.
+    """
+    facts, reasons = _valid_facts(bridge, citations, sent, sources, confidence)
+    if not facts:
+        reject(label, "no valid citation" + (f" ({'; '.join(reasons)})" if reasons else ""))
+        return None
+    for number, reason in enumerate(reasons, start=1):
+        reject(f"{label} (dropped citation {number})", reason)
+    return facts
+
+
 @dataclass(frozen=True)
 class Judged:
-    """One valid verdict of the model on a declared claim, from the capability ``capability`` of the tree ``tree``."""
+    """One valid verdict of the model on a declared claim, from the capability ``capability`` of the tree ``tree``.
+
+    ``capability`` is the label of whoever judged: the capability here, and the slice in phase 4, that calls
+    ``verdict_revision`` too (``bridge_frontend_ingest``) with the slice as ``capability`` and as ``tree``.
+    """
 
     verdict: str
     capability: str
@@ -449,7 +472,22 @@ class Judged:
 _MARKERS_RE = re.compile(r" \[(?:conflicting verdict: [^\]]*|previously confirmed)\]")
 
 
-def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal | None:
+def _judges(judged: list[Judged]) -> list[str]:
+    """The labels of whoever judged, once each, in a fixed order: by capability number, then by name (a label that is not
+    a capability id, as the slice of phase 4, has no number)."""
+    return sorted({j.capability for j in judged}, key=lambda cap: (parse_cap_id(cap) or (0, 0), cap))
+
+
+def capability_scope(scope: dict, judged: list[Judged]) -> dict:
+    """The scope of a verdict revision of phase 6 (DP04d-11): the labels the claim has, then the capabilities that judged."""
+    labels = list(scope.get("capabilities") or [])
+    return {**scope, "capabilities": labels + [c for c in _judges(judged) if c not in labels]}
+
+
+def verdict_revision(
+    claim: dict, judged: list[Judged], *, scope_of: Callable[[dict, list[Judged]], dict] = capability_scope,
+    judges: str = "the capabilities of",
+) -> Proposal | None:
     """One revision of a declared claim from every verdict on it (DP04d-11): ``refuted`` always wins.
 
     ``None`` when the revision would be equal to the last one (same ``status``, ``scope``, ``evidence``, ``refuted_by``
@@ -457,16 +495,19 @@ def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal | None:
     refutation only when it is not already one of its parts (the text between ``"; "``), and the conflict note is not
     repeated for the same capabilities.
 
-    The capabilities that judged it are appended to ``scope.capabilities`` after the labels. With opposite verdicts, or a
-    confirmation of a claim already refuted, ``refuted_by`` holds the facts of both sides and the refutation says so.
+    The capabilities that judged it are appended to ``scope.capabilities`` after the labels (``scope_of``, which gets the
+    scope of the claim and the verdicts and returns the new scope; phase 4 passes a function that leaves it alone, and a
+    claim with no scope does not get an empty one). ``judges`` is how the summary names them. With opposite verdicts, or
+    a confirmation of a claim already refuted, ``refuted_by`` holds the facts of both sides and the refutation says so.
+    The text of the refutation (the notes ``[conflicting verdict: ...]`` and ``[previously confirmed]``) is written
+    here and read back by ``_MARKERS_RE`` here: the one place, for every phase that judges a declared claim.
     """
     refuting = [j for j in judged if j.verdict == "refuted"]
     confirming = [j for j in judged if j.verdict == "confirmed"]
     facts = list({f["fact_id"]: f for j in refuting + confirming for f in j.facts}.values())
-    scope = dict(claim.get("scope") or {})
-    labels = list(scope.get("capabilities") or [])
-    caps = sorted({j.capability for j in judged}, key=lambda cap: parse_cap_id(cap) or (0, 0))
-    scope["capabilities"] = labels + [c for c in caps if c not in labels]
+    scope = scope_of(dict(claim.get("scope") or {}), judged)
+    caps = _judges(judged)
+    keep = {"scope": scope} if "scope" in claim or scope else {}
     if refuting or claim["status"] == "refuted":
         refuted_by = _unique(list(claim.get("refuted_by") or []) + [f["fact_id"] for f in facts])
         old = (claim.get("refutation") or "") if claim["status"] == "refuted" else ""
@@ -479,15 +520,15 @@ def verdict_revision(claim: dict, judged: list[Judged]) -> Proposal | None:
                 text += note
         if claim["status"] == "confirmed":
             text += " [previously confirmed]"
-        revised = revise(claim, status="refuted", scope=scope, refuted_by=refuted_by, refutation=text)
+        revised = revise(claim, status="refuted", **keep, refuted_by=refuted_by, refutation=text)
     else:
         evidence = list(claim["evidence"])
         evidence += [f["fact_id"] for f in facts if f["fact_id"] not in evidence]
-        revised = revise(claim, status="confirmed", scope=scope, evidence=evidence)
+        revised = revise(claim, status="confirmed", **keep, evidence=evidence)
     fields = ("status", "scope", "evidence", "refuted_by", "refutation")
     if all(revised.get(f) == claim.get(f) for f in fields):
         return None
-    summary = f"{claim['id']}: {revised['status']} by the capabilities of {', '.join(caps)}"
+    summary = f"{claim['id']}: {revised['status']} by {judges} {', '.join(caps)}"
     return Proposal(claim["id"], "revise", revised, tuple(facts), summary)
 
 
@@ -512,13 +553,7 @@ class _State:
 
     def facts(self, label: str, citations: Any, sent: set[str], confidence: float) -> list[dict] | None:
         """The valid facts, or ``None`` after rejecting ``label`` (the dropped citations are logged either way)."""
-        facts, reasons = _valid_facts(CAPABILITIES, citations, sent, self.sources, confidence)
-        if not facts:
-            self.reject(label, "no valid citation" + (f" ({'; '.join(reasons)})" if reasons else ""))
-            return None
-        for number, reason in enumerate(reasons, start=1):
-            self.reject(f"{label} (dropped citation {number})", reason)
-        return facts
+        return checked_facts(CAPABILITIES, label, citations, sent, self.sources, confidence, self.reject)
 
     def name(self, entry: Any) -> None:
         entry = entry if isinstance(entry, dict) else {}
