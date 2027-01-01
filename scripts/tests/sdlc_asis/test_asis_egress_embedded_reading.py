@@ -128,17 +128,30 @@ def test_a_configuration_map_or_a_small_map_of_records_is_kept(text):
     _assert_intact(text, "json")
 
 
-@pytest.mark.parametrize("number", ["1.5e3", "1e-3", "2E+4", "0x1F", "0XfF", ".5", "-.5e2", "1_000L", "3.0f", "1.2.3"])
+@pytest.mark.parametrize(
+    "number",
+    [
+        "1.5e3", "1e-3", "2E+4", "0x1F", "0XfF", ".5", "-.5e2", "1_000L", "3.0f", "1.2.3",
+        "0b101", "0B11", "0b1_0", "0b101L", "0o17", "0O7", "-0b11", "0o1_7n",  # binary and octal forms (R04a-113)
+        "NaN", "Infinity", "-Infinity", "+Infinity",  # the numeric constants of JavaScript, bare
+    ],
+)
 def test_a_table_may_hold_numbers_with_an_exponent_a_hex_form_or_a_leading_dot(number):
     text = 'double[][] T = {{"Mario",1},{"Luigi",%s},{"Anna",2}};\n' % number
     spans = embedded_spans(text, "java")
     assert len(spans) == 1 and text[spans[0][0]:spans[0][1]].startswith("{{")
 
 
-@pytest.mark.parametrize("word", ["1.5e+", "e3", "x1F", "1 2", "1..e-", "0x-1"])
+@pytest.mark.parametrize("word", ["1.5e+", "e3", "x1F", "1 2", "1..e-", "0x-1", "0b2", "0o8", "0b1.1", "NaNa", "nan", "infinity", "Inf"])
 def test_a_word_that_is_not_a_number_does_not_make_a_row_of_literals(word):
     text = 'double[][] T = {{"Mario",1},{"Luigi",%s},{"Anna",2}};\n' % word
     assert embedded_spans(text, "java") == [], word
+
+
+def test_a_row_of_a_javascript_table_may_hold_nan_or_infinity():
+    text = 'const T = [["Mario Rossi", 1], ["Luigi Bianchi", NaN], ["Anna Verdi", -Infinity]];\n'
+    spans = embedded_spans(text, "javascript")
+    assert len(spans) == 1 and text[spans[0][0]:spans[0][1]].startswith('[["Mario')
 
 
 def test_a_properties_comment_may_be_indented():
@@ -178,11 +191,17 @@ def test_the_spans_given_back_are_a_copy_nobody_can_corrupt():
 
 
 def test_the_cache_is_small():
+    size = egress_embedded._read.cache_info().maxsize
+    assert size is not None and size <= 8
+    texts = [_SEED + "// %d\n" % number for number in range(size + 1)]  # one more than the cache holds
+    for text in texts:
+        embedded_spans(text, "java")
     info = egress_embedded._read.cache_info()
-    assert info.maxsize is not None and info.maxsize <= 8
-    for number in range(20):
-        embedded_spans(_SEED + "// %d\n" % number, "java")
-    assert egress_embedded._read.cache_info().currsize <= info.maxsize
+    assert (info.misses, info.hits, info.currsize) == (size + 1, 0, size)
+    embedded_spans(texts[-1], "java")  # the newest is still remembered...
+    assert egress_embedded._read.cache_info().hits == 1
+    embedded_spans(texts[0], "java")  # ...and the oldest was evicted by the one that did not fit: read again
+    assert egress_embedded._read.cache_info().misses == size + 2
 
 
 def test_a_payload_reads_each_text_at_most_twice(tmp_path, monkeypatch):
@@ -263,6 +282,53 @@ def test_the_quick_look_never_hides_a_span_that_the_full_reading_finds(language)
     assert found > total // 20, (found, total)  # the fuzz must find spans, or it proves nothing
 
 
+_PLAIN_LITERALS = (  # a literal that opens with ONE quote must end at its line, whatever follows (R04a-113)
+    'a = "x\ny,1\nz,2";\n',
+    "a = 'x\ny,1\nz,2';\n",
+    'a = @"x\ny,1\nz,2";\n',  # a C# verbatim string
+    'a = $"x\ny,1\nz,2";\n',
+    'a = "x\\\ny,1\\\nz,2";\n',  # a backslash at the end of the line
+    'a = "x\r\ny,1\r\nz,2";\r\n',
+    'a = "x\ny,1\nz,2\n',  # not closed
+    "a = 'x\\\ny' + \"z\n\";\n",
+)
+
+
+@pytest.mark.parametrize("language", ["java", "javascript", "typescript", "csharp", "jsp", "json"])
+def test_the_quick_look_relies_on_a_lexer_that_never_breaks_a_plain_literal_across_lines(language):
+    """``_may_hold_data`` looks for real line breaks only in a text block and a template: the lexer must keep that true.
+
+    If this fails, a literal that opens with one quote (a C# verbatim ``@"..."``, say) now spans lines: add its opener to
+    ``_MULTILINE_LITERALS`` in ``egress_embedded`` before changing this test.
+    """
+    from sdlc_asis.lexing import literal_spans
+
+    for text in _PLAIN_LITERALS:
+        for start, end in literal_spans(text, "javascript" if language == "json" else language):
+            literal = text[start:end]
+            if "\n" in literal:
+                assert literal.startswith(egress_embedded._MULTILINE_LITERALS), (language, text, literal)
+    # the two literals that DO hold real line breaks are the ones the quick look knows about
+    assert literal_spans('a = """\nx,1\ny,2\n""";\n', "java") == [(4, 19)]
+    assert literal_spans("a = `x\ny`;\n", "javascript") == [(4, 9)]
+
+
+_TSCONFIG = '{\n  "compilerOptions": {"target": "es2015", "strict": true},\n  "include": ["src/**/*", "test/**/*"],\n  "exclude": ["node_modules", "dist"]\n}\n'
+_ESLINTRC = '{\n  "rules": {"quotes": ["error", "single"], "semi": ["error", "always"], "indent": ["error", 2]}\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "start", "end"),
+    [
+        (_TSCONFIG, 0, _TSCONFIG.rindex("}") + 1),
+        (_ESLINTRC, _ESLINTRC.index('{"quotes"'), _ESLINTRC.index("}\n}") + 1),
+    ],
+)
+def test_a_tsconfig_or_an_eslintrc_is_reduced_whole_an_accepted_cost(text, start, end):
+    # keyed groups of literals are rows (see the known limits): not personal data, but the same shape; the safe direction
+    assert embedded_spans(text, "json") == [(start, end)]
+
+
 def test_a_text_that_cannot_hold_a_span_is_not_read(monkeypatch):
     monkeypatch.setattr(egress_embedded._Reader, "read", lambda *args: pytest.fail("the reader ran"))
     for text in (
@@ -293,7 +359,7 @@ def test_the_known_limits_are_listed_once_in_the_embedded_module_and_egress_poin
     for phrase in (
         "@CsvSource", "sb.append", "concatenated", "Python", "Kotlin", "Go", "PHP", "calls", "enum", "identifier",
         "deeper than 4", "JSON written inside a string", "as T", "jagged", "Object.freeze", "two rows", "fewer than 5",
-        "package.json", "i18n", "rule C",
+        "package.json", "i18n", "rule C", "tsconfig.json", ".eslintrc",
     ):
         assert phrase in doc, phrase
     egress_doc = egress.__doc__ or ""

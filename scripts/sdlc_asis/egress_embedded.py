@@ -17,7 +17,7 @@ and then its redacted form, and the second layer of ``build_payload`` reads the 
 masked text, in C, skips the reading of a text that cannot hold a span (most of them).
 
 * **A, a table of rows:** a *literal group* is a group whose leaves are only literals (strings, numbers, ``null``,
-  ``true``, ``false``), alone, as ``key: literal`` pairs (a JSON object or a JavaScript one) or inside groups that are
+  ``true``, ``false``), alone, as ``key: literal`` pairs (a JSON object or a JavaScript one; ``NaN`` and ``Infinity`` are numbers, ``0b`` and ``0o`` too) or inside groups that are
   literal groups themselves, at most ``_MAX_ROW_HEIGHT`` levels deep (``{"name": "Mario", "address": {"city": "Roma"},
   "tags": ["a", "b"]}``). A *row* is a literal group of at least 2 elements, as a child or as the value of a key (a map from
   an id or a name to a record or a list: ``{101: {name: 'Mario Rossi', city: 'Roma'}, ...}``); rows may differ in length. A group
@@ -55,7 +55,9 @@ read (Python, Kotlin, Go, PHP: only the PII and secret detectors apply to it); a
 (``"Mario,Rossi\\n" + "Luigi,Bianchi\\n"``) or with one ``sb.append`` per row; an ``@CsvSource`` of single-word rows, which is a
 flat list of single words. Accepted costs, all in the safe direction: rule C also reduces 3 lines of prose or SQL with one comma
 each (``FROM customer c, orders o``); rules A and B also reduce non-personal fixtures with the same shape (an array of 3 route
-objects, the ``scripts`` of a ``package.json``, a flat i18n object of 5 sentences, an environment map whose values have spaces).
+objects, the ``scripts`` of a ``package.json``, a flat i18n object of 5 sentences, an environment map whose values have spaces,
+a ``tsconfig.json`` or an ``.eslintrc`` whose keys point to lists, reduced whole by the rule of the keyed groups: a map from a
+name to a list is a table).
 """
 from __future__ import annotations
 
@@ -84,12 +86,13 @@ _MEMO_LENGTH = 64
 # The quick look at the masked text (see `_may_hold_data`): each one is a NECESSARY condition of a span.
 _HOLDS_A_GROUP = re.compile(r"[\[{(][^\[\]{}()]*[\[{(]")  # an opener, then the first bracket is an opener: a group in a group
 _HOLDS_FIVE_ITEMS = re.compile(r"[\[{(](?:[^\[\]{}(),]*,){4}")  # four commas, no bracket between: 5 items in a group of no group
-_MULTILINE_LITERALS = ('"""', "`")  # a text block or a template: the only literals that hold real line breaks
+_MULTILINE_LITERALS = ('"""', "`")  # a text block or a template: the only literals the lexer lets hold real line breaks
 
 _PUNCTUATION = re.compile(r"[\[\]{}(),:]")
 _OPENER_OF = {"}": "{", "]": "[", ")": "("}
 _BARE_LITERAL = re.compile(
-    r"[+-]?(?:0[xX][0-9A-Fa-f_]+|\.?[0-9][0-9._]*(?:[eE][+-]?[0-9]+)?)[A-Za-z]?|null|true|false|undefined"
+    r"[+-]?(?:0[xX][0-9A-Fa-f_]+|0[bB][01_]+|0[oO][0-7_]+|\.?[0-9][0-9._]*(?:[eE][+-]?[0-9]+)?)[A-Za-z]?"
+    r"|[+-]?(?:NaN|Infinity)|null|true|false|undefined"
 )
 _KEY = re.compile(r"[A-Za-z_$][\w$]*")
 _WHITESPACE = re.compile(r"\s")
@@ -223,7 +226,10 @@ class _Frame:
             self.lit_ok = False
 
     def literal_group(self) -> _Group | None:
-        """``(elements, has a datum, height)`` if the group holds literals only, alone or in literal groups."""
+        """``(elements, has a datum, height, thin)`` if the group holds literals only, alone or in literal groups.
+
+        ``thin`` is 0, or 1 for a group of ONE ``key: literal`` pair, or 2 if that value is a string with a space (see ``_Group``).
+        """
         if self.lit_ok and not self.bad and self.height < _MAX_ROW_HEIGHT:
             one_pair = self.items == 1 and self.literal_pairs == 1
             return self.items, self.lit_datum, self.height + 1, 0 if not one_pair else 2 if self.spaced_count else 1
@@ -412,6 +418,10 @@ def _may_hold_data(text: str, masked: str) -> bool:
     table or a row of one pair needs a group that holds a group; a flat list needs 4 commas in a group with no bracket in
     it; a CSV needs 2 line breaks in one literal, and the ``\\n`` escapes inside literals and comments are the difference of
     the counts in the text and in the masked text (a literal holds real line breaks only if it is a text block or a template).
+
+    The CSV leg is sound only while the lexer never puts a real line break in a plain literal (``lexing.py``: a ``"..."`` or
+    ``'.'`` literal ends at its line, an unclosed one too). A change that lets a literal span lines (C# verbatim ``@"..."``)
+    must add its opener to ``_MULTILINE_LITERALS``: a test pins the lexer side.
     """
     if _HOLDS_A_GROUP.search(masked) or _HOLDS_FIVE_ITEMS.search(masked):
         return True

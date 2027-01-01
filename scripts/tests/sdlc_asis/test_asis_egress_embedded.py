@@ -643,11 +643,20 @@ def test_a_long_table_is_read_once():
 
 
 def _best_of(function, text: str, rounds: int = 3) -> float:
+    """The best time of ``rounds`` COLD readings of ``text``.
+
+    ``egress_embedded._read`` remembers the last texts: a second round on the same text is a cache hit that costs about
+    nothing, so the best of the rounds would be that hit and a ratio of two such times would assert nothing (R04a-113).
+    The cache is emptied before each round, and the round is checked to have been a miss: one reading, no hit.
+    """
     best = float("inf")
     for _ in range(rounds):
+        egress_embedded._read.cache_clear()
         started = time.perf_counter()
         function(text)
         best = min(best, time.perf_counter() - started)
+        info = egress_embedded._read.cache_info()
+        assert (info.misses, info.hits) == (1, 0), info
     return best
 
 
@@ -663,7 +672,7 @@ _RATIO_SHAPES = {
 @pytest.mark.parametrize("name", list(_RATIO_SHAPES))
 @pytest.mark.parametrize("language", ["java", "javascript"])
 def test_four_times_the_hostile_input_costs_less_than_eight_times(name, language):
-    # R04a-105: a ratio, not an absolute bound; a quadratic reading would give about 16
+    # R04a-105: a ratio, not an absolute bound; a quadratic reading would give about 16 (cold readings: see `_best_of`)
     shape = _RATIO_SHAPES[name]
 
     def read(text: str) -> None:
