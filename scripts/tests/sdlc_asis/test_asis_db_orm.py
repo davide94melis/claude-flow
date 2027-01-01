@@ -544,3 +544,52 @@ def test_many_blocks_with_the_same_names_in_one_method_take_linear_time() -> Non
 
     small, large = timed(500), timed(2000)
     assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.2f}s, {large:.2f}s)"
+
+
+# --- fix round 2 (R04a-116): dotted chains and nested setters in linear time, generic calls in the argument count ----------
+
+
+def test_a_long_dotted_chain_of_names_in_a_method_takes_linear_time() -> None:
+    def build(size: int) -> dict[str, str]:
+        body = "        " + "a . " * size + "\n" + '        c.setRagSoc(rs.getString("RAG_SOC"));'
+        return {"app/CliDao.java": dao(body), "app/Cli.java": BEAN}
+
+    ratio = _x4_ratio(build, count=1500)
+    assert ratio < 8, f"x4 gave x{ratio:.1f}"
+
+
+def test_many_declarations_with_no_semicolon_between_them_take_linear_time() -> None:
+    def build(size: int) -> dict[str, str]:
+        body = "        " + "a b = " * size + "\n" + '        c.setRagSoc(rs.getString("RAG_SOC"));'
+        return {"app/CliDao.java": dao(body), "app/Cli.java": BEAN}
+
+    ratio = _x4_ratio(build, count=6000)
+    assert ratio < 8, f"x4 gave x{ratio:.1f}"
+
+
+def test_setters_nested_in_setters_take_linear_time() -> None:
+    def build(size: int) -> dict[str, str]:
+        body = "        " + "c.setRagSoc(" * size + 'rs.getString("RAG_SOC")' + ")" * size + ";"
+        return {"app/CliDao.java": dao(body), "app/Cli.java": BEAN}
+
+    ratio = _x4_ratio(build, count=500)
+    assert ratio < 8, f"x4 gave x{ratio:.1f}"
+
+
+def test_a_generic_method_call_in_the_argument_of_a_setter_is_still_one_argument() -> None:
+    body = (
+        '        c.setRagSoc(Util.<String, String>conv(rs.getString("RAG_SOC")));\n'
+        '        c.setCap(Util.< Map<String, List<String>>, Integer >conv(rs.getString("CAP")));\n'
+        '        c.setTipoPag(a > b ? rs.getString("TIPO_PAG") : x -> y);'  # a `>` that closes nothing is an operator
+    )
+    assert sorted(m.code_field for m in resultset(body).mappings) == ["cap", "ragSoc", "tipoPag"]
+    two = '        c.setRagSoc(Util.<String>conv("x"), rs.getString("RAG_SOC"));\n        c.setCap(a < b, rs.getString("CAP"));'
+    assert resultset(two).mappings == []  # two arguments, whatever the generic call or the comparison in the first
+
+
+def test_limit_a_setter_with_a_very_long_argument_is_not_read() -> None:
+    def setter(pad: int) -> str:
+        return '        c.setRagSoc(rs.getString("RAG_SOC") + "' + "x" * pad + '");'
+
+    assert keys(resultset(setter(1500))) == [("CLIENTI", "RAG_SOC", "app.Cli", "ragSoc", "same")]
+    assert resultset(setter(2500)).mappings == []  # the argument holds more than 2000 characters

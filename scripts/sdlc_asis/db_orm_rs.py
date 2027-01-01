@@ -19,7 +19,12 @@ Known limits (each is pinned by a test): the literal is the column name, the ``S
 the name of another column of the schema (``SELECT RAG_SOC AS NOTE`` .. ``getString("NOTE")``) gives that column, a ``different``
 row that is false; the receiver of the getter is not checked to be a ``ResultSet`` (``json.getString("RAG_SOC")`` maps when the
 key is a column); a receiver declared by an enhanced ``for`` (``for (Cli d : list)``), a field, ``this`` or a call is not
-read; a bean setter with two arguments is not read.
+read; a bean setter with two arguments is not read. The reads are bounded so that the time stays linear in the size of the
+file, and what is beyond a bound is not read, in silence: the generic arguments of a local of more than 200 characters
+(``Holder<..>``) leave the receiver untyped; a qualified type of more than 21 names is not a type; a setter whose argument holds
+more than 2000 characters is not read (it bounds the cost of setters nested in setters: ``c.setX(c.setX(..))``). In the
+argument count a ``<`` opens a bracket only after a ``.`` (the generic call ``Util.<A, B>conv(..)``) or inside one: a
+comparison with a comma is still two arguments.
 """
 from __future__ import annotations
 
@@ -45,14 +50,16 @@ _GETTER = re.compile(rf"(?<![\w$.]){_NAME}\s*\.\s*get(?:{_JDBC})(?![\w$])\s*\(")
 _LITERAL = re.compile(r'\s*(?P<quote>")(?P<column>[A-Za-z_][\w$#]*)"\s*\)')  # read in the text: the masked one blanks it
 _NOT_TYPES = r"(?:return|throw|else|new|case|yield|assert|do|goto|package|import)"
 _LOCAL = re.compile(
-    rf"(?<![\w$.])(?!{_NOT_TYPES}(?![\w$]))(?P<type>{_NAME}(?:\s*\.\s*{_NAME})*)(?:\s*<[\w$.,\s?\[\]<>&@]{{0,200}}>)?(?:\s*\[\s*\])*"
+    rf"(?<![\w$.])(?!{_NOT_TYPES}(?![\w$]))(?P<type>{_NAME}(?:\s*\.\s*{_NAME}){{0,20}})(?:\s*<[\w$.,\s?\[\]<>&@]{{0,200}}>)?(?:\s*\[\s*\])*"
     rf"\s+(?P<name>{_NAME})\s*=(?!=)"
 )
 _VAR_INIT = re.compile(rf"\s*new\s+(?P<type>{_NAME}(?:\s*\.\s*{_NAME})*)")
 _ASSIGN = re.compile(rf"(?<![\w$.])(?P<name>{_NAME})\s*=(?!=)")
 _WORD = re.compile(rf"(?<![\w$.]){_NAME}")
+_SEMICOLON = re.compile(";")
 _TYPE_ARGUMENTS = re.compile(r"<[^<>]*>")
-_BRACKETS = re.compile(r"[()\[\]{},]")
+_BRACKETS = re.compile(r"[()\[\]{},>]|(?P<generic>\.\s*<)|<")
+_MAX_ARGUMENT = 2000  # characters between the parentheses of a setter: the reads of one setter cost this much at most
 
 
 def _bare_type(text: str) -> str:
@@ -116,16 +123,28 @@ class _Locals:
 
 
 def _one_argument(masked: str, start: int, end: int) -> bool:
-    """Whether ``masked[start:end]`` (inside the parentheses of a call) has no comma at its top level."""
-    depth = 0
+    """Whether ``masked[start:end]`` (inside the parentheses of a call) has no comma at its top level. A ``<`` opens a bracket
+    after a ``.`` (the type arguments of a generic call, ``Util.<A, B>conv(..)``) or inside one; any other ``<`` and a ``>``
+    that closes none are operators."""
+    stack: list[str] = []
     for mark in _BRACKETS.finditer(masked, start, end):
-        if mark.group() == ",":
-            if depth == 0:
+        kind = mark.group()[-1]
+        if kind == ",":
+            if not stack:
                 return False
-        elif mark.group() in "([{":
-            depth += 1
+        elif kind in "([{":
+            stack.append(kind)
+        elif kind == "<":
+            if mark.group("generic") or (stack and stack[-1] == "<"):
+                stack.append(kind)
+        elif kind == ">":
+            if stack and stack[-1] == "<":
+                stack.pop()
         else:
-            depth -= 1
+            while stack and stack[-1] == "<":  # type arguments that were never closed
+                stack.pop()
+            if stack:
+                stack.pop()
     return True
 
 
@@ -162,6 +181,7 @@ class _Reader:
         assigned: dict[str, list[int]] = defaultdict(list)
         for assignment in _ASSIGN.finditer(masked, start, end):
             assigned[assignment.group("name")].append(assignment.start())
+        semicolons = [mark.start() for mark in _SEMICOLON.finditer(masked, start, end)]
         for local in _LOCAL.finditer(masked, start, end):
             name, kind = local.group("name"), local.group("type")
             if kind == "var":
@@ -169,11 +189,12 @@ class _Reader:
                 kind = init.group("type") if init is not None else ""
             if kind:
                 found.declare(name, local.start(), re.sub(r"\s+", "", kind))
-            semicolon = masked.find(";", local.end(), end)
-            inside = getters[bisect_left(starts, local.end()) : bisect_left(starts, semicolon if semicolon >= 0 else end)]
+            following = bisect_left(semicolons, local.end())  # the end of the statement, not a scan of the text for it
+            semicolon = semicolons[following] if following < len(semicolons) else end
+            inside = getters[bisect_left(starts, local.end()) : bisect_left(starts, semicolon)]
             if len(inside) == 1:
-                later = assigned[name][bisect_right(assigned[name], local.end()) :]
-                found.carry(name, local.end(), later[0] if later else end, (inside[0][2], inside[0][3]))
+                later = bisect_right(assigned[name], local.end())
+                found.carry(name, local.end(), assigned[name][later] if later < len(assigned[name]) else end, (inside[0][2], inside[0][3]))
         return found
 
     def _method(self, method: JavaMethod) -> list[ColumnMapping]:
@@ -188,7 +209,7 @@ class _Reader:
         found: list[ColumnMapping] = []
         for setter in _SETTER.finditer(self.file.masked, start, end):
             close = self.closers.get(setter.end() - 1)
-            if close is None or close >= end:
+            if close is None or close >= end or close - setter.end() > _MAX_ARGUMENT:
                 continue
             literal = self._single_source(setter, close, getters, starts, scope)
             if literal is None or not _one_argument(self.file.masked, setter.end(), close):

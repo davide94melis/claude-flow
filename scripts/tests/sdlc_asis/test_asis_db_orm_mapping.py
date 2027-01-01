@@ -5,7 +5,9 @@ The fixtures (a schema, a DAO, an entity, an ``hbm.xml``) are in ``orm_data.py``
 """
 from __future__ import annotations
 
+import contextlib
 import socket
+import threading
 import time
 import xml.sax
 
@@ -446,22 +448,54 @@ def test_the_xml_reader_does_not_depend_on_the_parser_list_of_the_environment(mo
     assert hbm().entities == {"app.Cli": "CLIENTI", "app.Ord": "ORDINI"}
 
 
-def test_an_hbm_never_connects_for_a_dtd_or_an_entity() -> None:
-    root = '<hibernate-mapping><class name="a.B" table="ordini"/>%s</hibernate-mapping>'
+@contextlib.contextmanager
+def _closing_server():
+    """A local server that accepts every connection, closes it at once and counts it (a list that grows): a reader that
+    connects fails the read at once and is counted, it does not wait for an answer for ever."""
+    connections: list[str] = []
+    stop = threading.Event()
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen(5)
-        server.settimeout(0.5)
-        url = f"http://127.0.0.1:{server.getsockname()[1]}/x.dtd"
+        server.settimeout(0.05)
+
+        def serve() -> None:
+            while True:
+                try:
+                    client, _ = server.accept()
+                except TimeoutError:
+                    if stop.is_set():  # the backlog is empty and the test has done
+                        return
+                    continue
+                connections.append("connected")
+                client.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.getsockname()[1]}/x.dtd", connections
+        finally:
+            stop.set()
+            thread.join(5)
+        assert not thread.is_alive()
+
+
+def test_an_hbm_never_connects_for_a_dtd_or_an_entity() -> None:
+    root = '<hibernate-mapping><class name="a.B" table="ordini"/>%s</hibernate-mapping>'
+    failure = None
+    with _closing_server() as (url, connections):
         texts = {
             "m/dtd.hbm.xml": f'<!DOCTYPE hibernate-mapping SYSTEM "{url}">\n' + root % "",
             "m/general.hbm.xml": f'<!DOCTYPE hibernate-mapping [<!ENTITY e SYSTEM "{url}">]>\n' + root % "&e;",
             "m/parameter.hbm.xml": f'<!DOCTYPE hibernate-mapping [<!ENTITY % p SYSTEM "{url}"> %p;]>\n' + root % "",
             "m/undeclared.hbm.xml": f'<!DOCTYPE hibernate-mapping SYSTEM "{url}">\n' + root % "&e;",
         }
-        result = run({}, xml=texts)
-        with pytest.raises(TimeoutError):
-            server.accept()
+        try:
+            result = run({}, xml=texts)
+        except Exception as error:  # a connection that was opened is closed by the server and fails the read
+            failure = error
+    assert not connections, f"the reader connected {len(connections)} time(s) for a DTD or an entity"
+    assert failure is None, failure
     assert result.entities == {"a.B": "ORDINI"}  # the files with a plain external DTD are read, the DTD is not
     assert sorted((p[1], p[3]) for p in result.problems) == [
         ("m/general.hbm.xml", SUBSET_PROBLEM), ("m/parameter.hbm.xml", SUBSET_PROBLEM),
@@ -512,3 +546,50 @@ def test_the_entities_are_in_the_order_of_their_names() -> None:
     assert list(jpa(zeta, alfa).entities) == ["app.Alfa", "app.Zeta"]
     mixed = run({"app/Zeta.java": zeta}, xml={"m/cli.hbm.xml": HBM})
     assert list(mixed.entities) == sorted(mixed.entities)
+
+
+# --- fix round 2 (R04a-116): a comment or a PI that never ends is read in linear time ---------------------------------------
+
+
+@pytest.mark.parametrize("shape", ["<!--", "<?"])
+@pytest.mark.parametrize(
+    ("head", "problem"),
+    [("<!DOCTYPE hibernate-mapping ", "hbm file is not well-formed XML"), ("<!DOCTYPE hibernate-mapping [\n", SUBSET_PROBLEM)],
+)
+def test_a_comment_or_a_processing_instruction_that_never_ends_takes_linear_time_and_is_never_a_silent_skip(shape, head, problem) -> None:
+    def timed(size: int) -> float:
+        texts = {"m/cli.hbm.xml": head + shape * size}
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = run({}, xml=texts)
+            times.append(time.perf_counter() - started)
+        assert [p[3] for p in result.problems] == [problem] and result.orm_files == 1
+        return min(times)
+
+    small, large = timed(3000), timed(12000)
+    assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.3f}s, {large:.3f}s)"
+
+
+def test_many_doctypes_with_a_subset_take_linear_time_and_the_line_is_the_one_of_the_last() -> None:
+    def timed(size: int) -> float:
+        texts = {"m/cli.hbm.xml": "<!DOCTYPE hibernate-mapping [x]>\n" * size + "<hibernate-mapping/>"}
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            result = run({}, xml=texts)
+            times.append(time.perf_counter() - started)
+        assert result.problems == [("r", "m/cli.hbm.xml", size, SUBSET_PROBLEM)]
+        return min(times)
+
+    small, large = timed(3000), timed(12000)
+    assert large / small < 8, f"x4 gave x{large / small:.1f} ({small:.3f}s, {large:.3f}s)"
+
+
+def test_a_comment_or_a_processing_instruction_that_never_ends_in_the_subset_still_names_the_root() -> None:
+    for opening in ("<!--", "<?"):
+        text = f'<!DOCTYPE mapper [\n  {opening} never closed\n]>\n<mapper namespace="a"/>\n'
+        result = hbm(text, name="m/a.xml")
+        assert result.problems == [("r", "m/a.xml", 1, SUBSET_PROBLEM)] and result.unsupported == ("mybatis",)
+        other = hbm(text.replace("mapper", "project"), name="pom.xml")
+        assert (other.problems, other.unsupported, other.orm_files) == ([], (), 0)

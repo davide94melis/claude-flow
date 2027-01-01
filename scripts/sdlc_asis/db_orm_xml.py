@@ -4,7 +4,9 @@ A file is told by its ROOT element, found with a cheap scan of the prolog before
 ``mapper`` (MyBatis: only reported as ``unsupported``). Any other file is ignored, with no problem, whatever its DOCTYPE. A
 file of those two roots whose DOCTYPE has an internal subset (``<!DOCTYPE x [ .. ]>``: entity declarations, the way of
 an expansion bomb) is a problem and is not read. The parser is a SAX one over a string: it loads no external DTD and no
-external entity and never opens the network. A file that is not well-formed is a problem too.
+external entity and never opens the network. A file that is not well-formed is a problem too. A DOCTYPE that never ends (a
+quote, a comment or a processing instruction left open) is not scanned further: its NAME is the root, so an ``hbm`` or a mapper
+is never skipped in silence (the scan of the prolog is linear in the size of the file, whatever it holds).
 
 In ``hibernate-mapping`` (names are local, a prefix or a default namespace do not matter; ``package`` qualifies the
 class names): ``<class name table>`` is an entity (no ``table``, no entity), ``<id>`` and ``<property>`` with a ``column``
@@ -27,7 +29,8 @@ HBM_ROOT, MAPPER_ROOT = "hibernate-mapping", "mapper"
 PROBLEM_SUBSET = "XML with an internal DOCTYPE subset is not read"
 PROBLEM_MALFORMED = "hbm file is not well-formed XML"
 _MARKUP = re.compile(r"<(?:(?P<pi>\?)|(?P<comment>!--)|(?P<doctype>!DOCTYPE)|(?P<name>[A-Za-z_:][\w:.-]*))")
-_DOCTYPE_TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|\"[^\"]*\"|'[^']*'|\[|\]|>", re.DOTALL)  # a comment or a PI hides its marks
+_DOCTYPE_TOKEN = re.compile(r"<!--|<\?|\"[^\"]*\"|'[^']*'|\[|\]|>")
+_HIDING = {"<!--": "-->", "<?": "?>"}  # a comment or a PI hides its marks; its end is found with ``find``, never with a lazy regex
 _DOCTYPE_NAME = re.compile(r"\s+([^\s\[>]+)")
 
 
@@ -69,21 +72,33 @@ class XmlScan(NamedTuple):
 
 def _doctype_end(text: str, at: int) -> tuple[int | None, bool]:
     """``(offset after the DOCTYPE that starts at at, whether it has an internal subset)``; the offset is ``None`` when the
-    DOCTYPE never ends (a quote that is never closed)."""
+    DOCTYPE never ends (a quote, a comment or a PI that is never closed: the scan stops there, in linear time)."""
     subset = inside = False
-    for token in _DOCTYPE_TOKEN.finditer(text, at):
-        mark = token.group()
-        if mark == "[":
+    cursor = at
+    while (token := _DOCTYPE_TOKEN.search(text, cursor)) is not None:
+        mark, cursor = token.group(), token.end()
+        if mark in _HIDING:
+            closing = text.find(_HIDING[mark], cursor)
+            if closing < 0:
+                return None, subset
+            cursor = closing + len(_HIDING[mark])
+        elif mark == "[":
             subset = inside = True
         elif mark == "]":
             inside = False
         elif mark == ">" and not inside:
-            return token.end(), subset
+            return cursor, subset
     return None, subset
 
 
 def _prolog(text: str) -> tuple[str | None, int | None]:
     """``(local name of the root element, line of its DOCTYPE when that has an internal subset)``, else ``None`` for both."""
+    root, offset = _prolog_scan(text)
+    return root, (None if offset is None else text.count("\n", 0, offset) + 1)  # one count, however many DOCTYPEs there are
+
+
+def _prolog_scan(text: str) -> tuple[str | None, int | None]:
+    """``(local name of the root element, offset of the last DOCTYPE that has an internal subset)``."""
     cursor, doctype = 1 if text.startswith("\ufeff") else 0, None
     while True:
         found = _MARKUP.search(text, cursor)
@@ -100,7 +115,7 @@ def _prolog(text: str) -> tuple[str | None, int | None]:
         else:
             end, subset = _doctype_end(text, found.end())
             if subset:
-                doctype = text.count("\n", 0, found.start()) + 1
+                doctype = found.start()
             if end is None:  # the DOCTYPE never ends, so no element can be found: its name is the root, never a silent skip
                 named = _DOCTYPE_NAME.match(text, found.end())
                 return (named.group(1).rsplit(":", 1)[-1] if named else None), doctype
