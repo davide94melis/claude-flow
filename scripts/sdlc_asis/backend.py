@@ -343,12 +343,15 @@ class SqlStatement:
 
 
 _WORD_CHARACTER = re.compile(r"[\w$#]")
+_LITERAL_PREFIX = re.compile(r"(?<![\w$#])(?:DATE|TIME|TIMESTAMP|INTERVAL|[NEXB])\Z", re.IGNORECASE)
+_PREFIX_WINDOW = 10  # the longest prefix (TIMESTAMP) and the character before it
 
 
 def _ends_in_literal(text: str, inside: bool) -> bool:
     """Whether ``text`` ends inside a SQL string literal, when it starts inside one (``inside``) or outside. An apostrophe
-    that follows a letter or a digit (``l'ordine``, ``can't``) opens no literal: a SQL literal is not glued to a word
-    (``N'..'`` apart), so the prose of a message does not count."""
+    that follows a letter or a digit (``l'ordine``, ``can't``) opens no literal: a SQL literal is not glued to a word. The
+    exceptions are the words that type a literal, alone and in either case: ``N``, ``E``, ``X``, ``B``, ``DATE``, ``TIME``,
+    ``TIMESTAMP``, ``INTERVAL`` (``U&'..'`` has an ``&`` before the quote); ``perche'`` or ``mydate'`` are not those words."""
     if "'" not in text:
         return inside
     probe = "'" + text if inside else text
@@ -362,10 +365,8 @@ def _ends_in_literal(text: str, inside: bool) -> bool:
         return not probe.endswith("'")
     if kind != "string" or probe.count("'", start) % 2 == 0:
         return False
-    before = probe[start - 1] if start > 0 else ""
-    glued = _WORD_CHARACTER.match(before) is not None and not (
-        before in "nN" and (start < 2 or _WORD_CHARACTER.match(probe[start - 2]) is None)
-    )
+    word = probe[max(0, start - _PREFIX_WINDOW) : start]
+    glued = _WORD_CHARACTER.match(word[-1:]) is not None and _LITERAL_PREFIX.search(word) is None
     return not glued
 
 

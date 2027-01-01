@@ -6,9 +6,9 @@
   (``C``, ``R``, ``U``, ``D``) of all its statements on that table and the lines of those statements. The verbs come from
   ``backend_sql.sql_verbs``. The name of a CTE that a statement defines (``WITH v AS (SELECT ..)``) and only reads is no
   table: it gives no row (the frozen ``sql_uses`` reads it as one), unless the body of its own definition reads that name
-  (``WITH ORDINI AS (SELECT * FROM ORDINI ..)``: a CTE that shadows a table reads it) and the statement is not
-  ``WITH RECURSIVE``. Any other name that is not a table of the schema stays: the matrix does not know the schema, the
-  caller does.
+  (``WITH ORDINI AS (SELECT * FROM ORDINI ..)``: a CTE that shadows a table reads it) and is not recursive (the statement
+  is not ``WITH RECURSIVE`` and the body has no top-level ``UNION [ALL]``; see ``db_code_cte``). Any other name that is
+  not a table of the schema stays: the matrix does not know the schema, the caller does.
 * ``sql_joins`` reads the equalities between two qualified columns of two different elements of the query (``FROM`` and
   ``JOIN`` items, the target of an ``UPDATE`` or of a ``MERGE``, a ``MERGE .. USING`` table), with the aliases resolved
   and, for a subquery, the elements of the outer query in sight; ``USING (c)`` is the join of the element before the
@@ -28,13 +28,13 @@ No function here returns the text of a statement: ``crud_rows`` and ``code_joins
 """
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from .backend import SqlStatement
 from .backend_sql import sql_verbs
+from .db_code_cte import cte_names
 from .db_mask import mask_sql
 from .db_plsql import PlsqlResult
 from .db_tokens import tokenize
@@ -42,31 +42,6 @@ from .db_tokens import tokenize
 __all__ = ["CrudRow", "JoinEvidence", "code_joins", "crud_rows", "sql_joins"]
 
 _READ_ONLY = frozenset("R")
-_CTE = re.compile(  # `name [(columns)] AS [[NOT] MATERIALIZED] (SELECT` or `.. (WITH`: only a CTE is written so
-    r"(?<![\w$#.])(?P<n>[A-Za-z_][\w$#]*)(?![\w$#])\s*(?:\([^()]*\)\s*)?(?i:AS)\s*(?:(?i:NOT\s+)?(?i:MATERIALIZED)\s*)?"
-    r"(?P<open>\()\s*(?i:SELECT|WITH)(?![\w$#])"
-)
-_PAREN = re.compile(r"[()]")
-_RECURSIVE = re.compile(r"(?<![\w$#])WITH\s+RECURSIVE(?![\w$#])", re.IGNORECASE)
-
-
-def _cte_names(masked: str) -> frozenset[str]:
-    """The names a statement defines with ``WITH name AS (..)`` and that name no table: not the name whose own body reads
-    it (``WITH ORDINI AS (SELECT * FROM ORDINI ..)`` reads the table, unless the statement is ``WITH RECURSIVE``, where
-    the body may name the CTE itself)."""
-    bodies: dict[str, list[str]] = defaultdict(list)
-    for found in _CTE.finditer(masked):
-        depth, end = 0, len(masked)
-        for paren in _PAREN.finditer(masked, found.start("open")):
-            depth += 1 if paren.group() == "(" else -1
-            if depth == 0:
-                end = paren.start()
-                break
-        bodies[found.group("n").upper()].append(masked[found.end("open") : end])
-    recursive = bool(bodies) and _RECURSIVE.search(masked) is not None
-    return frozenset(
-        name for name, texts in bodies.items() if recursive or not any(name in sql_verbs(text) for text in texts)
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +71,7 @@ class _Cell:
 
 def _tables_of(text: str) -> dict[str, frozenset[str]]:
     """The tables of one statement with their verbs, without the CTEs it defines and only reads."""
-    ctes = _cte_names(mask_sql(text))
+    ctes = cte_names(mask_sql(text))
     return {table: verbs for table, verbs in sql_verbs(text).items() if not (table in ctes and verbs <= _READ_ONLY)}
 
 
@@ -116,7 +91,7 @@ def crud_rows(statements: Iterable[SqlStatement], plsql: PlsqlResult) -> list[Cr
             add(statement.src, table, verbs, statement.repo, statement.path, statement.line)
     defined: dict[tuple[str, str, int], set[str]] = defaultdict(set)  # the CTEs of the PL/SQL statements, by place
     for repo, path, line, text in plsql.statements:
-        defined[repo, path, line] |= _cte_names(mask_sql(text))
+        defined[repo, path, line] |= cte_names(mask_sql(text))
     routines = {routine.id: routine for routine in plsql.routines}
     for access in plsql.accesses:
         routine = routines[access.routine_id]
@@ -374,7 +349,7 @@ def sql_joins(statement: str) -> list[tuple[str, str, str, str]]:
     masked = mask_sql(statement)
     toks = [(tok.kind, tok.value.upper() if tok.kind in _WORDS else tok.value) for tok in tokenize(masked)]
     found: list[tuple[str, str, str, str]] = []
-    for scope, qualifier_a, col_a, qualifier_b, col_b in _Reader(toks, _cte_names(masked)).run():
+    for scope, qualifier_a, col_a, qualifier_b, col_b in _Reader(toks, cte_names(masked)).run():
         a, b = _lookup(scope, qualifier_a), _lookup(scope, qualifier_b)
         if a is None or b is None or a[1] is None or b[1] is None:
             continue
