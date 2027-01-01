@@ -9,10 +9,21 @@
 * ``READS`` view -> base table at ``0.9``.
 
 A table that a routine or a view touches and no DDL or export declares gets a stub node (``id``, ``kind``, ``name``), as
-the backend layer does, so that no edge dangles; the stub is not in ``schema.json`` and has no CRUD row. The routine
-accesses come from the CRUD rows of ``db_code`` (a CTE that a statement defines and only reads is not one); the line of an
-edge is the smallest line of a statement of that routine with that kind of access on that table. The methods of the Java
-code are the backend's: this layer writes no node and no edge for them.
+the backend layer does, so that no edge dangles; the stub is not in ``schema.json`` and has no CRUD row, and the extraction
+report lists it under ``undeclared`` (R04a-117). The routine accesses come from the CRUD rows of ``db_code`` (a CTE that a
+statement defines and only reads is not one); the line of an edge is the smallest line of a statement of that routine with
+that kind of access on that table. The methods of the Java code are the backend's: this layer writes no node and no edge
+for them.
+
+A name that the schema knows as something else never gets a stub: a synonym is followed to its target (a declared table:
+the edge goes there; a target the schema does not declare: the stub is the target's; a target through a database link, or a
+chain of synonyms that loops: no node and no edge), and neither a sequence nor a pseudo-name of SQL (``SYSDATE``, ``DUAL``,
+``USER`` ..) is a table. A table declared under the name of a pseudo-name keeps its node and its edges.
+
+Known false positives, kept on purpose (recall over precision, as in the backend): the frozen ``sql_uses`` reads the
+``FROM <name>`` of ``TRIM(x FROM col)`` and of ``EXTRACT(TIMEZONE_* FROM col)`` as a table, and ``db_code_cte.cte_names``
+does not see a CTE whose body is itself parenthesised (``WITH v AS ((SELECT ..))``). Each of them is a stub here, and the
+report names it under ``undeclared``, where a person sees it.
 
 The evidence of ``CONTAINS`` is ``@<repo>/<path>#L<line>`` for a column the DDL declares and
 ``as-is/db/catalog/columns.csv#L<n>`` for one only the catalog knows (also for every column of a table that only the
@@ -35,10 +46,31 @@ from .db_plsql import PlsqlResult, Routine, RoutineAccess
 from .db_sql import Problem
 from .graph import Edge, Node, evidence_ref, file_node_id
 
-__all__ = ["build_layer", "frontier_rows"]
+__all__ = ["build_layer", "frontier_rows", "undeclared_of", "undeclared_warnings"]
 
 CONFIDENT, ACCESS = "1.0", "0.9"
 _WRITES = frozenset("CUD")
+_PSEUDO_NAMES = frozenset({"SYSDATE", "SYSTIMESTAMP", "CURRENT_DATE", "CURRENT_TIMESTAMP", "LOCALTIMESTAMP", "USER", "DUAL"})
+
+
+def _target_of(schema: SchemaModel):
+    """A function from a name a statement reads to the table the graph puts the edge on (``None``: no table)."""
+    synonyms = dict(schema.synonyms)
+    sequences = frozenset(schema.sequences)
+
+    def target(name: str) -> str | None:
+        seen: set[str] = set()
+        while True:
+            if name in schema.tables:
+                return name
+            if name in seen or name in _PSEUDO_NAMES or name in sequences or "@" in name:
+                return None
+            seen.add(name)
+            if name not in synonyms:
+                return name  # no one declares it: a stub
+            name = synonyms[name]
+
+    return target
 
 
 def _column_parts(table: Table, ddl_columns: frozenset[str] | None) -> tuple[list[Node], list[Edge]]:
@@ -58,26 +90,31 @@ def _column_parts(table: Table, ddl_columns: frozenset[str] | None) -> tuple[lis
 
 
 def _routine_edges(
-    routines: dict[str, Routine], plsql: PlsqlResult, crud: Iterable[CrudRow]
+    routines: dict[str, Routine], plsql: PlsqlResult, crud: Iterable[CrudRow], target
 ) -> tuple[list[Edge], set[str]]:
-    """READS / WRITES / CALLS of the routines, and the names of the tables they touch."""
+    """READS / WRITES / CALLS of the routines, and the names of the tables they touch (a synonym is its target)."""
     accesses: dict[tuple[str, str], list[RoutineAccess]] = defaultdict(list)
     for access in plsql.accesses:
         accesses[access.routine_id, access.table].append(access)
-    edges: list[Edge] = []
     touched: set[str] = set()
+    first: dict[tuple[str, str, str], int] = {}  # (routine, table, rel) -> smallest line
     for row in crud:
         routine = routines.get(row.unit)
-        if routine is None:
+        table = target(row.table) if routine is not None else None
+        if routine is None or table is None:
             continue
-        touched.add(row.table)
-        places = [a for a in accesses[row.unit, row.table] if a.line in row.lines]
-        for rel, wanted in (("READS", frozenset("R")), ("WRITES", _WRITES)):
-            lines = [a.line for a in places if a.verbs & wanted]
+        touched.add(table)
+        wanted = frozenset(row.lines)  # a set: a routine with k statements on a table costs O(k), not O(k^2)
+        places = [a for a in accesses[row.unit, row.table] if a.line in wanted]
+        for rel, verbs in (("READS", frozenset("R")), ("WRITES", _WRITES)):
+            lines = [a.line for a in places if a.verbs & verbs]
             if lines:
-                edges.append(Edge(
-                    row.unit, f"TBL:{row.table}", rel, ACCESS, evidence_ref(routine.repo, routine.path, min(lines))
-                ))
+                key = (row.unit, table, rel)
+                first[key] = min(min(lines), first.get(key, min(lines)))
+    edges = [
+        Edge(unit, f"TBL:{table}", rel, ACCESS, evidence_ref(routines[unit].repo, routines[unit].path, line))
+        for (unit, table, rel), line in first.items()
+    ]
     first_call: dict[tuple[str, str], int] = {}
     for call in plsql.calls:
         if call.src in routines and call.dst in routines:
@@ -109,18 +146,43 @@ def build_layer(
     nodes += [
         Node(r.id, "method", r.id[2:], r.repo, r.path, r.line, r.end_line - r.line + 1) for r in routines.values()
     ]
-    routine_edges, touched = _routine_edges(routines, plsql, crud)
+    target = _target_of(schema)
+    routine_edges, touched = _routine_edges(routines, plsql, crud, target)
     edges += routine_edges
     for view, bases in schema.views.items():
         owner = schema.tables.get(view)
         if owner is None or not owner.repo or not owner.path:
             continue
         evidence = evidence_ref(owner.repo, owner.path, owner.line or 1)
-        for base in bases:
+        for base in {found for found in map(target, bases) if found is not None}:
             touched.add(base)
             edges.append(Edge(f"TBL:{view}", f"TBL:{base}", "READS", ACCESS, evidence))
     nodes += [Node(f"TBL:{name}", "table", name) for name in sorted(touched) if name not in schema.tables]
     return nodes, edges
+
+
+def undeclared_of(schema: SchemaModel, nodes: Iterable[Node], crud: Iterable[CrudRow]) -> dict:
+    """What only the graph knows (R04a-117): ``tables`` the sorted names of the stub nodes of ``nodes`` and
+    ``crud_rows_dropped`` the rows of ``crud`` whose table is not in ``schema`` (``crud-matrix.csv`` has no row for them)."""
+    stubs = {node.id[4:] for node in nodes if node.id.startswith("TBL:") and node.id[4:] not in schema.tables}
+    return {"tables": sorted(stubs), "crud_rows_dropped": sum(1 for row in crud if row.table not in schema.tables)}
+
+
+def undeclared_warnings(undeclared: dict) -> list[str]:
+    """The warnings of the run for ``undeclared_of`` (none when nothing is undeclared)."""
+    warnings: list[str] = []
+    tables, dropped = undeclared["tables"], undeclared["crud_rows_dropped"]
+    if tables:
+        many = len(tables) != 1
+        warnings.append(
+            f"{len(tables)} table{'s are' if many else ' is'} known only to the graph "
+            f"(no DDL or export declares {'them' if many else 'it'}): {', '.join(tables)}"
+        )
+    if dropped:
+        warnings.append(
+            f"{dropped} CRUD row{'s' if dropped != 1 else ''} left out of crud-matrix.csv: its table is not in the schema"
+        )
+    return warnings
 
 
 def _problem_row(file: DdlFile, problem: Problem) -> tuple[str, str, str]:

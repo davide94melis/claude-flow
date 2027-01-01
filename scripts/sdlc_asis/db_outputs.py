@@ -91,7 +91,8 @@ def _constraint(item: Constraint | None) -> dict | None:
     return None if item is None else {"name": item.name, "columns": list(item.columns)}
 
 
-def _table(table: Table, single_database: str) -> dict:
+def _table(table: Table, single_database: str, declared: frozenset[str] | None) -> dict:
+    """``declared``: the columns the DDL declares for the table (``None``: all of them)."""
     return {
         "name": table.name,
         "schema": table.schema,
@@ -104,8 +105,8 @@ def _table(table: Table, single_database: str) -> dict:
         "comment": table.comment,
         "columns": [
             {
-                "name": c.name, "type": c.type, "nullable": c.nullable, "default": c.default, "line": c.line,
-                "comment": c.comment,
+                "name": c.name, "type": c.type, "nullable": c.nullable, "default": c.default,
+                "line": c.line if declared is None or c.name in declared else None, "comment": c.comment,
             }
             for c in table.columns
         ],
@@ -136,19 +137,31 @@ def _by_schema_and_name(items: Iterable[dict]) -> list[dict]:
     return sorted(items, key=lambda item: (item["schema"], item["name"]))
 
 
+def _declared(ddl_schema: SchemaModel | None, table: Table) -> frozenset[str] | None:
+    if ddl_schema is None:
+        return None
+    known = ddl_schema.tables.get(table.name)
+    return frozenset(c.name for c in known.columns) if known is not None else frozenset()
+
+
 def schema_document(
-    schema: SchemaModel, routines: Sequence[Routine], *, dialect: str, databases: Sequence[str], single_database: str
+    schema: SchemaModel, routines: Sequence[Routine], *, dialect: str, databases: Sequence[str], single_database: str,
+    ddl_schema: SchemaModel | None = None,
 ) -> dict:
     """The ``schema.json`` document (DP04a-3, task 11): every list ordered by ``(schema, name)``.
 
     ``single_database`` is the id of the only database of the landscape, or ``""``: a table that no export names takes
     it as its ``database``. Sequences, synonyms and links have no schema in the model, so their ``schema`` is empty; the
-    target of a synonym keeps its ``@LINK`` when it has one, a link is its name alone."""
+    target of a synonym keeps its ``@LINK`` when it has one, a link is its name alone.
+
+    ``ddl_schema`` is the schema of the DDL before the catalog was merged: the ``line`` of a column is a line of the DDL,
+    so it is ``null`` for a column that the DDL does not declare (its anchor is ``column_anchor``, in the graph and the
+    evidence). Without it every column is taken as declared by the DDL."""
     return {
         "schema_version": SCHEMA_VERSION,
         "dialect": dialect,
         "databases": list(databases),
-        "tables": _by_schema_and_name(_table(t, single_database) for t in schema.tables.values()),
+        "tables": _by_schema_and_name(_table(t, single_database, _declared(ddl_schema, t)) for t in schema.tables.values()),
         "routines": _by_schema_and_name(_routine(r) for r in routines),
         "sequences": _by_schema_and_name({"name": name, "schema": ""} for name in schema.sequences),
         "synonyms": _by_schema_and_name({"name": n, "schema": "", "target": t} for n, t in schema.synonyms),

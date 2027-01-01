@@ -28,6 +28,7 @@ from sdlc_asis.writer import refresh_manifest
 
 LANDSCAPE = "as-is/discovery/landscape.yaml"
 DB = "as-is/db"
+CATALOG_DIR = "as-is/db/catalog"
 LAYERS = "as-is/graph/layers"
 SOURCE = f"@{REPO}"
 
@@ -83,7 +84,11 @@ def test_the_extraction_writes_the_files_of_the_phase_and_the_three_files_of_the
     assert not (root / DB / "catalog").exists()  # no catalog was given
     versions = json.loads((root / "as-is/manifest.json").read_text("utf-8"))["extractor_versions"]
     assert {key: versions.get(key) for key in ("ddl", "catalog", "orm")} == {"ddl": "1.0", "catalog": "1.0", "orm": "1.0"}
-    assert run.warnings == []
+    # the only warnings: the two tables only the graph knows and the CRUD row left out for one of them (R04a-117)
+    assert run.warnings == [
+        "2 tables are known only to the graph (no DDL or export declares them): ESTERNO_LOG, ESTERNO_STORICO",
+        "1 CRUD row left out of crud-matrix.csv: its table is not in the schema",
+    ]
 
 
 def test_validate_is_ok_after_the_extraction(extracted) -> None:
@@ -107,6 +112,13 @@ def test_nothing_of_the_seed_reaches_a_file_of_the_phase(extracted) -> None:
             if path.is_file():
                 assert EMAIL.encode() not in path.read_bytes(), path
     assert b"INSERT INTO" not in (root / DB / "schema.json").read_bytes()
+    # SqlStatement.text is never persisted: nothing of the SQL of the DAO, nor its other literals, is in a written file
+    for folder in (root / DB, root / "as-is/graph"):
+        for path in folder.rglob("*"):
+            if path.is_file():
+                text = path.read_text("utf-8")
+                for fragment in ("WHERE ID_ORDINE", "ON c.ID_CLIENTE", "SET TOTALE", "reloaded"):
+                    assert fragment not in text, (path, fragment)
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +178,18 @@ def test_a_table_touched_by_a_routine_or_a_view_and_not_declared_is_a_stub_and_n
     assert ("M:PKG_BILLING.CHIUDI_ORDINE", "TBL:ESTERNO_LOG", "WRITES") in edges
     view_edge = edges["TBL:V_ORDINI_STORICO", "TBL:ESTERNO_STORICO", "READS"]
     assert view_edge.confidence == "0.9" and view_edge.evidence == f"{SOURCE}/{DDL_PATH}#L25"
+
+
+def test_the_report_names_the_tables_only_the_graph_knows_and_counts_the_crud_rows_left_out(extracted) -> None:
+    root, run = extracted
+    undeclared = report_of(root)["undeclared"]
+    # CHIUDI_ORDINE writes ESTERNO_LOG (a CRUD row and a stub edge), the view V_ORDINI_STORICO reads ESTERNO_STORICO (an edge)
+    assert undeclared == {"tables": ["ESTERNO_LOG", "ESTERNO_STORICO"], "crud_rows_dropped": 1}
+    assert not {"ESTERNO_LOG", "ESTERNO_STORICO"} & {row["table"] for row in rows_of(root, f"{DB}/crud-matrix.csv")}
+    assert {t["name"] for t in schema_of(root)["tables"]}.isdisjoint(undeclared["tables"])
+    edges = {(e["src"], e["dst"], e["rel"]) for e in rows_of(root, f"{LAYERS}/db.edges.csv")}
+    assert ("M:PKG_BILLING.CHIUDI_ORDINE", "TBL:ESTERNO_LOG", "WRITES") in edges  # the stub edge stays
+    assert len(run.warnings) == 2
 
 
 def test_a_grant_on_an_object_that_is_no_table_makes_no_table_and_no_node(extracted) -> None:
@@ -358,7 +382,7 @@ def test_the_report_has_the_documented_keys_and_counters(extracted) -> None:
     assert list(report) == [
         "engine", "engine_version", "dialect", "files", "skipped", "tables", "views", "columns", "routines",
         "declared_fks", "candidates", "candidates_skipped", "edges", "collisions", "duplicates", "only_in_ddl",
-        "only_in_catalog", "catalog", "probes", "mapping", "orm", "statements_ignored",
+        "only_in_catalog", "catalog", "probes", "mapping", "orm", "statements_ignored", "undeclared",
     ]
     assert (report["engine"], report["engine_version"], report["dialect"]) == ("db", "1.0", "oracle")
     # sql files read as text: the DDL and the package; the package alone has routines; one seed file; Java: the churn
@@ -472,7 +496,7 @@ def test_a_valid_catalog_is_kept_normalized_and_read_again_by_the_next_extractio
     assert report_of(root)["only_in_catalog"] == ["NUOVA"] and "STATI" in report_of(root)["only_in_ddl"]
     kept = snapshot(root)
     again = db_extract(root)  # no --catalog: the stored files are read again, the database comes from the report
-    assert again.warnings == [] and snapshot(root) == kept
+    assert not any("catalog" in warning for warning in again.warnings) and snapshot(root) == kept  # only the undeclared ones
     assert report_of(root)["catalog"] == {"database": GRANTED_DB, "imported": True}
 
 
@@ -490,6 +514,10 @@ def test_a_column_only_the_catalog_knows_is_anchored_in_the_catalog_and_one_the_
     assert (nodes["COL:NUOVA.ID"]["repo"], nodes["COL:NUOVA.ID"]["path"], nodes["COL:NUOVA.ID"]["line"]) == ("", "", "")
     fido = nodes["COL:CLIENTI.FIDO"]
     assert (fido["repo"], fido["path"], fido["line"]) == (REPO, DDL_PATH, "")  # the table's file, and no line in it
+    # schema.json: a line is a line of the DDL; the catalog column has none (its anchor is in the graph and the evidence)
+    columns = {c["name"]: c for c in table_of(root, "CLIENTI")["columns"]}
+    assert columns["FIDO"]["line"] is None and columns["RAGIONE_SOCIALE"]["line"] == 4
+    assert all(c["line"] is None for c in table_of(root, "NUOVA")["columns"])
 
 
 def test_a_stored_catalog_of_a_database_that_is_no_longer_granted_is_ignored_with_a_warning(make_db_project, tmp_path) -> None:
@@ -503,6 +531,10 @@ def test_a_stored_catalog_of_a_database_that_is_no_longer_granted_is_ignored_wit
     assert report_of(root)["catalog"] == {"database": "", "imported": False}
     assert {t["source"] for t in schema_of(root)["tables"]} == {"ddl"}
     assert "NUOVA" not in {t["name"] for t in schema_of(root)["tables"]}
+    # the files stay on disk: every later run says so while the folder is there and no catalog is in effect
+    again = db_extract(root)
+    assert any(CATALOG_DIR in warning and "does not use" in warning for warning in again.warnings)
+    assert not any(CATALOG_DIR in warning for warning in run.warnings if "does not use" in warning)
 
 
 def test_an_unreadable_previous_report_is_a_warning_and_no_catalog(make_db_project) -> None:

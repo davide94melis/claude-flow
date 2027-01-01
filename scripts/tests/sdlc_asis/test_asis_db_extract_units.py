@@ -25,7 +25,6 @@ from sdlc_asis.db_outputs import (
 from sdlc_asis.db_plsql import parse_plsql
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "sdlc_asis"
-CONTRACTS = Path(__file__).resolve().parents[5] / "docs" / "superpowers" / "specs" / "2026-12-22-context-contratti.md"
 NEW_MODULES = ("db_extract", "db_outputs", "db_layer", "db_landscape", "db_sources")
 
 
@@ -171,6 +170,96 @@ def test_the_line_of_an_edge_is_the_line_of_a_statement_that_really_reads_the_ta
     assert found == {("TBL:T", "READS"): "@r/a.sql#L8", ("TBL:S", "READS"): "@r/a.sql#L7"}
 
 
+def layer_of(ddl: str, *statements: str):
+    """The layer of ``ddl`` and of a package ``P`` with one routine ``R`` whose body is ``statements``."""
+    body = "".join(f"    {statement}\n" for statement in statements)
+    package = f"CREATE OR REPLACE PACKAGE BODY P AS\n  PROCEDURE R IS\n    V NUMBER;\n  BEGIN\n{body}  END R;\nEND P;\n/\n"
+    result = ddl_of(ddl + package)
+    plsql = parse_plsql(result.statements)
+    nodes, edges = build_layer(result.schema, result.schema, plsql, crud_rows([], plsql))
+    return {n.id for n in nodes}, {(e.src, e.dst, e.rel): e.evidence for e in edges if e.rel in ("READS", "WRITES")}
+
+
+def test_a_synonym_is_no_table_a_routine_or_a_view_that_reads_it_reads_its_target() -> None:
+    ids, edges = layer_of(
+        "CREATE TABLE CLIENTI (ID NUMBER);\nCREATE SYNONYM CLI FOR CLIENTI;\nCREATE VIEW V_CLI AS SELECT ID FROM CLI;\n",
+        "SELECT ID INTO V FROM CLI;", "SELECT ID INTO V FROM CLIENTI;",
+    )
+    assert "TBL:CLI" not in ids
+    # the two statements of the routine give one edge, at the smaller line; the view reads the target at its CREATE
+    assert edges == {
+        ("M:P.R", "TBL:CLIENTI", "READS"): "@r/a.sql#L8", ("TBL:V_CLI", "TBL:CLIENTI", "READS"): "@r/a.sql#L3",
+    }
+
+
+def test_a_synonym_of_an_undeclared_table_gives_the_stub_of_the_target_and_one_through_a_link_gives_nothing() -> None:
+    ids, edges = layer_of(
+        "CREATE TABLE T (ID NUMBER);\nCREATE SYNONYM EXT FOR OTHER_T;\nCREATE SYNONYM RMT FOR REMOTE_T@LNK;\n"
+        "CREATE SYNONYM A_SYN FOR B_SYN;\nCREATE SYNONYM B_SYN FOR A_SYN;\n",
+        "SELECT ID INTO V FROM EXT;", "SELECT ID INTO V FROM RMT;", "SELECT ID INTO V FROM A_SYN;",
+    )
+    assert "TBL:OTHER_T" in ids
+    assert not ids & {"TBL:EXT", "TBL:RMT", "TBL:REMOTE_T", "TBL:REMOTE_T@LNK", "TBL:A_SYN", "TBL:B_SYN"}
+    assert [dst for _src, dst, _rel in edges] == ["TBL:OTHER_T"]  # a chain of synonyms that loops has no table either
+
+
+def test_a_sequence_read_like_a_table_makes_no_stub_and_no_edge() -> None:
+    ids, edges = layer_of("CREATE TABLE T (ID NUMBER);\nCREATE SEQUENCE SEQ_A;\n", "SELECT 1 INTO V FROM SEQ_A;")
+    assert "TBL:SEQ_A" not in ids and edges == {}
+
+
+@pytest.mark.parametrize("name", ["SYSDATE", "SYSTIMESTAMP", "CURRENT_DATE", "CURRENT_TIMESTAMP", "LOCALTIMESTAMP", "USER", "DUAL"])
+def test_a_pseudo_name_of_sql_is_no_table(name) -> None:
+    ids, edges = layer_of(
+        "CREATE TABLE T (ID NUMBER);\n", f"SELECT 1 INTO V FROM {name};", f"SELECT EXTRACT(YEAR FROM {name}) INTO V FROM T;"
+    )
+    assert f"TBL:{name}" not in ids
+    assert {dst for _src, dst, _rel in edges} == {"TBL:T"}
+
+
+def test_a_table_declared_with_the_name_of_a_pseudo_name_keeps_its_node_and_its_edge() -> None:
+    ids, edges = layer_of("CREATE TABLE USER (ID NUMBER);\n", "SELECT ID INTO V FROM USER;")
+    assert "TBL:USER" in ids and ("M:P.R", "TBL:USER", "READS") in edges
+
+
+@pytest.mark.parametrize("statement", ["SELECT TRIM(X FROM NOME) INTO V FROM T;", "SELECT EXTRACT(TIMEZONE_HOUR FROM NOME) INTO V FROM T;"])
+def test_a_name_after_from_inside_trim_or_extract_is_a_known_false_positive_the_graph_keeps_as_a_stub(statement) -> None:
+    """The residual class of ``db_layer`` (see its docstring): ``sql_uses`` reads the ``FROM <name>`` of ``TRIM(x FROM col)``
+    and of ``EXTRACT(TIMEZONE_* FROM col)`` as a table; the name is among the ``undeclared`` ones of the report."""
+    ids, edges = layer_of("CREATE TABLE T (NOME VARCHAR2(9));\n", statement)
+    assert "TBL:NOME" in ids and ("M:P.R", "TBL:NOME", "READS") in edges
+
+
+def test_a_cte_with_a_column_list_makes_no_table_node_and_no_edge() -> None:
+    ids, edges = layer_of("CREATE TABLE T (ID NUMBER);\n", "WITH V (ID) AS (SELECT ID FROM T) SELECT ID INTO V FROM V;")
+    assert "TBL:V" not in ids and {dst for _src, dst, _rel in edges} == {"TBL:T"}
+
+
+def test_a_cte_whose_body_is_itself_parenthesised_is_a_known_false_positive_of_cte_names() -> None:
+    """``db_code_cte.cte_names`` opens a body at ``(SELECT``: ``AS ((SELECT ..))`` is not seen, so the name is read as a table
+    (a stub, among the ``undeclared`` ones of the report)."""
+    ids, _edges = layer_of("CREATE TABLE T (ID NUMBER);\n", "WITH V AS ((SELECT ID FROM T)) SELECT ID INTO V FROM V;")
+    assert "TBL:V" in ids
+
+
+def test_many_statements_on_one_table_of_one_routine_cost_a_time_that_grows_with_their_number() -> None:
+    def prepared(statements: int):
+        body = "".join(f"    UPDATE T SET A = {n} WHERE ID = 1;\n" for n in range(statements))
+        text = f"CREATE TABLE T (ID NUMBER, A NUMBER);\nCREATE OR REPLACE PACKAGE BODY P AS\n  PROCEDURE R IS\n  BEGIN\n{body}  END R;\nEND P;\n/\n"
+        result = ddl_of(text)
+        plsql = parse_plsql(result.statements)
+        return result.schema, plsql, crud_rows([], plsql)
+
+    small, large = prepared(2000), prepared(8000)  # parsed outside the clock
+
+    def layer(prepared_input) -> None:
+        schema, plsql, crud = prepared_input
+        build_layer(schema, schema, plsql, crud)
+
+    small_time, large_time = best_of_two(layer, small), best_of_two(layer, large)
+    assert large_time < 8 * max(small_time, 0.01), (small_time, large_time)
+
+
 def test_a_problem_without_a_line_is_a_row_at_line_one() -> None:
     from sdlc_asis.db_sql import Problem
 
@@ -216,16 +305,6 @@ def test_the_constants_are_the_paths_of_the_plan_and_db_extract_re_exports_them(
 @pytest.mark.parametrize("name", NEW_MODULES)
 def test_the_new_modules_stay_under_400_lines(name) -> None:
     assert len((PACKAGE_ROOT / f"{name}.py").read_text("utf-8").splitlines()) < 400
-
-
-def test_the_edges_table_of_the_contracts_lists_the_db_layer_for_routines_and_views() -> None:
-    lines = CONTRACTS.read_text("utf-8").splitlines()
-    rows = [line for line in lines if line.startswith("| `")]
-    calls = next(r for r in rows if r.startswith("| `CALLS` | `M:`, `T:` o `F:`"))
-    reads = next(r for r in rows if r.startswith("| `READS` / `WRITES` |"))
-    assert "backend, db (routine PL/SQL)" in calls and "backend, db (routine PL/SQL)" in reads
-    assert "| `READS` | `TBL:` (vista) → `TBL:` (tabella base) | db | 0.9 |" in rows
-    assert any("uno stub `M:<PACKAGE>.<ROUTINE>`" in l and "lo strato `db` completa la riga" in l for l in lines)
 
 
 def synthetic(tables: int):

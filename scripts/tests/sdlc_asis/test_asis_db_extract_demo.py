@@ -97,7 +97,7 @@ def test_the_demo_crud_matrix_has_thirty_rows_ordered_by_table_and_unit(demo) ->
 
 
 def test_the_demo_report_pins_what_the_tasks_before_pin(demo) -> None:
-    root, _run = demo
+    root, run = demo
     report = json.loads((root / DB / "extraction-report.json").read_text("utf-8"))
     assert report["files"] == {"ddl": 2, "plsql": 1, "seed": 2, "java": 33, "orm": 0}  # pom.xml is no mapping
     assert report["skipped"] == [] and report["dialect"] == "oracle"
@@ -108,6 +108,8 @@ def test_the_demo_report_pins_what_the_tasks_before_pin(demo) -> None:
     assert report["mapping"]["different"] == 4 and report["mapping"]["skipped"] == 0
     assert report["orm"] == {"jpa_entities": 0, "hbm_classes": 0, "unsupported": []}
     assert report["collisions"] == [] and report["duplicates"] == []
+    assert report["undeclared"] == {"tables": [], "crud_rows_dropped": 0}  # every name the code touches is declared
+    assert run.warnings == []
     seeds = {t["name"]: t["seed_rows"] for t in json.loads((root / DB / "schema.json").read_text("utf-8"))["tables"]}
     assert seeds["CLIENTI"] == 26 and seeds["STATI_ORDINE"] == 5 and sum(seeds.values()) == 31
 

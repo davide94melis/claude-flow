@@ -14,7 +14,8 @@ mapping and the extraction report (plan 04a, Task 11; DP04a-2, DP04a-3, DP04a-11
    pending, ``as-is/.work/db/probes.sql``: see ``db_candidate_files``) and, when a
    catalog is in effect, the normalized ``as-is/db/catalog/*.csv``; the three files of the ``db`` layer
    (``db.nodes.csv``, ``db.edges.csv``, ``db.frontier.csv``), the merged graph, and the manifest (``extractor_versions``
-   ``ddl``, ``catalog`` and ``orm``, all ``1.0``). Nothing is written before every input has been read and checked.
+   ``ddl``, ``catalog`` and ``orm``, all ``1.0``). Nothing is written before every input has been read and checked; only the
+   refresh of the merged graph and of the manifest, at the very end, can still refuse (``ScanRefused``).
 
 The catalog: ``catalog`` (a folder) and ``database`` (the id of a ``granted`` database of the landscape) import an export;
 it is kept normalized under ``as-is/db/catalog/``. Without them, the catalog that an earlier run stored is read again:
@@ -33,6 +34,9 @@ least one routine, ``files.seed`` the SQL files whose role is ``data``, ``files.
 ``files.orm`` the hbm and mapper XML files plus the Java files with an ``@Entity``; ``statements_ignored`` the groups of
 Java string literals that name no table and no routine; ``mapping.skipped`` the (table, column) keys left out of the
 mapping for a name outside the grammar of a claim.
+``undeclared`` (R04a-117) is what only the graph knows: ``tables`` the sorted names of the stub nodes (a table a routine or a
+view touches that no DDL or export declares) and ``crud_rows_dropped`` the rows of the CRUD matrix left out because their
+table is not in the schema; each is also a warning of the run.
 """
 from __future__ import annotations
 
@@ -48,7 +52,7 @@ from .db_catalog import Catalog, CatalogError, merge_catalog, normalized_files, 
 from .db_code import code_joins, crud_rows
 from .db_ddl import DdlResult, parse_ddl
 from .db_landscape import DatabaseAsset, read_databases
-from .db_layer import build_layer, frontier_rows
+from .db_layer import build_layer, frontier_rows, undeclared_of, undeclared_warnings
 from .db_model import SchemaModel
 from .db_orm import OrmResult, extract_orm
 from .db_outputs import (
@@ -145,11 +149,17 @@ def _resolve_catalog(
         raise ScanRefused("--database goes with --catalog: it names the database an export is imported for")
     stored = _stored_database(root, warnings)
     if not stored:
+        if (root / CATALOG_DIR).is_dir():
+            warnings.append(
+                f"{CATALOG_DIR} holds a catalog that this extraction does not use (no database of the landscape is granted "
+                "for it): import it again with --catalog and --database, or delete the folder"
+            )
         return _CatalogPlan("", None)
     asset = by_id.get(stored)
     if asset is None or asset.access != "granted":
         warnings.append(
-            f"the catalog stored for database {stored} is ignored: the landscape no longer lists that database as granted"
+            f"the catalog stored for database {stored} is ignored: the landscape no longer lists that database as granted "
+            f"(its files stay in {CATALOG_DIR}; the next runs warn while they do)"
         )
         return _CatalogPlan("", None)
     try:
@@ -192,7 +202,7 @@ def _model(sources: list[RepoSources], plan: _CatalogPlan) -> tuple[DdlResult, S
 
 def _report(
     schema: SchemaModel, plsql: PlsqlResult, sources: list[RepoSources], codes: list[_Code], skipped: list[dict],
-    mapping: tuple[list[list[str]], int], edges: int, plan: _CatalogPlan, dialect: str, relations: dict,
+    mapping: tuple[list[list[str]], int], edges: int, plan: _CatalogPlan, dialect: str, relations: dict, undeclared: dict,
 ) -> dict:
     rows, left_out = mapping
     tables = list(schema.tables.values())
@@ -232,6 +242,7 @@ def _report(
             "unsupported": sorted({name for code in codes for name in code.orm.unsupported}),
         },
         "statements_ignored": sum(code.ignored for code in codes),
+        "undeclared": undeclared,
     }
 
 
@@ -311,13 +322,15 @@ def db_extract(
     joins = code_joins([statement for code in codes for statement in code.statements], plsql.statements)
     files = relation_files(root, assets, schema, ddl, joins, [item for code in codes for item in code.orm.relations], probes, date)
     warnings += files.warnings
-    return DbExtractRun(_assemble(root, assets, plan, ddl, schema, plsql, sources, codes, files), warnings)
+    written, notes = _assemble(root, assets, plan, ddl, schema, plsql, sources, codes, files)
+    return DbExtractRun(written, warnings + notes)
 
 
 def _assemble(
     root: Path, assets: list[DatabaseAsset], plan: _CatalogPlan, ddl: DdlResult, schema: SchemaModel,
     plsql: PlsqlResult, sources: list[RepoSources], codes: list[_Code], files: RelationFiles,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
+    """Write everything; return the paths written and the warnings of the extraction itself (the undeclared names)."""
     ids = [asset.id for asset in assets]
     single = ids[0] if len(ids) == 1 else ""
     dialect = (assets[0].engine if len(assets) == 1 else "") or _DEFAULT_DIALECT
@@ -328,9 +341,14 @@ def _assemble(
     skipped += [item for code in codes for item in code.skipped]
     skipped += [{"path": repo_source(repo, path), "reason": why} for code in codes for repo, path, _line, why in code.orm.problems]
     frontier = frontier_rows(assets, ddl.problems, plsql, [item for found in sources for item in found.unread_sql])
-    report = _report(schema, plsql, sources, codes, skipped, mapping, len(set(edges)), plan, dialect, files.report)
+    undeclared = undeclared_of(schema, nodes, crud)
+    report = _report(
+        schema, plsql, sources, codes, skipped, mapping, len(set(edges)), plan, dialect, files.report, undeclared
+    )
     texts = {
-        SCHEMA_PATH: json_text(schema_document(schema, plsql.routines, dialect=dialect, databases=ids, single_database=single)),
+        SCHEMA_PATH: json_text(schema_document(
+            schema, plsql.routines, dialect=dialect, databases=ids, single_database=single, ddl_schema=ddl.schema
+        )),
         CRUD_PATH: crud_text(row for row in crud if row.table in schema.tables),
         MAPPING_PATH: mapping_text(mapping[0]),
         REPORT_PATH: json_text(report),
@@ -342,4 +360,4 @@ def _assemble(
         texts[PROBES_SQL_PATH] = files.script
     else:
         (root / PROBES_SQL_PATH).unlink(missing_ok=True)  # a script of an earlier run that has nothing left to ask
-    return _write_all(root, texts, nodes, edges, frontier_text(frontier))
+    return _write_all(root, texts, nodes, edges, frontier_text(frontier)), undeclared_warnings(undeclared)
