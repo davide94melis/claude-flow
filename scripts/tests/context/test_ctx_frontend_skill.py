@@ -712,7 +712,7 @@ def test_a_rule_with_no_screen_of_the_slice_is_said_to_be_rejected(text):
 
     step = _step_with(text, "frontend-ingest")
     assert f"`{bridge_frontend_ingest.REASON_NO_SCREEN}`" in step
-    for needle in ("nessuna pagina della slice", "fra le righe `rejected:`", "almeno una schermata"):
+    for needle in ("nessuna pagina include", "Fra le righe `rejected:`", "almeno una schermata"):
         assert needle in step, needle
     llm = _llm_step(text)
-    assert "una regola di uno script che nessuna pagina della slice include" in llm or "nessuna pagina della slice" in llm
+    assert "Una regola di uno script che nessuna pagina include, né della slice né di un'altra" in llm
