@@ -80,10 +80,11 @@ Precisazioni, tutte [la spec tace, deciso qui]:
 | `CONTAINS` | `F:` → `T:`; `T:` → `M:` | backend | 1.0 |
 | `CONTAINS` | `TBL:` → `COL:` | db | 1.0 (colonna dichiarata nel DDL; `evidence` = riga del DDL) |
 | `CONTAINS` | `CAP-…` → qualunque membro | capabilities | **0.6, fisso** (vedi sotto) |
-| `CALLS` | `M:`, `T:` o `F:` (uno script) → `M:` | backend | 1.0 · 0.9 · 0.6 · 0.5 · 0.2 |
+| `CALLS` | `M:`, `T:` o `F:` (uno script) → `M:` | backend, db (routine PL/SQL) | 1.0 · 0.9 · 0.6 · 0.5 · 0.2 |
 | `CALLS` | `JOB:` → `M:` (il comando del crontab nomina direttamente una classe con `main`, senza script) | backend | 0.9 |
 | `CALLS` | `M:` → `T:` (caricamento riflessivo di un tipo senza costruttore senza argomenti: ripiego sul nodo del tipo) | backend | 0.5 |
-| `READS` / `WRITES` | `M:` → `TBL:`; `T:` → `TBL:` (SQL negli inizializzatori di campo e nei blocchi di inizializzazione del tipo) | backend | 0.9 |
+| `READS` / `WRITES` | `M:` → `TBL:`; `T:` → `TBL:` (SQL negli inizializzatori di campo e nei blocchi di inizializzazione del tipo) | backend, db (routine PL/SQL) | 0.9 |
+| `READS` | `TBL:` (vista) → `TBL:` (tabella base) | db | 0.9 |
 | `EXPOSES` | `M:` → `EP:` | backend | 1.0 |
 | `EXPOSES` | `M:` o `F:` che offre l'interfaccia → `IF:` (direzione `inbound`) | integrations | a scelta di 04c |
 | `CONSUMES` | `SC:` o `M:@…` (client) → `EP:` | frontend | a scelta di 04b |
@@ -158,7 +159,7 @@ Un arco con un estremo senza nodo è un arco pendente. **La completezza si verif
 - **Eccezioni, già nei golden `phase3/`** (il retrofit del piano 05 non le toglie: un piano che le togliesse cambierebbe il golden per niente). Lo strato `backend` scrive:
   - un nodo `F:` per ogni file che legge, con `repo` e `path` e senza `loc` (34 sul demo, tutti già nello strato `scan`: `merge_layers` li fonde): è la sorgente dei `CONTAINS` e lo script dei `SCHEDULES`;
   - uno stub `TBL:` (`id`, `kind`, `name`) per ogni tabella che legge (6 sul demo), perché la fase 2 può non aver girato; lo strato `db` completa la riga (`merge_layers`);
-  - uno stub `M:<PACKAGE>.<ROUTINE>` (`id`, `kind`, `name`, senza `path`) per ogni routine di DB che chiama (1 sul demo: `M:PKG_FATTURAZIONE.CALCOLA_SCONTO`).
+  - uno stub `M:<PACKAGE>.<ROUTINE>` (`id`, `kind`, `name`, senza `path`) per ogni routine di DB che chiama (1 sul demo: `M:PKG_FATTURAZIONE.CALCOLA_SCONTO`); lo strato `db` completa la riga (`merge_layers`).
 
 ---
 
