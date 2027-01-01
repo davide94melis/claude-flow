@@ -354,7 +354,10 @@ def ingest(
 def render_rules(project_root: Path | str) -> int:
     """Write ``as-is/be/rules.jsonl`` and record its ``card_hash`` in the manifest; return the number of rules.
 
-    The rules are the last-revision claims of ``kind: design-recovery`` with a ``behavior.given``, ordered by id.
+    The rules are the last-revision claims of ``kind: design-recovery`` with a ``behavior.given``, ordered by id, except
+    those whose ``behavior.phase`` is a string other than ``backend`` (DP04b-11): a phase that writes rules of its own
+    marks them with its name there (the client's rules of the frontend phase carry ``frontend``), and phase 3 does not
+    render them. A claim with no ``phase``, or with a ``phase`` that is not a string, is a rule of phase 3.
 
     Raises:
         ScanRefused: the ledger or the manifest cannot be read or refreshed.
@@ -365,6 +368,7 @@ def render_rules(project_root: Path | str) -> int:
             claim for claim in _claims_last_rev(root).values()
             if claim.get("kind") == "design-recovery" and isinstance(claim.get("behavior"), dict)
             and isinstance(claim["behavior"].get("given"), str)
+            and not (isinstance(claim["behavior"].get("phase"), str) and claim["behavior"]["phase"] != PHASE)
         ),
         key=lambda claim: claim["id"],
     )
