@@ -376,7 +376,7 @@ def test_a_secret_looking_constant_is_redacted_in_the_context_block_and_the_limi
     assert '"MIN_PASSWORD_LENGTH": 8' in block and '"MAX_PASSWORD_LENGTH": 1024' in block
     assert '"MAX_QTA_RIGA": 9999' in block  # the constant of the trap T-FE-01, in the same shape
     assert block.count("‹SECRET") == 1
-    for key in ('"name": "verificaAccesso"', '"path": "@of-legacy/fe/webapp/menu.jsp"', '"conditions"', '"constants"'):
+    for key in ('"name": "verificaAccesso"', '"screen": "SC:@of-legacy/fe/webapp/menu.jsp#accesso"', '"conditions"', '"constants"'):
         assert key in block, key
 
 
@@ -393,6 +393,87 @@ def test_the_constants_of_an_entry_are_a_map_of_names_to_values_with_no_position
     assert [call.get("constants") for call in shown["handler"]["calls"]] == [{"MIN": 8}, None]
     assert form["handler"]["constants"] is constants  # the entry of the file is not touched
     assert bf._context_form({"screen": "x"}) == {"screen": "x"}  # an entry with no handler goes as it is
+
+
+def test_a_list_of_names_in_a_condition_of_a_handler_never_reaches_the_payload(extracted4, tmp_path):
+    """The text of a condition goes into the context block as it is in the entry of `validation-rules.json`; the code of
+    the same page goes through the embedded-data limit (`‹VALUES›`). The block must not show more than the code."""
+    root = copy_project(extracted4, tmp_path)
+    page = (
+        "\n<script>function controllaNome(f) {\n"
+        '  if (["Mario Rossi", "Anna Bianchi", "Luca Verdi", "Sara Neri", "Paolo Gialli"].indexOf(f.n.value) < 0) {\n'
+        "    return false;\n  }\n  return controllaCoda(f);\n}\n"
+        "function controllaCoda(f) {\n"
+        '  if ({101: "Giulia Marrone", 102: "Piero Bruni", 103: "Elena Fosco", 104: "Anna Gallo", 105: "Luca Moro"}'
+        "[f.k.value]) { return false; }\n"
+        "  return true;\n}</script>\n"
+        '<form name="anagrafica" action="menu.jsp" onsubmit="return controllaNome(this)">'
+        '<input name="n"><input name="k"></form>\n'
+    )
+    _commit_to_code(root, {"fe/webapp/menu.jsp": page.encode("utf-8")}, append=True)
+    _extract(root)
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    text, args = _payload_text(run), run.path.read_bytes().decode("utf-8")
+    for name in ("Mario", "Rossi", "Bianchi", "Gialli", "Giulia", "Marrone", "Bruni", "Fosco", "Gallo", "Moro"):
+        assert name not in text and name not in args, name
+    block = _block(text, VALIDATION_SOURCE)
+    assert "‹VALUES›.indexOf(f.n.value) < 0" in block  # the handler
+    assert "‹VALUES›[f.k.value]" in block  # a function it calls
+    assert "qta > MAX_QTA_RIGA" in block  # a condition with no table in it comes out as it was
+
+
+def test_the_text_of_a_condition_is_redacted_for_the_handler_and_for_each_call():
+    table = '["Mario Rossi", "Anna Bianchi", "Luca Verdi", "Sara Neri", "Paolo Gialli"]'
+    condition = {"line": 3, "text": f"{table}.indexOf(x) < 0"}
+    plain = {"line": 4, "text": "x.length < MIN"}
+    form = {"form": "f", "screen": "SC:@r/p.jsp", "handler": {
+        "name": "chk", "conditions": [condition, plain, "not an object"],
+        "calls": [{"name": "inner", "conditions": [condition]}, {"name": "bare"}],
+    }}
+    shown = bf._context_form(form)
+    assert shown["handler"]["conditions"] == [{"line": 3, "text": "‹VALUES›.indexOf(x) < 0"}, plain, "not an object"]
+    assert shown["handler"]["calls"][0]["conditions"] == [{"line": 3, "text": "‹VALUES›.indexOf(x) < 0"}]
+    assert "conditions" not in shown["handler"]["calls"][1]
+    assert form["handler"]["conditions"][0] is condition and condition["text"].startswith("[")  # the file entry is as it was
+
+
+def test_a_secret_word_in_a_name_does_not_replace_a_key_of_the_block(extracted4, tmp_path):
+    """The egress heuristic reads a string that holds `password`, `token`... and is followed by a comma as the key of a
+    pair, and redacts the next token. A handler `controllaPassword`, a function `verificaToken` it calls and a form
+    `secretForm` must leave every key of the block as it is."""
+    root = copy_project(extracted4, tmp_path)
+    page = (
+        "\n<script>function verificaToken(f) {\n  if (f.t.value.length < 4) { return false; }\n  return true;\n}\n"
+        "function controllaPassword(f) {\n  if (f.pw.value.length < 8) { return false; }\n  return verificaToken(f);\n}</script>\n"
+        '<form name="secretForm" action="menu.jsp" onsubmit="return controllaPassword(this)">'
+        '<input name="pw"><input name="t"></form>\n'
+    )
+    _commit_to_code(root, {"fe/webapp/menu.jsp": page.encode("utf-8")}, append=True)
+    _extract(root)
+    run = bf.prepare(root, slices=[SLICE], now=lambda: AT)
+    block = _block(_payload_text(run), VALIDATION_SOURCE)
+    assert "‹SECRET" not in block
+    entry = block[block.index('"screen": "SC:@of-legacy/fe/webapp/menu.jsp#secretForm"') - 1500:]
+    for key in ('"handler"', '"calls"', '"conditions"', '"constants"', '"name": "controllaPassword"',
+                '"name": "verificaToken"', '"onsubmit": "return controllaPassword(this)"', '"line"'):
+        assert key in entry, key
+    assert '"path"' not in block  # the path is in the `id` of every function and in the screen of the entry
+
+
+def test_the_entry_of_a_form_shows_the_screen_and_the_form_in_one_last_string_and_no_path():
+    form = {
+        "form": "secretForm", "screen": "SC:@r/p.jsp", "line": 4, "onsubmit": "return chk(this)",
+        "handler": {"name": "chk", "id": "M:@r/p.js#chk/1", "path": "@r/p.js", "line": 1, "calls": [
+            {"name": "inner", "id": "M:@r/q.js#inner/1", "path": "@r/q.js"},
+        ]},
+    }
+    shown = bf._context_form(form)
+    assert shown["screen"] == "SC:@r/p.jsp#secretForm" and "form" not in shown
+    assert "path" not in shown["handler"] and "path" not in shown["handler"]["calls"][0]
+    assert shown["handler"]["id"] == "M:@r/p.js#chk/1" and shown["handler"]["calls"][0]["id"] == "M:@r/q.js#inner/1"
+    assert sorted(shown)[-1] == "screen"  # the keys of the block are sorted: the string with the name of the form is last
+    assert sorted(shown["handler"])[-1] == "name" and sorted(shown["handler"]["calls"][0])[-1] == "name"
+    assert form["handler"]["path"] == "@r/p.js" and form["form"] == "secretForm"  # the file entry is as it was
 
 
 def test_a_data_table_in_a_script_of_an_html_page_is_redacted(extracted4, tmp_path):

@@ -22,7 +22,7 @@ says ``blocked``). ``prepare`` writes ``as-is/.work/frontend/args.json`` and one
 (``payload_path`` is absolute, ruling R53). The estimate is its own: one agent per slice, as phase 6 counts one per
 tree. The lines ``frontend-prepare`` prints are those of phase 3 (``summary_lines``): ``estimates`` carries the count.
 
-Two things keep the egress filter honest here (invariant 3), and both have a test:
+Four things keep the egress filter honest here (invariant 3), and each has a test:
 
 * The filter reads a value by the NAME of its key (``*_PASSWORD``, ``*_TOKEN``...). A constant of a handler written as
   ``{"name": "DB_PASSWORD", "value": "..."}`` would give it the next key, not the value: so the block shows the
@@ -30,17 +30,32 @@ Two things keep the egress filter honest here (invariant 3), and both have a tes
   The block has the language ``CONTEXT_LANGUAGE``: not ``None`` (an unknown language redacts an unquoted number of four
   digits under such a name, a limit of the form) and not ``json`` (it would shape a list of conditions into
   ``‹VALUES›``).
+* A condition is code, and the block is not read as code: a list of names or a table of records written in an ``if``
+  would stay in the clear, while the same line in the page becomes ``‹VALUES›``. So the ``text`` of every condition goes
+  through ``redact(..., language="javascript")`` before it enters the block (``CONDITION_LANGUAGE``).
+* The filter also reads a string that holds ``password``, ``token``, ``secret``... and is followed by a comma as the key
+  of a pair (``"<key>", "<value>"``), and redacts the next token: a handler ``controllaPassword`` would take the key
+  after ``name``, and a form ``secretForm`` the key after ``form``. The keys of the block are sorted, so the entry is
+  shaped to leave no such string before a comma: a function shows no ``path`` (it is in its ``id``, and ``name`` is the
+  last key), and the entry shows the screen and the form in ONE string, ``SC:@<repo>/<path>#<form>``, under ``screen``
+  (the last key). The ``id`` of a function ends in ``/<arity>``, which no key can end with. A limit that stays, with
+  no leak: a constant whose string value holds one of the words, followed by another constant, still takes the name of
+  that constant.
 * The inventory calls an HTML page ``html``, which ``egress_embedded.EMBEDDED_LANGUAGES`` does not read: a table of data
   in its ``<script>`` would go out as it is. The payload gives the filter ``jsp`` for those files
   (``PAYLOAD_LANGUAGE``), the same markup with the same scripts. At ``ingest`` ``bridge_common.CitedSources`` reads the
-  cited file again with the language of the inventory, so a quote that includes a line the filter shaped is not found
-  there and is dropped: the safe side.
+  cited file again with the same mapping, so the quote of the model is checked against the text the model saw (a quote
+  that includes a line the filter shaped as ``‹VALUES›`` is found).
 
 The command needs the output of ``frontend-extract``: ``as-is/fe/screens.json``, ``as-is/fe/validation-rules.json``
 and the ``frontend`` layer of the graph (the screens, the entries of the pages and the endpoints they consume).
 The helpers of ``bridge``, ``bridge_common`` and ``scan`` keep the names they have today (DP04b-14): a rename in lane A
 must break this module in the open. ``_guarded_declared`` is copied, not imported, because it carries the name of
 this phase's prompt.
+
+The other half, ``ingest`` (the check of the result of the workflow, Task 11), is in ``bridge_frontend_ingest``: this file
+would pass 800 lines. ``bridge_frontend.ingest`` and ``bridge_frontend.IngestRun`` are loaded from there on first use (a
+module ``__getattr__``), because ``bridge_frontend_ingest`` imports this module and an import at the top would be a circle.
 """
 from __future__ import annotations
 
@@ -52,7 +67,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .bridge import _area, _selected_slices, _sources_of, payload_file_name, summary_lines
 from .bridge_common import PhaseBridge, read_json, read_rows, split_slice, utc_now
@@ -70,9 +85,12 @@ from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _o
 from .slices import estimate_cost, tokens_with_agent_context
 from .spans import repo_source, split_repo_source
 
+if TYPE_CHECKING:
+    from .bridge_frontend_ingest import IngestRun, ingest
+
 __all__ = [
-    "AGENTS_PER_SLICE", "DECLARED_PROMPT", "FRONTEND", "PROMPT_NAME", "PROMPT_VERSION", "PrepareRun", "Reach",
-    "declared_for", "prepare", "server_rules", "summary_lines",
+    "AGENTS_PER_SLICE", "DECLARED_PROMPT", "FRONTEND", "IngestRun", "PROMPT_NAME", "PROMPT_VERSION", "PrepareRun", "Reach",
+    "declared_for", "ingest", "prepare", "server_rules", "summary_lines",
 ]
 
 PHASE = "frontend"
@@ -88,6 +106,7 @@ USD_PLACES = 4
 RULES_SOURCE = f"{CLAIMS_PATH}#server-rules"
 REASON_NO_FILES = "no page or script in the slice: nothing for the model to read"
 CONTEXT_LANGUAGE = "markdown"  # a language that is neither an unquoted-secret one nor an embedded-data one (see above)
+CONDITION_LANGUAGE = "javascript"  # the language the text of a condition is redacted in (it is code, see above)
 PAYLOAD_LANGUAGE = {"html": "jsp"}  # the language the egress filter is given for a file, by the one of the inventory
 
 # Built once (as ``bridge.BACKEND``): patching a constant later does not change FRONTEND. The work folder and the path
@@ -260,23 +279,49 @@ def _constants_map(constants: Any) -> Any:
     return {item["name"]: item.get("value") for item in constants if isinstance(item, dict) and "name" in item}
 
 
+def _redacted_conditions(conditions: Any) -> Any:
+    """The ``conditions`` of a function with the ``text`` of each one through the embedded-data limit, as the code of the
+    page goes: a table of data written in an ``if`` becomes ``‹VALUES›``. Anything else is returned as it is."""
+    if not isinstance(conditions, list):
+        return conditions
+    return [
+        {**item, "text": redact(item["text"], language=CONDITION_LANGUAGE).text}
+        if isinstance(item, dict) and isinstance(item.get("text"), str) else item
+        for item in conditions
+    ]
+
+
+def _context_function(function: Mapping[str, Any]) -> dict:
+    """A function of an entry (the handler or one it calls) as the block shows it: no ``path`` (it is in the ``id``),
+    the ``constants`` as a map name -> value and the text of each condition redacted."""
+    shown = {key: value for key, value in function.items() if key != "path"}
+    if "constants" in shown:
+        shown["constants"] = _constants_map(shown["constants"])
+    if "conditions" in shown:
+        shown["conditions"] = _redacted_conditions(shown["conditions"])
+    return shown
+
+
 def _context_form(form: dict) -> dict:
-    """An entry of ``validation-rules.json`` as the context block of the payload shows it: the ``constants`` of the
-    handler and of each function it calls become a map name -> value (see the module docstring for why). The entry of
-    the file is not changed."""
+    """An entry of ``validation-rules.json`` as the context block of the payload shows it. The entry of the file is not
+    changed. See the module docstring for why of each of the three:
+
+    * ``screen`` and ``form`` become one string, ``<screen>#<form>``, under ``screen``, the last of the sorted keys (so
+      a form named ``secretForm`` is not followed by a comma and a key);
+    * the handler and each function it calls lose their ``path`` (``name`` is then their last key), their ``constants``
+      become a map name -> value and the ``text`` of each of their conditions goes through the embedded-data limit;
+    * an entry with no handler goes as it is.
+    """
+    shown = dict(form)
+    if isinstance(form.get("screen"), str) and isinstance(form.get("form"), str):
+        shown["screen"] = f"{form['screen']}#{shown.pop('form')}"
     handler = form.get("handler")
-    if not isinstance(handler, dict):
-        return form
-    shown = dict(handler)
-    if "constants" in handler:
-        shown["constants"] = _constants_map(handler["constants"])
-    if isinstance(handler.get("calls"), list):
-        shown["calls"] = [
-            {**call, "constants": _constants_map(call["constants"])}
-            if isinstance(call, dict) and "constants" in call else call
-            for call in handler["calls"]
-        ]
-    return {**form, "handler": shown}
+    if isinstance(handler, dict):
+        function = _context_function(handler)
+        if isinstance(handler.get("calls"), list):
+            function["calls"] = [_context_function(call) if isinstance(call, dict) else call for call in handler["calls"]]
+        shown["handler"] = function
+    return shown
 
 
 def _flat(value: Any) -> str:
@@ -513,3 +558,12 @@ def _write_payloads(root: Path, built: dict[str, Any], details: Mapping[str, _Pl
             "sources": plan.sources, "screens": plan.screens, "server_rules": plan.server_rules,
         })
     return entries
+
+
+def __getattr__(name: str) -> Any:
+    """``ingest`` and ``IngestRun``, from ``bridge_frontend_ingest`` (see the module docstring)."""
+    if name in ("IngestRun", "ingest"):
+        from . import bridge_frontend_ingest
+
+        return getattr(bridge_frontend_ingest, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
