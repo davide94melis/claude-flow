@@ -72,11 +72,11 @@ def extracted(built_db_project: Path, tmp_path_factory: pytest.TempPathFactory) 
 def test_the_extraction_writes_the_files_of_the_phase_and_the_three_files_of_the_layer(extracted) -> None:
     root, run = extracted
     assert isinstance(run, DbExtractRun)
-    assert run.written[:5] == [
-        f"{DB}/column-mapping.csv", f"{DB}/crud-matrix.csv", f"{DB}/extraction-report.json", f"{DB}/schema.json",
-        f"{LAYERS}/db.nodes.csv",
+    assert run.written[:7] == [
+        f"{DB}/column-mapping.csv", f"{DB}/crud-matrix.csv", f"{DB}/extraction-report.json", f"{DB}/relations.candidates.jsonl",
+        f"{DB}/relations.probes.csv", f"{DB}/schema.json", f"{LAYERS}/db.nodes.csv",
     ]
-    assert run.written[5:9] == [
+    assert run.written[7:11] == [
         f"{LAYERS}/db.edges.csv", f"{LAYERS}/db.frontier.csv", "as-is/graph/nodes.csv", "as-is/graph/edges.csv",
     ]
     assert all((root / rel).is_file() for rel in run.written)
@@ -366,8 +366,9 @@ def test_the_report_has_the_documented_keys_and_counters(extracted) -> None:
     assert report["files"] == {"ddl": 2, "plsql": 1, "seed": 1, "java": 6, "orm": 1}
     assert report["skipped"] == [{"path": f"{SOURCE}/{LEGACY_PATH}", "reason": "non-utf8"}]
     assert (report["tables"], report["views"], report["columns"], report["routines"], report["declared_fks"]) == (3, 1, 8, 3, 1)
-    assert (report["candidates"], report["candidates_skipped"]) == (0, 0)
-    assert report["probes"] == {"not_allowed": 0, "pending": 0, "done": 0, "refused": []}
+    # CLIENTI.STATO against STATI.COD_STATO; the foreign key the DDL declares and the join that repeats it are no candidate
+    assert (report["candidates"], report["candidates_skipped"]) == (1, 0)
+    assert report["probes"] == {"not_allowed": 0, "pending": 0, "done": 0, "refused": []}  # two databases: no table names one
     assert report["catalog"] == {"database": "", "imported": False}
     assert (report["collisions"], report["duplicates"], report["only_in_ddl"], report["only_in_catalog"]) == ([], [], [], [])
     assert report["orm"] == {"jpa_entities": 1, "hbm_classes": 0, "unsupported": []}

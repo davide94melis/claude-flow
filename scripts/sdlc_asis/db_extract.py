@@ -9,7 +9,9 @@ mapping and the extraction report (plan 04a, Task 11; DP04a-2, DP04a-3, DP04a-11
 3. for each repo the Java files are parsed once, and the same list feeds ``backend.sql_statements_of`` and
    ``db_orm.extract_orm`` (the SQL of the code, the ORM and the column mapping); the statements are kept in memory only
    (``SqlStatement.text`` is never written);
-4. the files are written: ``as-is/db/{schema.json,crud-matrix.csv,column-mapping.csv,extraction-report.json}`` and, when a
+4. the files are written: ``as-is/db/{schema.json,crud-matrix.csv,column-mapping.csv,extraction-report.json}``, the candidate
+   foreign keys and the probes (``relations.candidates.jsonl``, ``relations.probes.csv`` and, only while a probe is still
+   pending, ``as-is/.work/db/probes.sql``: see ``db_candidate_files``) and, when a
    catalog is in effect, the normalized ``as-is/db/catalog/*.csv``; the three files of the ``db`` layer
    (``db.nodes.csv``, ``db.edges.csv``, ``db.frontier.csv``), the merged graph, and the manifest (``extractor_versions``
    ``ddl``, ``catalog`` and ``orm``, all ``1.0``). Nothing is written before every input has been read and checked.
@@ -17,8 +19,9 @@ mapping and the extraction report (plan 04a, Task 11; DP04a-2, DP04a-3, DP04a-11
 The catalog: ``catalog`` (a folder) and ``database`` (the id of a ``granted`` database of the landscape) import an export;
 it is kept normalized under ``as-is/db/catalog/``. Without them, the catalog that an earlier run stored is read again:
 ``catalog.database`` of the previous ``extraction-report.json`` names the database, read before any file is written; if
-that database is no longer ``granted`` in the landscape the stored catalog is ignored and a warning says so. ``probes`` and
-``date`` are accepted and do nothing here (Task 12).
+that database is no longer ``granted`` in the landscape the stored catalog is ignored and a warning says so. ``probes`` (a CSV
+of probe results) and ``date`` (the day they were taken) merge the counts into the ``done`` rows of ``relations.probes.csv``;
+the rows already ``done`` are kept by every later extraction.
 
 ``table.database`` of ``schema.json`` is the id of the only database of the landscape when it declares one, else the id the
 catalog was imported for (a table of the export), else ``""``. The CRUD matrix and the column mapping keep only the tables
@@ -40,8 +43,9 @@ from pathlib import Path
 
 from .backend import SqlStatement, _parse_files, sql_statements_of
 from .backend_sql import sql_uses
+from .db_candidate_files import RelationFiles, relation_files
 from .db_catalog import Catalog, CatalogError, merge_catalog, normalized_files, read_catalog
-from .db_code import crud_rows
+from .db_code import code_joins, crud_rows
 from .db_ddl import DdlResult, parse_ddl
 from .db_landscape import DatabaseAsset, read_databases
 from .db_layer import build_layer, frontier_rows
@@ -53,6 +57,7 @@ from .db_outputs import (
     mapping_table, mapping_text, schema_document,
 )
 from .db_plsql import PlsqlResult, parse_plsql
+from .db_probes import probe_date
 from .db_sources import RepoSources, read_sources
 from .graph import merge_layers, write_layer
 from .inventory import inventory_rows
@@ -187,7 +192,7 @@ def _model(sources: list[RepoSources], plan: _CatalogPlan) -> tuple[DdlResult, S
 
 def _report(
     schema: SchemaModel, plsql: PlsqlResult, sources: list[RepoSources], codes: list[_Code], skipped: list[dict],
-    mapping: tuple[list[list[str]], int], edges: int, plan: _CatalogPlan, dialect: str,
+    mapping: tuple[list[list[str]], int], edges: int, plan: _CatalogPlan, dialect: str, relations: dict,
 ) -> dict:
     rows, left_out = mapping
     tables = list(schema.tables.values())
@@ -207,15 +212,15 @@ def _report(
         "columns": sum(len(table.columns) for table in tables),
         "routines": len(plsql.routines),
         "declared_fks": sum(len(table.foreign_keys) for table in tables),
-        "candidates": 0,
-        "candidates_skipped": 0,
+        "candidates": relations["candidates"],
+        "candidates_skipped": relations["candidates_skipped"],
         "edges": edges,
         "collisions": sorted(schema.collisions, key=lambda item: item["name"]),
         "duplicates": sorted(schema.duplicates, key=lambda i: (i["name"], i["repo"], i["path"], i["line"])),
         "only_in_ddl": list(schema.only_in_ddl),
         "only_in_catalog": list(schema.only_in_catalog),
         "catalog": {"database": plan.database, "imported": plan.catalog is not None},
-        "probes": {"not_allowed": 0, "pending": 0, "done": 0, "refused": []},
+        "probes": relations["probes"],
         "mapping": {
             "rows": len(rows), "different": sum(1 for row in rows if row[4] == "different"),
             "ambiguous": sum(code.orm.ambiguous for code in codes),
@@ -269,15 +274,20 @@ def db_extract(
 ) -> DbExtractRun:
     """Run the deterministic core of phase 2 on every granted and pinned repo and write its outputs (module docstring).
 
-    Same gate, settings and checkouts as ``scan``. ``probes`` and ``date`` are not used yet.
+    Same gate, settings and checkouts as ``scan``. ``probes`` is a CSV file of probe results and needs ``date``
+    (``YYYY-MM-DD``, the day the queries ran): see ``db_candidate_files``.
 
     Raises:
         ScanRefused: the project fails the gate, a setting is invalid, no repo can be read, the catalog is for a database
             that is unknown or not granted (the message names it), or the graph or the manifest cannot be refreshed.
+        ProbeError (a ``ScanRefused``): ``probes`` without a valid ``date``, a cell, a candidate or a database that the import
+            cannot take, or a stored result that cannot be read.
         CatalogError: the export, or the catalog stored by an earlier run, is not valid.
         ScanEnvironmentError: git is missing, or a checkout is missing or does not hold its pin. Nothing is written.
     """
     root = Path(project_root)
+    if probes is not None:
+        probe_date(date)
     warnings = _gate(root, sdlc_local, checkouts_dir)
     cfg = _settings(root, sdlc_local, checkouts_dir)
     targets, _unscanned = _targets(root)
@@ -298,12 +308,15 @@ def db_extract(
         for (target, _), (snapshot, rows, found) in zip(opened, inputs):
             with _environment(root, cfg, target):
                 codes.append(_read_code(snapshot, target.id, rows, found, schema))
-    return DbExtractRun(_assemble(root, assets, plan, ddl, schema, plsql, sources, codes), warnings)
+    joins = code_joins([statement for code in codes for statement in code.statements], plsql.statements)
+    files = relation_files(root, assets, schema, ddl, joins, [item for code in codes for item in code.orm.relations], probes, date)
+    warnings += files.warnings
+    return DbExtractRun(_assemble(root, assets, plan, ddl, schema, plsql, sources, codes, files), warnings)
 
 
 def _assemble(
     root: Path, assets: list[DatabaseAsset], plan: _CatalogPlan, ddl: DdlResult, schema: SchemaModel,
-    plsql: PlsqlResult, sources: list[RepoSources], codes: list[_Code],
+    plsql: PlsqlResult, sources: list[RepoSources], codes: list[_Code], files: RelationFiles,
 ) -> list[str]:
     ids = [asset.id for asset in assets]
     single = ids[0] if len(ids) == 1 else ""
@@ -315,13 +328,18 @@ def _assemble(
     skipped += [item for code in codes for item in code.skipped]
     skipped += [{"path": repo_source(repo, path), "reason": why} for code in codes for repo, path, _line, why in code.orm.problems]
     frontier = frontier_rows(assets, ddl.problems, plsql, [item for found in sources for item in found.unread_sql])
-    report = _report(schema, plsql, sources, codes, skipped, mapping, len(set(edges)), plan, dialect)
+    report = _report(schema, plsql, sources, codes, skipped, mapping, len(set(edges)), plan, dialect, files.report)
     texts = {
         SCHEMA_PATH: json_text(schema_document(schema, plsql.routines, dialect=dialect, databases=ids, single_database=single)),
         CRUD_PATH: crud_text(row for row in crud if row.table in schema.tables),
         MAPPING_PATH: mapping_text(mapping[0]),
         REPORT_PATH: json_text(report),
     }
+    texts.update(files.texts)
     if plan.catalog is not None:
         texts.update({f"{CATALOG_DIR}/{name}": text for name, text in normalized_files(plan.catalog).items()})
+    if files.script:
+        texts[PROBES_SQL_PATH] = files.script
+    else:
+        (root / PROBES_SQL_PATH).unlink(missing_ok=True)  # a script of an earlier run that has nothing left to ask
     return _write_all(root, texts, nodes, edges, frontier_text(frontier))
