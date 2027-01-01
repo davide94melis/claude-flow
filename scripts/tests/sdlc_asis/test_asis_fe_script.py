@@ -795,4 +795,16 @@ def test_a_function_that_is_assigned_and_not_called_stays_a_node():
 
 def test_a_number_with_too_many_digits_is_not_a_constant_and_not_an_error():
     script = read_script("var HUGE = " + "9" * 5000 + ";\nvar OK = 12;\nvar SMALL = 0x" + "f" * 5000 + ";\n")
-    assert [constant.name for constant in script.constants] == ["OK", "SMALL"]
+    assert [constant.name for constant in script.constants] == ["OK"]
+
+
+def test_an_integer_over_64_bits_is_not_a_constant_in_either_base():
+    """The cap is on the value (``bit_length() > 64``), not on the digits: 2**64-1 stays, 2**64 goes, in every base."""
+    script = read_script(
+        "var TOP = 18446744073709551615;\nvar OVER = 18446744073709551616;\n"
+        "var HTOP = 0xFFFFFFFFFFFFFFFF;\nvar HOVER = 0x10000000000000000;\n"
+        "var NEG = -18446744073709551616;\nvar NEGOK = -0xFFFFFFFFFFFFFFFF;\nvar F = 1.5e300;\n"
+    )
+    assert [(c.name, c.value) for c in script.constants] == [
+        ("TOP", 2**64 - 1), ("HTOP", 2**64 - 1), ("NEGOK", -(2**64 - 1)), ("F", 1.5e300),
+    ]

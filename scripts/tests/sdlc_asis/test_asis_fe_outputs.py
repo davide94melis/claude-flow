@@ -447,6 +447,21 @@ def test_a_script_included_twice_counts_where_it_is_included_last():
     assert entry["handler"]["constants"] == [{"name": "CAP", "value": 3, "path": "@r/fe/a.js", "line": 1}]
 
 
+def test_a_huge_hexadecimal_read_by_a_handler_is_no_constant_and_breaks_no_document():
+    """A hexadecimal of thousands of digits has no value the file can hold: the handler keeps its conditions, no constant
+    is recorded and every document is still rendered (it was a ``ValueError`` of ``json``)."""
+    page = _lines(
+        "<script>var BIG = 0x" + "f" * 5000 + "; var CAP = 7;",  # 1
+        "function chk(f) { if (f.v > BIG || f.w > CAP) { return false; } return true; }</script>",  # 2
+        '<form name="a" onsubmit="return chk(this)"></form>',  # 3
+    )
+    files = [_read("fe/p.jsp", page)]
+    documents = _documents(files)
+    (entry,) = json.loads(documents["validation"])["forms"]
+    assert [c["name"] for c in entry["handler"]["constants"]] == ["CAP"]
+    assert [c["text"] for c in entry["handler"]["conditions"]] == ["f.v > BIG || f.w > CAP"]
+
+
 def test_a_name_that_the_function_declares_does_not_take_the_constant_of_the_page():
     page = _lines(
         "<script>var MAX = 10; var STEP = 2;",  # 1

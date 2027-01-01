@@ -1,0 +1,475 @@
+"""Phase 4, the LLM half (plan 04b): ``prepare`` builds one egress-guarded payload per purchased slice of the frontend.
+
+The model reads payloads and nothing else (invariants 3 and 7). In phase 4 it derives the validation rules of the
+client, proposes a ``conflict_group`` when a rule of the client contradicts a rule of the server, judges the declared
+claims on the screens and names the states of the screens (DP04b-12). ``prepare`` is ``frontend-prepare``: for each
+slice that holds pages or scripts it builds ONE payload (DP04b-13) of three blocks, and a fourth thing outside it:
+
+1. ``as-is/fe/validation-rules.json#<slice>``, a ``doc`` source: the entries of ``validation-rules.json`` of the pages
+   of the slice;
+2. ``as-is/claims.jsonl#server-rules``, a ``doc`` source: the rules of the server that the pages reach, as id,
+   statement, given, when and then. They are the last-revision ``design-recovery`` claims with a ``behavior.given``
+   that are not refuted, are not the rules of another phase (``behavior.phase`` absent or ``backend``) and hold a
+   fact on a file of a Java module that a page or a script of the slice imports (``IMPORTS`` edges of phase 1);
+3. the JSP, HTML and JavaScript files of the slice (role ``code``, text): the only ``sources`` of ``args.json``, hence
+   the only files a citation may name. The two blocks above are context: ``bridge_common.check_citation`` reads only
+   ``@<repo>/<path>``;
+4. outside the payload, through ``_guarded_declared``: the declared claims that touch the slice (``declared_for``).
+
+Everything goes through ``egress.build_payload`` (redacted, refused if a personal datum is left, logged) and all the
+payloads are built before any file is written, so a blocked payload leaves nothing on disk (the log line it leaves
+says ``blocked``). ``prepare`` writes ``as-is/.work/frontend/args.json`` and one ``<slice>.payload.md`` per slice
+(``payload_path`` is absolute, ruling R53). The estimate is its own: one agent per slice, as phase 6 counts one per
+tree. The lines ``frontend-prepare`` prints are those of phase 3 (``summary_lines``): ``estimates`` carries the count.
+
+The command needs the output of ``frontend-extract``: ``as-is/fe/screens.json``, ``as-is/fe/validation-rules.json``
+and the ``frontend`` layer of the graph (the screens, the entries of the pages and the endpoints they consume).
+The helpers of ``bridge``, ``bridge_common`` and ``scan`` keep the names they have today (DP04b-14): a rename in lane A
+must break this module in the open. ``_guarded_declared`` is copied, not imported, because it carries the name of
+this phase's prompt.
+"""
+from __future__ import annotations
+
+import json
+import posixpath
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from .bridge import _area, _selected_slices, payload_file_name, summary_lines
+from .bridge_common import PhaseBridge, read_json, read_rows, split_slice, utc_now
+from .capabilities import read_facts, rule_claims
+from .config import interaction_language, usd_per_mtok
+from .egress import EGRESS_LOG, PayloadSource, ValueNumbering, build_payload, redact
+from .fe_graph import PAGE_LANGUAGES, SCRIPT_LANGUAGE, screen_id
+from .fe_outputs import SCREENS_PATH, VALIDATION_PATH, json_bytes
+from .graph import Edge, read_layer
+from .inventory import INVENTORY_PATH
+from .render_slices import _fixed
+from .repos import RepoError, RepoSnapshot
+from .rules import CLAIMS_PATH
+from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _open, _settings, _targets
+from .slices import estimate_cost, tokens_with_agent_context
+from .spans import repo_source, split_repo_source
+
+__all__ = [
+    "AGENTS_PER_SLICE", "DECLARED_PROMPT", "FRONTEND", "PROMPT_NAME", "PROMPT_VERSION", "PrepareRun", "Reach",
+    "declared_for", "prepare", "server_rules", "summary_lines",
+]
+
+PHASE = "frontend"
+PROMPT_NAME = "frontend-rules"
+PROMPT_VERSION = "1.0"
+WORK_DIR = "as-is/.work/frontend"
+ARGS_PATH = f"{WORK_DIR}/args.json"
+PROPOSALS_PATH = f"{WORK_DIR}/proposals.json"
+DECLARED_PROMPT = f"{PROMPT_NAME}:declared"  # the egress-log name of the declared statements
+DECLARED_TOPICS = frozenset({"architecture", "risk", "history"})
+JUDGED_STATUSES = frozenset({"declared", "confirmed", "refuted"})
+SERVER_PHASE = "backend"  # the ``behavior.phase`` of a rule of the server, when a claim has one (DP04b-11)
+CODE_LANGUAGES = (*PAGE_LANGUAGES, SCRIPT_LANGUAGE)
+AGENTS_PER_SLICE = 1  # phase 3 counts two per slice (extract, critique); the frontend has one pass
+USD_PLACES = 4
+RULES_SOURCE = f"{CLAIMS_PATH}#server-rules"
+REASON_NO_FILES = "no page or script in the slice: nothing for the model to read"
+
+# Built once, from the constants above (as ``bridge.BACKEND``): patching a constant later does not change FRONTEND.
+FRONTEND = PhaseBridge(
+    phase=PHASE, work_dir="as-is/.work/frontend/", prompt_name=PROMPT_NAME, prompt_version=PROMPT_VERSION,
+    rules_path="as-is/fe/validation-rules.json", extractor="regex+llm", extractor_version="1.0", method="static-read",
+    area_of=_area,
+)
+
+
+@dataclass(frozen=True)
+class PrepareRun:
+    """What ``prepare`` did: the path of ``args.json`` and the document written there (the same JSON, parsed)."""
+
+    path: Path
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Reach:
+    """What a sent slice shows of the frontend: the ids of its screens without ``SC:`` (``@<repo>/<path>``) and the
+    ``EP:`` ids of the endpoints that its pages and functions consume (``CONSUMES`` edges of the ``frontend`` layer)."""
+
+    screens: tuple[str, ...]
+    endpoints: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _Project:
+    """What ``prepare`` reads of the project, once, to build the payloads."""
+
+    screens: frozenset[str]  # the ids of ``screens.json`` without ``SC:``
+    forms: tuple[dict, ...]  # the entries of ``validation-rules.json``
+    consumes: Mapping[tuple[str, str], frozenset[str]]  # (repo, path) of a node of the layer -> the ``EP:`` it consumes
+    imports: tuple[Edge, ...]  # the edges of the ``scan`` layer
+    claims: Mapping[str, dict]  # the last revision of every claim
+    facts: Mapping[str, dict]
+    rows_by_key: Mapping[tuple[str, str], dict]  # the inventory, by ``(repo, path)``
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """What ``args.json`` says of a sent slice, besides its payload."""
+
+    sources: list[str]
+    screens: list[str]
+    server_rules: list[str]
+    reach: Reach
+
+
+# ---------------------------------------------------------------------------
+# reading the project
+# ---------------------------------------------------------------------------
+
+
+def _layer(root: Path, name: str) -> tuple[list, list[Edge]]:
+    try:
+        return read_layer(root / "as-is", name)
+    except (ValueError, UnicodeDecodeError, OSError) as exc:
+        raise ScanRefused(str(exc)) from exc
+
+
+def _read_project(root: Path, inventory: list[dict], *, with_facts: bool) -> _Project:
+    """The output of ``frontend-extract``, the ``scan`` layer, the ledger and (when a slice is sent) the facts.
+
+    Raises:
+        ScanEnvironmentError: ``screens.json`` or ``validation-rules.json`` is missing or is not what
+            ``frontend-extract`` writes, or the ``scan`` layer is missing.
+        ScanRefused: a layer, the ledger or the facts are malformed.
+    """
+    hint = "run `frontend-extract` first"
+    screens = read_json(root, SCREENS_PATH, hint)
+    validation = read_json(root, VALIDATION_PATH, hint)
+    entries = screens.get("screens") if isinstance(screens, dict) else None
+    forms = validation.get("forms") if isinstance(validation, dict) else None
+    if not isinstance(entries, list) or not isinstance(forms, list):
+        raise ScanEnvironmentError(f"{SCREENS_PATH} or {VALIDATION_PATH} is not a document of frontend-extract: {hint}")
+    ids = {
+        entry["id"][len("SC:"):] for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"].startswith("SC:")
+    }
+    nodes, edges = _layer(root, "frontend")
+    where = {node.id: (node.repo, node.path) for node in nodes}
+    consumes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for edge in edges:
+        if edge.rel == "CONSUMES" and edge.src in where and edge.dst.startswith("EP:"):
+            consumes[where[edge.src]].add(edge.dst)
+    scan_nodes, scan_edges = _layer(root, "scan")
+    if not scan_nodes:
+        raise ScanEnvironmentError("the scan layer of the graph is missing: run `scan` first")
+    return _Project(
+        screens=frozenset(ids), forms=tuple(form for form in forms if isinstance(form, dict)),
+        consumes={key: frozenset(value) for key, value in consumes.items()}, imports=tuple(scan_edges),
+        claims=_claims_last_rev(root), facts=read_facts(root) if with_facts else {},
+        rows_by_key={(row["repo"], row["path"]): row for row in inventory},
+    )
+
+
+def _frontend_rows(inventory: Iterable[dict], name: str) -> list[dict]:
+    """The inventory rows of the pages and scripts of the slice ``name`` that may enter a payload (code, text)."""
+    repo, module = split_slice(name)
+    rows = (
+        row for row in inventory
+        if row["repo"] == repo and row["module"] == module and row["language"] in CODE_LANGUAGES
+        and row["role"] == "code" and row["content"] == "text"
+    )
+    return sorted(rows, key=lambda row: row["path"])
+
+
+def _sources_of(snapshot: RepoSnapshot, repo: str, rows: list[dict]) -> list[PayloadSource]:
+    sources = []
+    for row in rows:
+        text = snapshot.read_text(row["path"])
+        if text is not None:
+            sources.append(PayloadSource(repo_source(repo, row["path"]), text, row["role"], row["language"]))
+    return sources
+
+
+# ---------------------------------------------------------------------------
+# the rules of the server
+# ---------------------------------------------------------------------------
+
+
+def _fact_module(fact: Any, module_of: Mapping[tuple[str, str], str]) -> tuple[str, str] | None:
+    """``(repo, module)`` of the code file a fact is anchored on, or ``None`` (an unknown fact, a document, a file that
+    the inventory does not know)."""
+    located = split_repo_source(fact.get("source_file")) if isinstance(fact, Mapping) else None
+    module = module_of.get(located) if located is not None else None
+    return (located[0], module) if located is not None and module is not None else None
+
+
+def server_rules(
+    claims: Mapping[str, dict], facts: Mapping[str, dict], module_of: Mapping[tuple[str, str], str],
+    imported: set[tuple[str, str]],
+) -> list[dict]:
+    """The rules of the server the model reads next to the client (DP04b-13), by claim id.
+
+    A rule is a last-revision ``design-recovery`` claim with a string ``behavior.given`` that is not refuted
+    (``capabilities.rule_claims``) and is not the rule of another phase: a ``behavior.phase`` that is a string other
+    than ``backend`` is the client's (DP04b-11), while a claim with no ``phase`` is the server's. ``imported`` holds the
+    ``(repo, module)`` of the Java modules that the slice imports; a rule counts when one of its facts is anchored on a
+    file of one of them. ``module_of`` maps ``(repo, path)`` to the module of the inventory.
+    """
+    found = []
+    for rule in rule_claims(claims):
+        phase = rule["behavior"].get("phase")
+        if isinstance(phase, str) and phase != SERVER_PHASE:
+            continue
+        if any(_fact_module(facts.get(fact_id), module_of) in imported for fact_id in rule.get("evidence") or []):
+            found.append(rule)
+    return found
+
+
+def _imported_modules(
+    edges: Iterable[Edge], files: set[str], rows_by_key: Mapping[tuple[str, str], dict]
+) -> set[tuple[str, str]]:
+    """``(repo, module)`` of the Java files that ``files`` (``F:@<repo>/<path>`` ids) import, by ``IMPORTS`` edges."""
+    modules = set()
+    for edge in edges:
+        located = split_repo_source(edge.dst[len("F:"):]) if edge.dst.startswith("F:") else None
+        row = rows_by_key.get(located) if located is not None else None
+        if edge.rel == "IMPORTS" and edge.src in files and row is not None and row["language"] == "java":
+            modules.add((row["repo"], row["module"]))
+    return modules
+
+
+def _flat(value: Any) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _rules_text(rules: Iterable[dict]) -> str:
+    """The text of the server-rules block: ``<id>: <statement>`` and its given, when and then, one line each."""
+    lines = []
+    for rule in rules:
+        lines.append(f"{rule['id']}: {_flat(rule.get('statement'))}")
+        behavior = rule["behavior"]
+        parts = [(key, behavior[key]) for key in ("given", "when", "then") if isinstance(behavior.get(key), str)]
+        lines += [f"  {key}: {_flat(value)}" for key, value in parts]
+    return "".join(line + "\n" for line in lines)
+
+
+# ---------------------------------------------------------------------------
+# the declared claims
+# ---------------------------------------------------------------------------
+
+
+def _strings(scope: Mapping[str, Any], key: str) -> list[str]:
+    value = scope.get(key)
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _screen_keys(screen: str) -> set[str]:
+    """What a ``scope.screens`` entry may say to name the screen ``@<repo>/<path>``: its id, its path or its file name,
+    case folded."""
+    located = split_repo_source(screen)
+    path = located[1] if located is not None else screen
+    return {screen.casefold(), path.casefold(), posixpath.basename(path).casefold()}
+
+
+def _touches(scope: Mapping[str, Any], reach: Reach) -> bool:
+    wanted = {entry.casefold() for entry in _strings(scope, "screens")}
+    if wanted and any(wanted & _screen_keys(screen) for screen in reach.screens):
+        return True
+    endpoints = set(_strings(scope, "endpoints"))
+    return any({endpoint, endpoint.removeprefix("EP:")} & endpoints for endpoint in reach.endpoints)
+
+
+def _judgeable(claim: Mapping[str, Any]) -> bool:
+    """Whether the model may judge the claim, whatever the slice (DP04b-13, from R04d-4): a declared claim of a topic
+    and a status of the closed sets, about screens or endpoints and about no interface and no job (contracts, section
+    7)."""
+    scope, status, topic = claim.get("scope"), claim.get("status"), claim.get("topic")
+    if claim.get("kind") != "declared" or not isinstance(scope, Mapping) or not isinstance(claim.get("statement"), str):
+        return False
+    if not (isinstance(status, str) and isinstance(topic, str)):
+        return False
+    if status not in JUDGED_STATUSES or topic not in DECLARED_TOPICS:
+        return False
+    return bool(_strings(scope, "screens") or _strings(scope, "endpoints")) and not (
+        _strings(scope, "interfaces") or _strings(scope, "jobs")
+    )
+
+
+def declared_for(claims: Mapping[str, dict], reach: Mapping[str, Reach]) -> list[dict]:
+    """The declared claims the model may judge (DP04b-13), by claim id: ``{id, statement, slices}``.
+
+    Last revision, ``kind: declared``, a ``topic`` of ``DECLARED_TOPICS``, a ``status`` of ``JUDGED_STATUSES``, a
+    non-empty ``scope.screens`` or ``scope.endpoints`` and no ``scope.interfaces`` or ``scope.jobs``. ``reach`` maps
+    each sent slice to what it shows; ``slices`` lists the ones the claim touches, in the order of ``reach``. A
+    ``scope.screens`` entry touches a screen when it is equal, ignoring case, to its id without ``SC:``, to its path or
+    to its file name; a ``scope.endpoints`` entry touches a consumed endpoint when it is equal to its ``EP:`` id, with
+    or without the ``EP:``. ``scope.repos`` and ``scope.modules`` do not decide.
+    """
+    offered = []
+    for claim_id, claim in sorted(claims.items()):
+        if not _judgeable(claim):
+            continue
+        slices = [name for name, item in reach.items() if _touches(claim["scope"], item)]
+        if slices:
+            offered.append({"id": claim_id, "statement": claim["statement"], "slices": slices})
+    return offered
+
+
+def _guarded_declared(root: Path, declared: list[dict], clock: Callable[[], datetime]) -> list[dict]:
+    """The declared claims with their statements through the egress builder (one log line for all of them).
+
+    Rewritten here, not imported from ``bridge``, because it carries the name and the version of the prompt of this
+    phase. ``test_guarded_declared_copy_redacts_like_the_phase_3_original`` keeps it equal to the original.
+    The text that goes into ``args.json`` is the redaction numbered in the same order as in the payload.
+    """
+    if not declared:
+        return []
+    sources = [PayloadSource(f"{CLAIMS_PATH}#{item['id']}", item["statement"], "doc", None) for item in declared]
+    build_payload(sources, prompt=DECLARED_PROMPT, prompt_version=PROMPT_VERSION, log_path=root / EGRESS_LOG, now=clock)
+    numbering = ValueNumbering()
+    return [{**item, "statement": redact(item["statement"], numbering=numbering).text} for item in declared]
+
+
+# ---------------------------------------------------------------------------
+# prepare
+# ---------------------------------------------------------------------------
+
+
+def _estimate_lines(estimates: dict[str, Any]) -> dict[str, dict]:
+    """One agent per slice (``AGENTS_PER_SLICE``): phase 3 counts two per slice, so ``bridge`` has its own copy."""
+    return {
+        name: {
+            "tokens_in": item.tokens_in, "tokens_out": item.tokens_out, "usd": _fixed(item.usd, USD_PLACES),
+            "agents": AGENTS_PER_SLICE,
+            "tokens_with_agent_context": tokens_with_agent_context(item, agents=AGENTS_PER_SLICE),
+        }
+        for name, item in estimates.items()
+    }
+
+
+def _slice_sources(
+    name: str, rows: list[dict], code: list[PayloadSource], project: _Project
+) -> tuple[list[PayloadSource], _Plan]:
+    """The sources of the payload of the slice ``name`` (the two context blocks, then ``code``) and its plan."""
+    repo = split_slice(name)[0]
+    pages = [row for row in rows if row["language"] in PAGE_LANGUAGES]
+    screens = [repo_source(repo, row["path"]) for row in pages if repo_source(repo, row["path"]) in project.screens]
+    page_ids = {screen_id(repo, row["path"]) for row in pages}
+    forms = [form for form in project.forms if form.get("screen") in page_ids]
+    module_of = {key: row["module"] for key, row in project.rows_by_key.items()}
+    imported = _imported_modules(project.imports, {"F:" + source.source_file for source in code}, project.rows_by_key)
+    rules = server_rules(project.claims, project.facts, module_of, imported)
+    consumed = frozenset().union(
+        *(project.consumes.get((row["repo"], row["path"]), frozenset()) for row in rows)
+    )
+    sources = [
+        PayloadSource(f"{VALIDATION_PATH}#{name}", json_bytes({"forms": forms}).decode("utf-8"), "doc", None),
+        PayloadSource(RULES_SOURCE, _rules_text(rules), "doc", None),
+        *code,
+    ]
+    plan = _Plan(
+        sources=[source.source_file for source in code], screens=screens, server_rules=[rule["id"] for rule in rules],
+        reach=Reach(tuple(screens), consumed),
+    )
+    return sources, plan
+
+
+def prepare(
+    project_root: Path | str,
+    *,
+    slices: list[str] | None = None,
+    sdlc_local: Path | None = None,
+    checkouts_dir: Path | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> PrepareRun:
+    """Build the payloads and ``args.json`` of the workflow ``sdlc-asis-frontend-rules``; return the path and the args.
+
+    The slices are ``slices`` (they win) or the ones of ``as-is/slice-selection.json``. Only the slices with pages or
+    scripts in a granted and pinned repo are sent; the others are listed under ``skipped`` with the reason. Every
+    payload is built (and logged) before any file is written, so a blocked payload leaves no payload on disk.
+
+    Raises:
+        ScanRefused: the project fails the gate, a setting is invalid, or a layer or the ledger is malformed.
+        ScanEnvironmentError: no selection (and no ``slices``), ``scan`` or ``frontend-extract`` not run, a checkout
+            missing.
+        egress.EgressBlocked, egress.EgressRefused: a payload may not leave; the message holds counts only.
+    """
+    root = Path(project_root)
+    clock = now or utc_now
+    _gate(root, sdlc_local, checkouts_dir)
+    cfg = _settings(root, sdlc_local, checkouts_dir)
+    try:
+        usd_in, usd_out = usd_per_mtok(cfg)
+        language = interaction_language(cfg)
+    except ValueError as exc:
+        raise ScanRefused(f"invalid setting: {exc}") from exc
+    wanted = list(dict.fromkeys(slices)) if slices else _selected_slices(root)
+    inventory = read_rows(root, INVENTORY_PATH, "run `scan` first")
+    targets = {target.id: target for target in _targets(root)[0]}
+    plans: dict[str, list[dict]] = {}
+    skipped: list[dict] = []
+    for name in wanted:
+        rows, repo = _frontend_rows(inventory, name), split_slice(name)[0]
+        if not rows:
+            skipped.append({"slice": name, "reason": REASON_NO_FILES})
+        elif repo not in targets:
+            skipped.append({"slice": name, "reason": f"repo {repo} is not granted and pinned in the landscape"})
+        else:
+            plans[name] = rows
+    project = _read_project(root, inventory, with_facts=bool(plans))
+    built: dict[str, Any] = {}
+    chars: dict[str, int] = {}
+    details: dict[str, _Plan] = {}
+    with ExitStack() as stack:
+        snapshots: dict[str, RepoSnapshot] = {}
+        for name, rows in plans.items():
+            repo = split_slice(name)[0]
+            if repo not in snapshots:
+                snapshots[repo] = _open(stack, root, cfg, targets[repo])
+            try:
+                code = _sources_of(snapshots[repo], repo, rows)
+            except RepoError as exc:
+                raise ScanEnvironmentError(f"cannot read {name} at the pin: {exc}") from exc
+            if not code:
+                skipped.append({"slice": name, "reason": REASON_NO_FILES})
+                continue
+            sources, details[name] = _slice_sources(name, rows, code, project)
+            chars[name] = sum(len(source.text) for source in sources)  # before redaction (ruling R25)
+            built[name] = build_payload(
+                sources, prompt=PROMPT_NAME, prompt_version=PROMPT_VERSION, log_path=root / EGRESS_LOG, now=clock
+            )
+    skipped.sort(key=lambda item: wanted.index(item["slice"]))
+    offered = declared_for(project.claims, {name: plan.reach for name, plan in details.items()})
+    declared = _guarded_declared(root, offered, clock)  # before any file is written
+    entries = _write_payloads(root, built, details)
+    document = {
+        "prompt_version": PROMPT_VERSION, "language": language, "model": None, "slices": entries,
+        "declared": declared, "skipped": skipped,
+        "estimates": _estimate_lines(estimate_cost(chars, usd_in, usd_out)),
+    }
+    path = root / ARGS_PATH
+    path.write_bytes((json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return PrepareRun(path, document)
+
+
+def _write_payloads(root: Path, built: dict[str, Any], details: Mapping[str, _Plan]) -> list[dict]:
+    """Write ``<WORK_DIR>/<payload_file_name(slice)>`` for each payload; the ``slices`` of args.
+
+    ``payload_path`` is ABSOLUTE (ruling R53): the subagents of the workflow read it as it is and do not run in the
+    project root. ``sources`` are the citable files only, ``screens`` the ids without ``SC:`` (the form that
+    ``scope.screens`` has, DP04b-12) and ``server_rules`` the ids of the rules of the server in the payload.
+    """
+    (root / WORK_DIR).mkdir(parents=True, exist_ok=True)
+    entries = []
+    for name, payload in built.items():
+        target = root / WORK_DIR / payload_file_name(name)
+        target.write_bytes(payload.text.encode("utf-8"))
+        plan = details[name]
+        entries.append({
+            "slice": name, "payload_path": target.resolve().as_posix(), "payload_sha256": payload.sha256,
+            "sources": plan.sources, "screens": plan.screens, "server_rules": plan.server_rules,
+        })
+    return entries
