@@ -258,8 +258,10 @@ def test_conflicts_with_that_is_not_a_list_is_logged_and_ignored(fe):
 
 
 def test_a_slug_without_members_is_ignored_in_silence(fe):
-    outcome, proposals = _ingest(fe, rules=[_rule(conflict_group="alone"), _rule(conflicts_with=[], conflict_group="alone")])
-    assert outcome.rejected == [] and all("conflict_group" not in item["claim"] for item in proposals["proposals"])
+    other = _rule(conflicts_with=[], conflict_group="alone", statement="WHEN another limit is crossed THE SYSTEM SHALL block")
+    outcome, proposals = _ingest(fe, rules=[_rule(conflict_group="alone"), other])
+    assert outcome.created == 2 and outcome.rejected == []
+    assert all("conflict_group" not in item["claim"] for item in proposals["proposals"])
 
 
 # -- the states of the screens ----------------------------------------------------------------------------

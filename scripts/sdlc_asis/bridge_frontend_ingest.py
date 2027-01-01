@@ -32,7 +32,8 @@ never costs the proposals of the others.
   a group if no member is left (the group is a proposal of the model that the person confirms with ``apply``).
   A rule whose statement (blanks collapsed, case ignored) and screens are those of a live rule of phase 4 that the ledger
   has already is not born again: ``already in the ledger as <id>``, so that the same result run again after ``apply`` makes
-  nothing (a rule is compared with the ledger, not with the other rules of its result).
+  nothing. The same holds for an earlier rule of the same result (``already proposed in this result as <id>``): of two equal
+  rules the first is born, and one that was turned away for its citations or its screens does not count.
 * ``states[]``, the names of the states of the screens: a ``design-recovery`` claim with ``status: inferred``, no
   ``behavior``, one screen in ``scope.screens`` and the statement ``"<name>: <description>"``. The name and the
   description follow the rules of phase 6 (``bridge_capabilities.check_name`` and ``MAX_DESCRIPTION_CHARS``). The name is
@@ -94,6 +95,7 @@ REASON_DESCRIPTION = f"malformed description: one sentence of at most {MAX_DESCR
 REASON_VERDICT = "malformed verdict: claim_id and verdict (confirmed or refuted) are required"
 REASON_NOT_OFFERED = "claim not sent to the model for this slice"
 REASON_ALREADY = "already in the ledger as {}"
+REASON_SAME_RESULT = "already proposed in this result as {}"
 
 
 def _same_statement(statement: str) -> str:
@@ -222,9 +224,10 @@ class _State:
         screens = self.screens(label, item, entry.get("screens"))
         if screens is None:
             return
-        known = self.client_rules.get((_same_statement(statement), tuple(screens)))
+        same = (_same_statement(statement), tuple(screens))
+        known = self.client_rules.get(same)
         if known is not None:
-            return self.reject(label, REASON_ALREADY.format(known))
+            return self.reject(label, (REASON_ALREADY if known in self.claims else REASON_SAME_RESULT).format(known))
         facts = self.facts(label, entry.get("citations"), set(item.get("sources") or []), confidence)
         if facts is None:
             return
@@ -244,6 +247,7 @@ class _State:
             claim["conflict_group"] = group
         claim["behavior"] = {**dict(zip(("given", "when", "then"), parts)), "phase": FRONTEND.phase}
         self.created.append(Proposal(claim_id, "create", claim, tuple(facts), f"{claim_id}: client rule of {item['slice']}"))
+        self.client_rules[same] = claim_id  # the next rule of the result with this statement and these screens is a copy
         for member in joining:
             revised = revise(self.claims[member], conflict_group=group)
             summary = f"{member}: conflict group {group} with {claim_id}"

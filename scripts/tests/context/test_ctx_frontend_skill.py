@@ -715,4 +715,6 @@ def test_a_rule_with_no_screen_of_the_slice_is_said_to_be_rejected(text):
     for needle in ("nessuna pagina include", "Fra le righe `rejected:`", "almeno una schermata"):
         assert needle in step, needle
     llm = _llm_step(text)
-    assert "Una regola di uno script che nessuna pagina include, né della slice né di un'altra" in llm
+    assert "una regola di uno script che nessuna pagina include, né della slice né di un'altra" in llm
+    assert "In una slice che ha schermate" in llm  # a slice of orphan scripts has no screen: the rule is born without one
+    assert "nasce senza `scope.screens`" in llm

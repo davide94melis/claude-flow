@@ -24,7 +24,9 @@ screens in ``screens`` (``frontend-ingest`` takes them in ``rule.screens`` and `
 and the entries of validation follow the screens, not the files of the slice; but the model sees the CODE only of the files
 it bought: an entry shows the conditions and the constants only of the functions that are in a file of the slice, and a
 function of any other file is its ``id`` and the note ``outside the bought slices`` (``OUTSIDE_NOTE``), with no condition,
-no constant and, for a handler, nothing of what it calls.
+no constant and, for a handler, nothing of what it calls. The value of a constant declared in another file, even one that a
+function of the slice uses, is that note too (its name stays), and the ``onsubmit`` text of a page that is not in the
+slice is left out.
 
 Everything goes through ``egress.build_payload`` (redacted, refused if a personal datum is left, logged) and all the
 payloads are built before any file is written, so a blocked payload leaves nothing on disk (the log line it leaves
@@ -32,7 +34,8 @@ says ``blocked``). ``prepare`` writes ``as-is/.work/frontend/args.json`` and one
 (``payload_path`` is absolute, ruling R53). The estimate is its own: one agent per slice, as phase 6 counts one per
 tree. The lines ``frontend-prepare`` prints are those of phase 3 (``summary_lines``): ``estimates`` carries the count; then
 one line for each slice with the rules of the server it carries (``server_rule_lines``), the ``notes`` of ``PrepareRun`` (the
-secrets redacted in tags) and, on stderr, its ``warnings``: a slice with forms that reaches no rule of the server.
+secrets redacted in tags) and, on stderr, its ``warnings``: a slice whose screens have forms (every form of ``screens.json``,
+with an ``onsubmit`` or not: the model can derive rules from the fields of any) and that reaches no rule of the server.
 
 Six things keep the egress filter honest here (invariant 3), and each has a test:
 
@@ -70,6 +73,9 @@ Six things keep the egress filter honest here (invariant 3), and each has a test
   ``build_payload`` sees it, with the list of names of ``egress`` (``_SECRET_KEYWORD``) and its minimum length of a
   secret, and the count is the second line of the egress log of the slice (``TAGS_PROMPT``) and a ``note:`` of the
   command. At ``ingest`` the page is read again without it, so a quote on one of those lines may be dropped: the safe side.
+  Its limits (each one pinned by a test): the prefix of the ``c:set`` is ``c`` (``<core:set>`` is not read), the
+  attributes want quotes (``<meta name=token content=abc>`` is not read), and a ``<meta property="api-key">`` (the Open
+  Graph form) names no secret here, because the name is ``name``.
 
 The command needs the output of ``frontend-extract``: ``as-is/fe/screens.json``, ``as-is/fe/validation-rules.json``
 and the ``frontend`` layer of the graph (the screens, the entries of the pages and the endpoints they consume).
@@ -177,6 +183,7 @@ class _Project:
     screens: frozenset[str]  # the ids of ``screens.json`` without ``SC:``
     scripts: Mapping[str, frozenset[str]]  # a screen of them -> the scripts it includes (``@<repo>/<path>``)
     forms: tuple[dict, ...]  # the entries of ``validation-rules.json``
+    form_counts: Mapping[str, int]  # a screen of them -> the forms of the page in ``screens.json`` (with or without ``onsubmit``)
     consumes: Mapping[tuple[str, str], frozenset[str]]  # (repo, path) of a node of the layer -> the ``EP:`` it consumes
     imports: tuple[Edge, ...]  # the edges of the ``scan`` layer
     claims: Mapping[str, dict]  # the last revision of every claim
@@ -193,7 +200,7 @@ class _Plan:
     screens: list[str]  # the screens the slice reaches (see the module docstring)
     server_rules: list[str]
     reach: Reach
-    forms: int  # the entries of validation in its context block
+    forms: int  # the forms, with or without ``onsubmit``, of the screens it reaches (``screens.json``)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +242,10 @@ def _read_project(root: Path, inventory: list[dict], *, with_facts: bool) -> _Pr
         entry["id"][len("SC:"):]: frozenset(item for item in entry.get("scripts") or () if isinstance(item, str))
         for entry in screen_entries if isinstance(entry.get("scripts"), list)
     }
+    form_counts = {
+        entry["id"][len("SC:"):]: len([form for form in entry.get("forms") or () if isinstance(form, dict)])
+        for entry in screen_entries if isinstance(entry.get("forms"), list)
+    }
     nodes, edges = _layer(root, "frontend")
     where = {node.id: (node.repo, node.path) for node in nodes}
     consumes: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -247,6 +258,7 @@ def _read_project(root: Path, inventory: list[dict], *, with_facts: bool) -> _Pr
     rows_by_key = {(row["repo"], row["path"]): row for row in inventory}
     return _Project(
         screens=frozenset(ids), scripts=scripts, forms=tuple(form for form in forms if isinstance(form, dict)),
+        form_counts=form_counts,
         consumes={key: frozenset(value) for key, value in consumes.items()}, imports=tuple(scan_edges),
         claims=_claims_last_rev(root), facts=read_facts(root) if with_facts else {}, rows_by_key=rows_by_key,
         module_of={key: row["module"] for key, row in rows_by_key.items()},
@@ -324,12 +336,17 @@ def _imported_modules(
     return modules
 
 
-def _constants_map(constants: Any) -> Any:
+def _constants_map(constants: Any, files: AbstractSet[str] | None = None) -> Any:
     """The ``constants`` of a function of ``validation-rules.json`` (a list of ``{name, value, path, line}``) as a map
-    ``{name: value}``; anything else (no ``constants`` key, a value that is not a list) is returned as it is."""
+    ``{name: value}``; anything else (no ``constants`` key, a value that is not a list) is returned as it is. With
+    ``files``, the source files of the slice, a constant declared in any other file (its ``path``; none is the same) is
+    its name and ``OUTSIDE_NOTE`` in place of the value: the value is code of a file the slice did not buy."""
     if not isinstance(constants, list):
         return constants
-    return {item["name"]: item.get("value") for item in constants if isinstance(item, dict) and "name" in item}
+    return {
+        item["name"]: item.get("value") if files is None or item.get("path") in files else OUTSIDE_NOTE
+        for item in constants if isinstance(item, dict) and "name" in item
+    }
 
 
 def _redacted_conditions(conditions: Any, numbering: ValueNumbering) -> Any:
@@ -347,12 +364,13 @@ def _redacted_conditions(conditions: Any, numbering: ValueNumbering) -> Any:
 def _context_function(function: Mapping[str, Any], numbering: ValueNumbering, files: AbstractSet[str] | None = None) -> dict:
     """A function of an entry (the handler or one it calls) as the block shows it: no ``path`` (it is in the ``id``),
     the ``constants`` as a map name -> value and the text of each condition redacted. With ``files`` (the source files of
-    the slice), a function whose ``path`` is not one of them is only its ``id`` and ``OUTSIDE_NOTE``."""
+    the slice), a function whose ``path`` is not one of them is only its ``id`` and ``OUTSIDE_NOTE``, and a constant
+    of the function declared in another file shows ``OUTSIDE_NOTE`` for its value."""
     if files is not None and function.get("path") not in files:
         return {**({"id": function["id"]} if "id" in function else {}), "note": OUTSIDE_NOTE}
     shown = {key: value for key, value in function.items() if key != "path"}
     if "constants" in shown:
-        shown["constants"] = _constants_map(shown["constants"])
+        shown["constants"] = _constants_map(shown["constants"], files)
     if "conditions" in shown:
         shown["conditions"] = _redacted_conditions(shown["conditions"], numbering)
     return shown
@@ -369,14 +387,17 @@ def _context_form(form: dict, numbering: ValueNumbering | None = None, files: Ab
       the conditions of the block with ONE ``numbering`` (two different values are two placeholders; without one, the
       numbering is the one of this entry);
     * with ``files``, the source files of the slice, a function of any other file is only its ``id`` and ``OUTSIDE_NOTE``
-      (``_context_function``), and a handler of another file takes with it the functions it calls: the model reads the
-      code of the files it bought and of no other;
+      (``_context_function``), a handler of another file takes with it the functions it calls, a constant declared in
+      another file has ``OUTSIDE_NOTE`` for its value, and the ``onsubmit`` text of a page that is not in ``files`` is
+      left out: the model reads the code of the files it bought and of no other;
     * an entry with no handler goes as it is.
     """
     numbering = numbering if numbering is not None else ValueNumbering()
     shown = dict(form)
     if isinstance(form.get("screen"), str) and isinstance(form.get("form"), str):
         shown["screen"] = f"{form['screen']}#{shown.pop('form')}"
+    if files is not None and isinstance(form.get("screen"), str) and form["screen"].removeprefix("SC:") not in files:
+        shown.pop("onsubmit", None)  # inline code of a page the slice did not buy (a slice of scripts reaches it)
     handler = form.get("handler")
     if isinstance(handler, dict):
         function = _context_function(handler, numbering, files)
@@ -407,9 +428,12 @@ def _rules_text(rules: Iterable[dict]) -> str:
 # the tags that name a secret (a temporary defence: see the module docstring)
 # ---------------------------------------------------------------------------
 
-# The three tags, as (the attribute that names the secret, the attribute that holds its value). A tag is read up to the
-# first ``>`` outside a quoted value, at most ``_MAX_TAG`` characters (a value can run over lines).
-_TAG_ATTRIBUTES = {"c:set": ("var", "value"), "jsp:setproperty": ("property", "value"), "meta": ("name", "content")}
+# The three tags, as (the attributes one of which names the secret, the attribute that holds its value): ``<c:set>`` names it
+# by ``var`` or, with a ``target``, by ``property``. A tag is read up to the first ``>`` outside a quoted value, at most
+# ``_MAX_TAG`` characters (a value can run over lines).
+_TAG_ATTRIBUTES = {
+    "c:set": (("var", "property"), "value"), "jsp:setproperty": (("property",), "value"), "meta": (("name",), "content"),
+}
 _MAX_TAG = 2000
 _TAG = re.compile(
     rf"""<(?P<tag>c:set|jsp:setProperty|meta)\b(?P<attributes>(?:"[^"]*"|'[^']*'|[^<>"']){{0,{_MAX_TAG}}})>""", re.IGNORECASE
@@ -425,21 +449,21 @@ def _placeholder(value: str, numbering: ValueNumbering) -> str:
 
 
 def redact_tags(text: str, numbering: ValueNumbering) -> tuple[str, int]:
-    """``text`` of a page with the value of every ``<c:set var=...>``, ``<jsp:setProperty property=...>`` and ``<meta
-    name=...>`` whose ``var``, ``property`` or ``name`` holds a secret word (``egress._SECRET_KEYWORD``) replaced with
-    ``‹SECRET#n›``, and the number of values replaced. A value shorter than a secret can be (``egress._MIN_SECRET_LENGTH``)
-    stays. The value of ``<c:set var=...>`` is ``value=`` or, with none, the body of the tag. When there is nothing to
-    replace ``text`` itself is returned."""
+    """``text`` of a page with the value of every ``<c:set var=...>`` (or ``<c:set target=... property=...>``),
+    ``<jsp:setProperty property=...>`` and ``<meta name=...>`` whose ``var``, ``property`` or ``name`` holds a secret word
+    (``egress._SECRET_KEYWORD``) replaced with ``‹SECRET#n›``, and the number of values replaced. A value shorter than a
+    secret can be (``egress._MIN_SECRET_LENGTH``) stays. The value of ``<c:set>`` is ``value=`` or, with none, the body of
+    the tag. When there is nothing to replace ``text`` itself is returned."""
     edits: list[tuple[int, int, str]] = []
     for tag in _TAG.finditer(text):
-        key_name, value_name = _TAG_ATTRIBUTES[tag.group("tag").lower()]
+        key_names, value_name = _TAG_ATTRIBUTES[tag.group("tag").lower()]
         found = {}
         for attribute in _ATTRIBUTE.finditer(tag.group("attributes")):
             group = "double" if attribute.group("double") is not None else "single"
             found.setdefault(attribute.group("name").lower(), (
                 attribute.group(group), tag.start("attributes") + attribute.start(group), tag.start("attributes") + attribute.end(group),
             ))
-        if key_name not in found or _SECRET_KEYWORD.search(found[key_name][0]) is None:
+        if not any(name in found and _SECRET_KEYWORD.search(found[name][0]) for name in key_names):
             continue
         if value_name in found:
             value, start, end = found[value_name]
@@ -610,7 +634,7 @@ def _slice_sources(
     ]
     plan = _Plan(
         sources=[source.source_file for source in code], screens=screens, server_rules=[rule["id"] for rule in rules],
-        reach=Reach(tuple(screens), consumed), forms=len(forms),
+        reach=Reach(tuple(screens), consumed), forms=sum(project.form_counts.get(screen, 0) for screen in screens),
     )
     return sources, plan
 

@@ -5,8 +5,9 @@ citations of `ordine.js` (the one of `test_ctx_frontend_ingest.py`) -> frontend-
 `fe/screens.json`. `prepared4`, `ingested4c` and `flow4` are module fixtures, each a copy of the one before; they are
 read-only once built, and every test that writes works on `copy_project(<fixture>, tmp_path)`.
 
-The check that `be/rules.jsonl` does not hold the rule of the client after `bridge.render_rules` is of the Task 9, which
-adds the filter: here the render after `apply` is only shown not to render the rules of the server.
+The render of phase 4 after `apply` does not write `be/rules.jsonl` (`test_the_render_does_not_render_the_rules_of_the_server`);
+the render of phase 3 that follows it does, and takes the rules of the server only: the filter of `bridge.render_rules`
+(Task 9, `core:`), proved here on the flow (`test_the_render_of_phase_3_after_apply_holds_the_rules_of_the_server_only`).
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from phase4_helpers import as_is_snapshot, copy_project, extracted_copy, run_cli, screens
+from sdlc_asis import bridge
 from sdlc_asis.ledger import project_last_rev, read_jsonl
 from sdlc_asis.writer import card_hash
 from test_ctx_frontend_ingest import (
@@ -222,6 +224,23 @@ def test_the_render_does_not_render_the_rules_of_the_server(flow4):
     assert f"wrote {RULES}" not in _out(done)
     assert (root / RULES).read_bytes() == rules_before
     assert _manifest(root)["card_hashes"][RULES] == manifest_before["card_hashes"][RULES]
+
+
+def test_the_render_of_phase_3_after_apply_holds_the_rules_of_the_server_only(flow4, tmp_path):
+    root = copy_project(flow4[0], tmp_path)
+    last = _last(root)
+    assert last[QUANTITY]["behavior"]["phase"] == last[VAT]["behavior"]["phase"] == "frontend"  # the ledger has them
+    assert bridge.render_rules(root) == 100  # the 100 rules of the pilot, and none of the client
+    rows = [json.loads(line) for line in (root / RULES).read_bytes().decode("utf-8").splitlines()]
+    ids = [row["id"] for row in rows]
+    assert len(ids) == 100 and ids == sorted(ids) and QUANTITY not in ids and VAT not in ids
+    assert all(row["behavior"].get("phase") != "frontend" for row in rows)
+    # the two server rules that joined a group in phase 4 are there with their revision 2 and the group
+    assert {row["id"]: row["conflict_group"] for row in rows if row["rev"] == 2} == {
+        "AS-ORDINI-004": "cg#vat-length", "AS-ORDINI-011": "cg#quantity-limit",
+    }
+    assert all("conflict_group" not in row for row in rows if row["rev"] == 1)
+    assert _manifest(root)["card_hashes"][RULES] == card_hash(rows, bridge.PROMPT_VERSION)
 
 
 def test_project_validates_after_apply(flow4):

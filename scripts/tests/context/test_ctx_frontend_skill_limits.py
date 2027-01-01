@@ -1,8 +1,8 @@
 """SKILL.md della fase 4: i limiti e le correzioni dell'ultima ondata della Parte 2 (piano 04b).
 
 La portata di una slice, i segreti nei tag, il limite degli `IMPORTS`, il gruppo accettato a meta', la mappa delle capability
-dopo un `apply`, il filtro del Task 9 detto per quello che e', i gruppi che `assessment.md` non mostra, il rilancio di
-`frontend-ingest`. Gli aghi di fase stanno in `test_ctx_frontend_skill.py`; i passi 4 e 8 sono ora a punti, e qui si prova che
+dopo un `apply`, il filtro di `render_rules` detto come un fatto presente, i gruppi che `assessment.md` non mostra, il rilancio
+di `frontend-ingest`. Gli aghi di fase stanno in `test_ctx_frontend_skill.py`; i passi 4 e 8 sono ora a punti, e qui si prova che
 lo restino.
 """
 from __future__ import annotations
@@ -56,14 +56,42 @@ def test_step_4_says_what_a_slice_reaches_and_what_the_model_sees_of_the_rest(te
         assert needle in step, needle
 
 
+def test_step_4_says_a_constant_and_an_onsubmit_outside_the_slice_are_not_shown(text):
+    step = _step_with(text, "frontend-prepare")
+    line = next(ln for ln in step.split("\n") if "il valore di una costante dichiarata in un file fuori dalla slice" in ln)
+    for needle in (
+        "anche se la usa una funzione della slice", "resta il nome, con la stessa nota al posto del valore",
+        "il testo `onsubmit` di una pagina che non è della slice",
+    ):
+        assert needle in line, needle
+    assert line.startswith("  - ")  # a point of the reach bullet, not a paragraph of its own
+
+
+def test_step_4_counts_every_form_of_the_reached_screens_for_the_warning(text):
+    step = _step_with(text, "frontend-prepare")
+    assert "contano tutti i form delle schermate raggiunte, con o senza `onsubmit`" in step
+
+
 def test_step_4_says_the_secrets_of_three_tags_are_redacted_by_the_command_and_the_filter_has_other_limits(text):
     step = _step_with(text, "frontend-prepare")
     for needle in (
         "I segreti nei tag", '`<c:set var="dbPassword" value="...">`', '`<jsp:setProperty property="password" value="...">`',
         '`<meta name="api-key" content="...">`', "Finché la corsia A non li copre", "ne redige il valore da solo, prima del filtro",
         "una citazione su una di quelle righe può cadere all'ingest", "`?api_key=...`",
+        '`<c:set target="..." property="password" value="...">`',
     ):
         assert needle in step, needle
+
+
+def test_step_4_declares_the_limits_of_the_defence_on_the_tags(text):
+    step = _step_with(text, "frontend-prepare")
+    line = next(ln for ln in step.split("\n") if "Anche questa difesa ha limiti" in ln)
+    for needle in (
+        "un altro prefisso della taglib (`<core:set>`)", "gli attributi senza apici (`<meta name=token content=...>`)",
+        '`<meta property="api-key" content="...">`', "la forma Open Graph",
+    ):
+        assert needle in line, needle
+    assert line.startswith("  - ")
 
 
 def test_step_4_says_the_rules_of_the_server_come_only_from_the_imports(text):
@@ -119,6 +147,7 @@ def test_step_8_is_a_list_and_says_that_a_rule_already_in_the_ledger_is_turned_a
         "`rejected: <cosa> -- already in the ledger as <id>`", "lo stesso testo e le stesse schermate di una regola viva della fase 4",
         "uno stato lo stesso nome sulla stessa schermata", "se tutto è già nel ledger il comando esce con 1",
         "Non serve a riparare un gruppo accettato a metà (passo 9)",
+        "una regola uguale a una precedente dello stesso risultato (`already proposed in this result as <id>`: delle due nasce la prima)",
     ):
         assert needle in step, needle
     assert "si riconoscono come già presenti solo gli stati" not in step
@@ -132,9 +161,11 @@ def test_a_group_accepted_by_half_is_the_error_and_a_lone_create_in_an_existing_
     for needle in (
         "un gruppo accettato a metà (le regole del server senza la regola del client, o la regola del client senza le regole del server)",
         "`apply` non lo impedisce, e nessun comando lo ripara: lo impedisce solo questo gate",
-        "Fa eccezione il gruppo che il ledger ha già", "entra in un gruppo esistente", "nasce la sola `create`, senza `revise`",
+        "Fa eccezione il gruppo che il ledger ha già", "entra in un gruppo esistente", "di solito nasce la sola `create`, senza `revise`",
         "`client rule of <slice>`", "`claim.conflict_group`", "Quella `create` da sola è valida e si accetta",
         "respingi tutto il gruppo",
+        "Se `conflicts_with` nomina anche un'altra regola del server che non è già nel gruppo, nasce anche la sua `revise`",
+        "allora vale la regola di sopra, tutti o nessuno",
     ):
         assert needle in gate, needle
     assert "o con la sola regola del client, dice una contraddizione" not in gate
@@ -146,15 +177,16 @@ def test_the_groups_born_in_this_phase_are_not_in_the_assessment(text):
     assert "`conflict_group` di `as-is/claims.jsonl`" in gate
 
 
-def test_the_filter_of_the_task_9_is_said_to_be_missing_until_it_lands(text):
+def test_the_filter_of_render_rules_is_said_as_a_fact_that_holds(text):
     gate = _gate_step(text)
     for needle in (
-        "con il filtro di `render_rules` del Task 9", "consenso di Davide", "Finché il filtro non c'è, quel render scrive anche le regole del client",
-        "in `as-is/be/rules.jsonl`", "`behavior.phase = \"frontend\"`",
+        "al prossimo `apply` della fase 3", "allora porta i `conflict_group` delle regole del server e salta le regole del client, che hanno",
+        "`behavior.phase = \"frontend\"`", "è il filtro di `render_rules`", "`as-is/be/rules.jsonl` ha solo le regole del server",
+        "Fino a quel momento il file è quello di prima",
     ):
         assert needle in gate, needle
-    assert "salta le regole del client, che hanno" in gate  # the effect is said, with its condition in front of it
-    assert gate.index("con il filtro di `render_rules` del Task 9") < gate.index("salta le regole del client")
+    for gone in ("Task 9", "consenso di Davide", "Finché il filtro non c'è", "con il filtro di `render_rules` del"):
+        assert gone not in text, gone  # the filter is in the code (commit core:), not a promise
 
 
 def test_the_capabilities_are_built_again_after_an_apply_that_takes_rules_of_the_client(text):

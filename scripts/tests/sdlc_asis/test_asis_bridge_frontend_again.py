@@ -1,13 +1,14 @@
 """Plan 04b, the final wave of Part 2 - ``frontend-ingest`` run again on a result the ledger already holds.
 
 A rule of the client whose statement (blanks collapsed, case ignored) is the statement of a live rule of phase 4 in the ledger,
-with the same screens, is not born twice: its line in the report is ``already in the ledger as <id>``. The states already had
-this check (the same screen and the same name). The helpers and the fixtures are in ``frontend_ingest_data.py``.
+with the same screens, is not born twice: its line in the report is ``already in the ledger as <id>``. The same holds inside
+one result: of two such rules the first is born and the second is ``already proposed in this result as <id>``. The states
+already had this check (the same screen and the same name). The helpers and the fixtures are in ``frontend_ingest_data.py``.
 """
 from __future__ import annotations
 
 from frontend_ingest_data import (  # noqa: F401  (fe and fe_base are fixtures)
-    PAGE, PAGE2, append_claims as _append_claims, by_action as _by_action, fe, fe_base, reasons as _reasons,
+    PAGE, PAGE2, append_claims as _append_claims, by_action as _by_action, cite, fe, fe_base, reasons as _reasons,
     rule as _rule, run_ingest as _ingest, server_rule as _server_rule,
 )
 
@@ -79,6 +80,40 @@ def test_the_rule_is_rejected_before_it_takes_a_claim_id_or_a_group(fe):
     assert created["id"] == "AS-JOB-005" and _by_action(proposals, "revise") == []  # no revise for the rejected rule
 
 
-def test_two_equal_rules_in_one_result_are_not_the_business_of_this_check(fe):
-    outcome, _proposals = _ingest(fe, rules=[_rule(), _rule()])
-    assert outcome.created == 2  # the ledger is what is compared: a duplicate inside one result is the model's
+def test_two_equal_rules_in_one_result_are_born_once(fe):
+    outcome, proposals = _ingest(fe, rules=[_rule(), _rule()])
+    [created] = _by_action(proposals, "create")
+    assert created["id"] == "AS-JOB-004" and (outcome.created, outcome.rules_seen) == (1, 2)
+    assert outcome.rejected == [(created["claim"]["statement"], "already proposed in this result as AS-JOB-004")]
+
+
+def test_two_rules_of_one_result_are_equal_with_blanks_collapsed_case_ignored_and_the_screens_in_any_order(fe):
+    spaced = "  WHEN the quantity   of a row\nis ABOVE 5000 THE SYSTEM SHALL block the form "
+    outcome, proposals = _ingest(fe, rules=[
+        _rule(screens=[PAGE2, PAGE]), _rule(statement=spaced, screens=["SC:" + PAGE, PAGE2, PAGE2]),
+    ])
+    assert outcome.created == 1 and len(_by_action(proposals, "create")) == 1
+    assert _reasons(outcome) == ["already proposed in this result as AS-JOB-004"]
+
+
+def test_two_rules_of_one_result_with_other_screens_or_another_statement_are_both_born(fe):
+    outcome, proposals = _ingest(fe, rules=[
+        _rule(), _rule(screens=[PAGE2]), _rule(screens=[PAGE, PAGE2]), _rule(statement="WHEN another THE SYSTEM SHALL block"),
+    ])
+    assert outcome.created == 4 and outcome.rejected == []
+    assert [item["id"] for item in _by_action(proposals, "create")] == ["AS-JOB-004", "AS-JOB-005", "AS-JOB-006", "AS-JOB-007"]
+
+
+def test_a_rule_turned_away_for_its_citations_does_not_hide_the_equal_one_that_follows(fe):
+    bad = _rule(citations=[{**cite(), "quote": "this text is nowhere in the file at all"}])
+    outcome, proposals = _ingest(fe, rules=[bad, _rule()])
+    assert outcome.created == 1 and len(outcome.rejected) == 1 and "already" not in _reasons(outcome)[0]
+    assert [item["id"] for item in _by_action(proposals, "create")] == ["AS-JOB-004"]
+
+
+def test_the_second_equal_rule_of_a_result_makes_no_group_and_no_revise(fe):
+    first = _rule(conflicts_with=["AS-JOB-001"], conflict_group="same-limit")
+    outcome, proposals = _ingest(fe, rules=[first, _rule(conflicts_with=["AS-JOB-002"], conflict_group="other-limit")])
+    [created] = _by_action(proposals, "create")
+    assert created["claim"]["conflict_group"] == "cg#same-limit" and outcome.created == 1
+    assert [item["id"] for item in _by_action(proposals, "revise")] == ["AS-JOB-001"]  # none for AS-JOB-002

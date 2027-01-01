@@ -257,3 +257,26 @@ def test_a_slice_with_a_form_and_no_server_rule_gets_a_warning_and_one_without_a
         f"{PAGES_SLICE}: 80 server rule(s) sent",
     ]
     assert _err(done) == ["warning: of-legacy:fe/note: no server rules reached (the pages import no Java class)"]
+
+
+BARE_FORM_PAGE = """<html><head><title>Nota</title></head><body>
+<form action="nota.jsp" method="post">
+<input type="text" name="testo" maxlength="200" required>
+</form>
+</body></html>
+"""
+
+
+def test_the_warning_counts_the_forms_of_the_screens_with_or_without_onsubmit(extracted4, tmp_path):
+    # a form with `maxlength` and `required` and no `onsubmit` has no entry in validation-rules.json, but the model can
+    # still derive rules from its fields: a slice of such pages that reaches no server rule gets the warning too
+    root = copy_project(extracted4, tmp_path)
+    commit_to_code(root, {"fe/bare/nota.jsp": BARE_FORM_PAGE.encode("utf-8"), "fe/plain/info.jsp": PLAIN_PAGE.encode("utf-8")})
+    append_lines(root / "as-is/inventory.jsonl", [inventory_row("fe/bare/nota.jsp", "jsp"), inventory_row("fe/plain/info.jsp", "jsp")])
+    extract(root)
+    assert not any(form["screen"].endswith("fe/bare/nota.jsp") for form in validation(root)["forms"])
+    assert any(screen["forms"] for screen in screens(root)["screens"] if screen["path"] == "fe/bare/nota.jsp")
+    done = run_cli("frontend-prepare", root, "--slices", "of-legacy:fe/bare,of-legacy:fe/plain")
+    assert done.returncode == 0, done.stderr
+    assert _out(done)[3:] == ["of-legacy:fe/bare: 0 server rule(s) sent", "of-legacy:fe/plain: 0 server rule(s) sent"]
+    assert _err(done) == ["warning: of-legacy:fe/bare: no server rules reached (the pages import no Java class)"]

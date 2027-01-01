@@ -70,6 +70,34 @@ def test_the_id_of_an_outside_function_that_holds_a_secret_word_keeps_the_next_k
     assert list(call) == ["id", "note"] and call["id"].endswith("#checkPassword/1")  # no `name` after the id
 
 
+def test_a_constant_declared_in_a_file_outside_the_slice_shows_its_name_and_the_note_but_not_its_value():
+    # `LIMITE_SEGRETO` is declared in a script that the slice did not buy and used by a function that it did
+    inside = _function("inside", SCRIPT_IN)
+    inside["constants"].append({"name": "LIMITE_SEGRETO", "value": 4242, "path": SCRIPT_OUT, "line": 2})
+    shown = bf._context_form(_form(inside), None, {SCRIPT_IN, PAGE})
+    assert shown["handler"]["constants"] == {"LIMIT_INSIDE": 9999, "LIMITE_SEGRETO": "outside the bought slices"}
+    assert "4242" not in repr(shown)
+    assert [item["name"] for item in inside["constants"]] == ["LIMIT_INSIDE", "LIMITE_SEGRETO"]  # the entry is not changed
+
+
+def test_without_a_set_of_files_a_constant_of_any_file_is_shown_with_its_value():
+    inside = _function("inside", SCRIPT_IN)
+    inside["constants"].append({"name": "LIMITE_SEGRETO", "value": 4242, "path": SCRIPT_OUT, "line": 2})
+    assert bf._context_form(_form(inside))["handler"]["constants"] == {"LIMIT_INSIDE": 9999, "LIMITE_SEGRETO": 4242}
+
+
+def test_the_onsubmit_text_of_a_page_outside_the_slice_is_not_shown():
+    # the slice of the scripts reaches the page that includes them, but the page is not its own: its inline `onsubmit`
+    # (a condition written in the page, with its scriptlet) is code that the slice did not buy
+    handler = _function("inside", SCRIPT_IN)
+    only_scripts = bf._context_form(_form(handler), None, {SCRIPT_IN})
+    assert "onsubmit" not in only_scripts and only_scripts["handler"]["constants"] == {"LIMIT_INSIDE": 9999}
+    assert only_scripts["line"] == 5 and only_scripts["screen"] == f"SC:{PAGE}#ordine"
+    with_page = bf._context_form(_form(handler), None, {SCRIPT_IN, PAGE})
+    assert with_page["onsubmit"] == "return a(this)"
+    assert bf._context_form(_form(handler))["onsubmit"] == "return a(this)"  # no set of files: as it was
+
+
 # -- the id of a screen with or without SC: -----------------------------------------------------------------
 
 
@@ -177,6 +205,49 @@ def test_the_name_of_the_secret_is_the_list_that_egress_uses():
     for name in ("password", "passwd", "pwd", "secret", "token", "api-key", "api_key", "apikey"):
         text, count = _tags(f'<c:set var="x{name.upper()}y" value="hunter2xyz99"/>')
         assert count == 1, name
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<c:set target="${cfg}" property="password" value="hunter2xyz99"/>',
+        "<c:set target='${cfg}' property='apiToken' value='hunter2xyz99'/>",
+        '<c:set value="hunter2xyz99" property="db_secret" target="${cfg}"/>',  # any order
+        '<c:set target="${cfg}" property="passwd">hunter2xyz99</c:set>',  # the value is the body
+    ],
+)
+def test_c_set_with_a_target_and_a_property_that_names_a_secret_is_redacted(tag):
+    text, count = _tags(f"<p>x</p>\n{tag}\n")
+    assert "hunter2xyz99" not in text and count == 1 and "‹SECRET#1›" in text
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<c:set target="${cfg}" property="title" value="Ordini di oggi"/>',
+        '<c:set target="${cfg}" property="password" value="abc"/>',  # shorter than a secret can be
+        '<c:set target="${cfg}" property="password"/>',
+    ],
+)
+def test_c_set_with_a_target_and_a_property_that_names_no_secret_is_left_alone(tag):
+    text = f"<p>x</p>\n{tag}\n"
+    assert _tags(text) == (text, 0)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<core:set var="dbPassword" value="hunter2xyz99"/>',  # a prefix of the taglib other than `c`
+        '<jstl:set var="dbPassword" value="hunter2xyz99"/>',
+        "<meta name=token content=hunter2xyz99>",  # attributes with no quotes (HTML5)
+        '<meta property="api-key" content="hunter2xyz99">',  # the Open Graph form: `property`, not `name`
+    ],
+)
+def test_the_declared_limits_of_the_defence_are_still_limits(tag):
+    # not a promise: these forms stay as they are (the skill and the docstring of ``bridge_frontend`` say so); a test that
+    # starts to fail here means the defence grew, and the two texts have to change with it
+    text = f"<p>x</p>\n{tag}\n"
+    assert _tags(text) == (text, 0)
 
 
 def test_a_text_with_no_such_tag_is_returned_as_the_same_object():
