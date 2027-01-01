@@ -7,14 +7,15 @@ that ``prepare`` left (``as-is/.work/frontend/args.json``) and against the code 
 ``as-is/cost-log.jsonl``. It does not use ``bridge_common.ingest_document``: that has the shape of the rules of phase 3
 (contracts, section 5, R91). It uses the primitives under it (``check_citation``, ``CitedSources``) and the code of
 phase 6 (``bridge_capabilities``): ``check_name``, ``checked_facts`` (the citations of an entry and the lines of the
-report) and ``verdict_revision`` are called, not copied, so that the two phases write the same text in the ledger. The
-shape of the claims is DP04b-12. A string of the result that cannot be written as UTF-8 (a lone surrogate) rejects its
-entry (``not valid UTF-8 text``) and the lines of the report carry it with a ``?``: one entry never costs the proposals
-of the others.
+report), ``verdict_revision``, ``_encodable`` and ``_clean`` are called, not copied, so that the two phases write the same
+text in the ledger. The shape of the claims is DP04b-12. A string of the result that cannot be written as UTF-8 (a lone
+surrogate) rejects its entry (``not valid UTF-8 text``) and the lines of the report carry it with a ``?``: one entry
+never costs the proposals of the others.
 
 * ``rules[]``, the validation rules of the client. A rule is a ``design-recovery`` claim with ``status: inferred`` and
   ``behavior = {given, when, then, phase: "frontend"}`` (DP04b-11). Its ``scope`` holds the repo, the module and the
-  screens (the ids without ``SC:``, a subset of the ones the slice has). Every citation must name a file of ``sources`` of
+  screens (the ids without ``SC:``, a subset of the screens the slice reaches: its pages and the pages that include its
+  scripts, ``bridge_frontend``). Every citation must name a file of ``sources`` of
   the slice and its quote must be in the redacted lines at the pin (redacted in the language the payload was: an html
   page as ``jsp``, ``bridge_frontend.PAYLOAD_LANGUAGE``): a rule of the client cites the client, and ties the server's
   rules to itself with ``conflicts_with``, never with a citation.
@@ -24,10 +25,14 @@ of the others.
   the client takes that group (the first one in the order of ``conflicts_with`` when they are in different groups: the
   others are left out and logged). Else the group is ``cg#<slug>`` with the slug of the model, which must be
   ``[a-z0-9][a-z0-9-]*`` (``fullmatch``), at most 40 characters and not used in the ledger or by an earlier rule of the
-  run. Every server rule that is not in the group yet gets a ``revise`` that adds it, ONE per rule and per run (a second
+  run (the slug is compulsory when ``conflicts_with`` is not empty: without one, the rule is born with no group). Every
+  server rule that is not in the group yet gets a ``revise`` that adds it, ONE per rule and per run (a second
   rule of the run that names the same server rule sees it in the group of the first). A member that cannot be taken
   takes out only itself, a bad slug takes out the group: in both cases the rule of the client is born anyway, without
   a group if no member is left (the group is a proposal of the model that the person confirms with ``apply``).
+  A rule whose statement (blanks collapsed, case ignored) and screens are those of a live rule of phase 4 that the ledger
+  has already is not born again: ``already in the ledger as <id>``, so that the same result run again after ``apply`` makes
+  nothing (a rule is compared with the ledger, not with the other rules of its result).
 * ``states[]``, the names of the states of the screens: a ``design-recovery`` claim with ``status: inferred``, no
   ``behavior``, one screen in ``scope.screens`` and the statement ``"<name>: <description>"``. The name and the
   description follow the rules of phase 6 (``bridge_capabilities.check_name`` and ``MAX_DESCRIPTION_CHARS``). The name is
@@ -52,7 +57,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import bridge_capabilities
-from .bridge_capabilities import MAX_DESCRIPTION_CHARS, VERDICTS, Judged, _shown, check_name, checked_facts
+from .bridge_capabilities import (
+    MAX_DESCRIPTION_CHARS, REASON_TEXT, VERDICTS, Judged, _clean, _encodable, _shown, check_name, checked_facts,
+)
 from .bridge_common import (
     VERDICT_CONFIDENCE, CitedSources, IngestResult, _confidence, _list_of, _text, log_cost, read_args, read_result,
     read_rows, split_slice, utc_now,
@@ -86,25 +93,25 @@ REASON_STATE_NAME = (
 REASON_DESCRIPTION = f"malformed description: one sentence of at most {MAX_DESCRIPTION_CHARS} characters"
 REASON_VERDICT = "malformed verdict: claim_id and verdict (confirmed or refuted) are required"
 REASON_NOT_OFFERED = "claim not sent to the model for this slice"
-REASON_TEXT = "not valid UTF-8 text"
+REASON_ALREADY = "already in the ledger as {}"
 
 
-def _encodable(*values: Any) -> bool:
-    """Whether every string of ``values`` can be written as UTF-8: a lone surrogate (an emoji that a JavaScript ``slice``
-    cut in two) cannot, and ``write_proposals`` would stop on it and lose the proposals of the other entries."""
-    try:
-        for value in values:
-            if isinstance(value, str):
-                value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
+def _same_statement(statement: str) -> str:
+    """A statement as the ledger compares the rules of the client: blanks collapsed, case ignored."""
+    return " ".join(statement.split()).casefold()
 
 
-def _clean(text: str) -> str:
-    """``text`` with what cannot be written as UTF-8 replaced by ``?``: a line of the report is made of the words of the
-    model (the statement of a rule, an id that it made up)."""
-    return text.encode("utf-8", "replace").decode("utf-8")
+def _client_rule(claim: dict) -> tuple[str, tuple[str, ...]] | None:
+    """``(statement, screens)`` of a live rule of this phase (``design-recovery``, not refuted, ``behavior.phase`` the one
+    of the bridge) as ``_State.rule`` compares them, else ``None``."""
+    behavior, scope, statement = claim.get("behavior"), claim.get("scope"), claim.get("statement")
+    if claim.get("kind") != "design-recovery" or claim.get("status") == "refuted" or not isinstance(statement, str):
+        return None
+    if not isinstance(behavior, dict) or behavior.get("phase") != FRONTEND.phase:
+        return None
+    screens = scope.get("screens") if isinstance(scope, dict) else None
+    found = {item.removeprefix("SC:") for item in screens if isinstance(item, str)} if isinstance(screens, list) else set()
+    return _same_statement(statement), tuple(sorted(found))
 
 
 def _by_key(items: Any, key: str) -> dict[str, dict]:
@@ -148,6 +155,11 @@ class _State:
         self.claims, self.sources, self.ids = claims, sources, set(claims)
         self.groups = {claim["conflict_group"] for claim in claims.values() if isinstance(claim.get("conflict_group"), str)}
         self.named = {key for key in map(state_of, claims.values()) if key is not None}
+        self.client_rules: dict[tuple[str, tuple[str, ...]], str] = {}  # a live rule of phase 4 -> its id (the first one)
+        for claim_id, claim in sorted(claims.items()):
+            key = _client_rule(claim)
+            if key is not None:
+                self.client_rules.setdefault(key, claim_id)
         self.rejected: list[tuple[str, str]] = []
         self.created: list[Proposal] = []
         self.regrouped: dict[str, Proposal] = {}  # server rule id -> the revise that puts it in a group, one per run
@@ -174,7 +186,8 @@ class _State:
         return claim_id
 
     def screens(self, label: str, item: dict, value: Any) -> list[str] | None:
-        """The screens of a rule: ids of the slice with or without ``SC:``, sorted, no repeat; ``None`` after rejecting."""
+        """The screens of a rule: ids of the screens the slice reaches (``args.json``) with or without ``SC:``, sorted, no
+        repeat; ``None`` after rejecting."""
         sent = set(item.get("screens") or [])
         if value is not None and not isinstance(value, list):
             self.reject(label, REASON_SCREENS)
@@ -209,6 +222,9 @@ class _State:
         screens = self.screens(label, item, entry.get("screens"))
         if screens is None:
             return
+        known = self.client_rules.get((_same_statement(statement), tuple(screens)))
+        if known is not None:
+            return self.reject(label, REASON_ALREADY.format(known))
         facts = self.facts(label, entry.get("citations"), set(item.get("sources") or []), confidence)
         if facts is None:
             return

@@ -16,7 +16,8 @@ const SPENT_AT_START = budget.spent()
 //   prompt_version: string                 language: 'it' | 'en' | ...        model: string | null
 //   slices:   [{slice, payload_path, payload_sha256,
 //               sources:      [source_file, ...]   i soli file citabili (pagine e script della slice)
-//               screens:      [id, ...]            le schermate della slice, SENZA `SC:` (`@<repo>/<path>`)
+//               screens:      [id, ...]            le schermate raggiunte dalla slice (le sue pagine e quelle, di
+//                                                  qualunque slice, che includono i suoi script), SENZA `SC:` (`@<repo>/<path>`)
 //               server_rules: [id, ...]            le regole del server nel payload (le sole per `conflicts_with`)}]
 //   declared: [{id, statement, slices: [slice, ...]}]   (claim da confermare/smentire)
 // Il risultato ha le chiavi che legge `frontend-ingest`: rules, states, verdicts, meta_run.output_tokens.
@@ -106,7 +107,7 @@ function screensBlock(s) {
   if (!list.length) {
     return 'Questa slice non ha nessuna schermata (solo script): in ogni regola lascia `screens` vuota e lascia `states` vuoto.'
   }
-  return `Schermate della slice: usa SOLO questi id, scritti SENZA il prefisso \`SC:\` (la forma \`@<repo>/<path>\`):\n${list.map(id => `- ${id}`).join('\n')}`
+  return `Schermate raggiunte dalla slice: sono le sue pagine e le pagine, anche di altre slice, che includono uno dei suoi script. Usa SOLO questi id, scritti SENZA il prefisso \`SC:\` (la forma \`@<repo>/<path>\`):\n${list.map(id => `- ${id}`).join('\n')}`
 }
 
 function serverRulesBlock(s) {
@@ -128,9 +129,9 @@ FONTE UNICA. Leggi SOLO il file ${s.payload_path} (sha256 ${s.payload_sha256 || 
 
 1) I FILE CITABILI: i blocchi \`=== @<repo>/<path> ===\`, cioè le pagine (JSP e HTML) e gli script (JavaScript) della slice: ${listOf(s.sources).join(', ') || '(vedi i blocchi)'}. In questi blocchi <n> è il NUMERO DI RIGA DELL'ORIGINALE. Si cita SOLO da qui.
 
-2) CONTESTO sulla validazione del client: il blocco \`=== as-is/fe/validation-rules.json#${s.slice} ===\`, un JSON \`{"forms": [...]}\` con una voce per ogni form che ha un gestore \`onsubmit\` (la validazione che precede l'invio). Ogni voce ha: \`screen\` nella forma \`SC:@<repo>/<path>#<chiave del form>\` (la schermata è la parte fra \`SC:\` e \`#\`), \`onsubmit\` (il testo del gestore nella pagina), \`line\` (la riga del form nella pagina) e \`handler\`, la funzione gestore. Una funzione ha \`id\` (\`M:@<repo>/<path>#<nome>/<arità>\`: il file è nell'id), \`name\`, \`arity\`, \`line\` e \`end_line\` (le righe della funzione in quel file), \`conditions\` (le condizioni degli \`if\`, ciascuna con riga e testo), \`constants\` (la mappa nome → valore delle costanti numeriche o di testo che la funzione usa: sono i limiti del client) e \`calls\` (le funzioni che il gestore chiama, con gli stessi campi). Serve a trovare i controlli e a sapere dove leggere nel codice.
+2) CONTESTO sulla validazione del client: il blocco \`=== as-is/fe/validation-rules.json#${s.slice} ===\`, un JSON \`{"forms": [...]}\` con una voce per ogni form delle schermate raggiunte che ha un gestore \`onsubmit\` (la validazione che precede l'invio). Ogni voce ha: \`screen\` nella forma \`SC:@<repo>/<path>#<chiave del form>\` (la schermata è la parte fra \`SC:\` e \`#\`), \`onsubmit\` (il testo del gestore nella pagina), \`line\` (la riga del form nella pagina) e \`handler\`, la funzione gestore. Una funzione ha \`id\` (\`M:@<repo>/<path>#<nome>/<arità>\`: il file è nell'id), \`name\`, \`arity\`, \`line\` e \`end_line\` (le righe della funzione in quel file), \`conditions\` (le condizioni degli \`if\`, ciascuna con riga e testo), \`constants\` (la mappa nome → valore delle costanti numeriche o di testo che la funzione usa: sono i limiti del client) e \`calls\` (le funzioni che il gestore chiama, con gli stessi campi). Ma il codice di questo blocco è solo quello dei file citabili: una funzione con \`"note": "outside the bought slices"\` sta in un file che la slice non ha comprato, e di lei c'è solo l'\`id\`, senza condizioni né costanti (se è il gestore, nemmeno \`calls\`). Di quel codice non sai nulla e non lo puoi citare: se per scrivere una regola ti servirebbe una condizione o una costante che il blocco non mostra, non scrivere la regola. Il blocco serve a trovare i controlli e a sapere dove leggere nel codice.
 
-3) CONTESTO sul server: il blocco \`=== as-is/claims.jsonl#server-rules ===\`, le regole del server che le pagine della slice raggiungono: per ognuna \`<id>: <statement>\` e le righe \`given\`, \`when\`, \`then\`. Serve solo a riconoscere una contraddizione fra client e server.
+3) CONTESTO sul server: il blocco \`=== as-is/claims.jsonl#server-rules ===\`, le regole del server che le schermate raggiunte dalla slice importano: per ognuna \`<id>: <statement>\` e le righe \`given\`, \`when\`, \`then\`. Serve solo a riconoscere una contraddizione fra client e server.
 
 I due blocchi di contesto NON SI CITANO: non sono file del repo. I loro numeri di riga sono quelli del blocco, non di un file, e non vanno mai usati in un locator. Si cita il codice del client, sempre sulle righe dei file citabili (quando una costante del contesto ti serve, cita la riga in cui il file la dichiara o la usa).
 
@@ -147,11 +148,11 @@ PARTE A — REGOLE DEL CLIENT (\`rules\`). Cerca i controlli che il client fa su
 - confidence: da 0 a 1 (1 = la regola si legge per intero nelle righe citate);
 - citations: almeno una, solo sul client (vedi CITAZIONI);
 - conflicts_with: gli id delle regole del server che questa regola CONTRADDICE, cioè che dicono il contrario sulla stessa grandezza (un limite, un formato, un esito diverso: il client lascia passare ciò che il server rifiuta, o il contrario). Non basta che parlino dello stesso argomento, e non va indicata una regola del server che è d'accordo. Solo id dell'elenco delle regole del server qui sopra, mai altri; se non c'è nessuna contraddizione, \`conflicts_with\` è vuoto.
-- conflict_group: solo se \`conflicts_with\` non è vuoto, un nome breve per la contraddizione (per esempio \`limite-quantita-riga\`): lettere minuscole, cifre e trattini, che comincia con una lettera o con una cifra (\`[a-z0-9][a-z0-9-]*\`), al più 40 caratteri, SENZA il prefisso \`cg#\` (lo aggiunge il pacchetto). Due contraddizioni diverse hanno nomi diversi. Se \`conflicts_with\` è vuoto, ometti \`conflict_group\`.
+- conflict_group: se \`conflicts_with\` non è vuoto, \`conflict_group\` è OBBLIGATORIO (senza, la regola nasce senza gruppo e la contraddizione si perde): un nome breve per la contraddizione, per esempio \`eta-minima-iscrizione\` (scegli un nome tuo, non copiare l'esempio), con lettere minuscole, cifre e trattini, che comincia con una lettera o con una cifra (\`[a-z0-9][a-z0-9-]*\`), al più 40 caratteri, SENZA il prefisso \`cg#\` (lo aggiunge il pacchetto), e due contraddizioni diverse hanno nomi diversi; se è vuoto, omettilo.
 
 PARTE B — STATI DELLE SCHERMATE (\`states\`). Uno stato è una condizione riconoscibile in cui la schermata si presenta o risponde, che il codice della pagina distingue con un ramo: per esempio la sessione mancante che fa rispondere con un errore, un elenco senza righe, un messaggio di conferma o di errore, una sezione che compare solo in certe condizioni. Per ogni stato restituisci:
 - screen: l'id della schermata, fra quelli elencati sopra e SENZA il prefisso \`SC:\`;
-- name: nella lingua "${language}", almeno due parole, al più 80 caratteri, senza due punti e senza andare a capo (esempio: «Elenco ordini vuoto»); un nome diverso per ogni stato della stessa schermata;
+- name: nella lingua "${language}", almeno due parole, al più 80 caratteri, senza due punti e senza andare a capo (per esempio «Prenotazione in attesa di conferma»: scegli un nome tuo, non copiare l'esempio); un nome diverso per ogni stato della stessa schermata;
 - description: una frase di descrizione, al più 300 caratteri, nella lingua "${language}";
 - citations: almeno una, sulle righe della pagina che distinguono lo stato.
 
@@ -160,7 +161,7 @@ ${declaredBlock(s)}
 
 Per ciascun claim puoi emettere un verdetto in \`verdicts\` (claim_id, verdict = confirmed | refuted, rationale, citations). Emetti un verdetto SOLO se hai citazioni sul codice del client che lo provano; senza citazioni non emettere nulla per quel claim. L'ASSENZA DI EVIDENZA NON È UNA SMENTITA: se nelle righe dei file citabili non trovi nulla che provi un claim, non significa che sia falso (il codice che lo realizza può stare fuori dalla slice, per esempio nel server). Emetti \`refuted\` SOLO citando righe che CONTRADDICONO il claim; se il claim non è né provato né contraddetto dalle righe che vedi, non emettere nessun verdetto.
 
-CITAZIONI. Ogni citazione ha tre campi: source_file (uno dei blocchi \`=== @<repo>/<path> ===\` elencati sopra, scritto come nell'intestazione), locator nel formato \`L<a>\` oppure \`L<a>-L<b>\` con i numeri di riga mostrati nel payload (al massimo 60 righe), e quote COPIATA ALLA LETTERA da quelle righe, senza il prefisso \`<n>| \` (almeno 8 caratteri non spazio; i segnaposti ‹…› si lasciano com'erano). Si cita SOLO il client, mai il codice del server né i due blocchi di contesto: il legame con le regole del server lo dice \`conflicts_with\`, non una citazione.
+CITAZIONI. Ogni citazione ha tre campi: source_file (uno dei blocchi \`=== @<repo>/<path> ===\` elencati sopra, scritto come nell'intestazione), locator nel formato \`L<a>\` oppure \`L<a>-L<b>\` con i numeri di riga mostrati nel payload (al massimo 60 righe), e quote COPIATA ALLA LETTERA da quelle righe, senza il prefisso \`<n>| \` (almeno 8 caratteri non spazio; i segnaposti ‹…› non contano negli 8 caratteri e si lasciano com'erano). Si cita SOLO il client, mai il codice del server né i due blocchi di contesto: il legame con le regole del server lo dice \`conflicts_with\`, non una citazione.
 
 NON INVENTARE MAI: né regole, né stati, né citazioni. Se per una voce non hai righe che la provano, non riportarla. Una citazione che non si verifica (un file che non è fra i citabili, righe fuori dal file, una quote che non sta alla lettera in quelle righe) viene scartata, e con lei la voce se non ne resta nessuna valida. Una slice può non avere nessuna regola, nessuno stato e nessun verdetto: in quel caso restituisci le tre liste vuote.`
 }

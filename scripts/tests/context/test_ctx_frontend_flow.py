@@ -110,7 +110,7 @@ def test_prepare_prints_the_args_and_the_estimate(prepared4):
     lines = _out(done).splitlines()
     assert lines[0] == f"wrote {ARGS}"
     assert lines[1].startswith("estimate: 1 slice(s), ") and lines[2].startswith("with agent context: about ")
-    assert len(lines) == 3 and _err(done) == ""
+    assert lines[3:] == [f"{SLICE}: 80 server rule(s) sent"] and _err(done) == ""  # the demo pages import OrderService
     args = json.loads((root / ARGS).read_bytes().decode("utf-8"))
     assert [item["slice"] for item in args["slices"]] == [SLICE] and [item["id"] for item in args["declared"]] == [DECLARED]
 
@@ -138,7 +138,8 @@ def test_select_with_five_slices_sends_the_one_with_pages_and_skips_the_four_jav
     lines = _out(done).splitlines()
     assert lines[0] == f"wrote {ARGS}" and lines[1].startswith("estimate: 1 slice(s), ")
     reason = ": no page or script in the slice: nothing for the model to read"
-    assert [line.removesuffix(reason) for line in lines[3:]] == [f"skipped {name}" for name in java]
+    assert [line.removesuffix(reason) for line in lines[3:-1]] == [f"skipped {name}" for name in java]
+    assert lines[-1] == f"{SLICE}: 80 server rule(s) sent"
     assert [item["slice"] for item in json.loads((root / ARGS).read_bytes().decode("utf-8"))["slices"]] == [SLICE]
 
 
@@ -175,13 +176,28 @@ def test_apply_all_applies_the_six_proposals_and_renders_the_screens(flow4):
     assert lines[2:] == [f"wrote {SCREENS}"]
 
 
-def test_flow_puts_client_and_server_rules_in_one_conflict_group(flow4):
+def test_flow_puts_each_client_rule_in_a_group_with_its_server_rule(flow4):
     last = _last(flow4[0])
     assert last[QUANTITY]["conflict_group"] == last["AS-ORDINI-011"]["conflict_group"] == "cg#quantity-limit"
     assert last[VAT]["conflict_group"] == last["AS-ORDINI-004"]["conflict_group"] == "cg#vat-length"
     assert last[QUANTITY]["behavior"]["phase"] == "frontend" and last[QUANTITY]["behavior"]["given"]
     assert "conflict_group" not in last["AS-ORDINI-003"]  # a server rule of the module that nobody contradicts
     assert last[DECLARED]["status"] == "refuted"
+
+
+def test_frontend_ingest_run_again_after_apply_makes_no_second_rule(flow4, tmp_path):
+    root = copy_project(flow4[0], tmp_path)
+    before = _last(root)
+    done = run_cli("frontend-ingest", root, "--result", root / "result.json")
+    lines = _out(done).splitlines()
+    assert done.returncode == 1, _out(done) + _err(done)  # rules in the result, and no proposal is born
+    assert lines[:2] == [f"wrote {PROPOSALS}", "created 0, revised 0, rejected 4"]
+    reasons = {line.split(" -- ", 1)[0]: line.split(" -- ", 1)[1] for line in lines[2:]}
+    assert reasons[f"rejected: {_result()['rules'][0]['statement']}"] == f"already in the ledger as {QUANTITY}"
+    assert reasons[f"rejected: {_result()['rules'][1]['statement']}"] == f"already in the ledger as {VAT}"
+    assert any(line.startswith("rejected: state Session expired answer") and "state already named" in line for line in lines[2:])
+    assert json.loads((root / PROPOSALS).read_bytes().decode("utf-8"))["proposals"] == []
+    assert _last(root) == before  # the ingest writes the proposals only
 
 
 def test_the_named_state_is_in_screens_json_under_its_screen(flow4):

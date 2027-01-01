@@ -87,6 +87,21 @@ def test_the_scope_and_the_summary_of_a_verdict_revision_can_be_chosen_and_the_d
     assert bc.verdict_revision(claim, names, judges="x").summary.endswith("by x slice-a, slice-b")  # a fixed order
 
 
+def test_the_conflict_note_names_who_confirmed_once_each_and_in_a_fixed_order():
+    claim = _claim()
+    refuting = _judged("refuted", "no", ("f#9",), "J-9")
+    one = [_judged("confirmed", facts=("f#1",), judge="J-3"), _judged("confirmed", facts=("f#2",), judge="J-1"), refuting]
+    two = [refuting, _judged("confirmed", facts=("f#2",), judge="J-1"), _judged("confirmed", facts=("f#2",), judge="J-1"),
+           _judged("confirmed", facts=("f#1",), judge="J-3")]
+    first, second = bc.verdict_revision(claim, one), bc.verdict_revision(claim, two)
+    note = " [conflicting verdict: confirmed on J-1, J-3; refuted wins]"
+    assert first.claim["refutation"] == "no" + note
+    assert second.claim["refutation"] == first.claim["refutation"]  # two J-1 are one, and the order is not the note's
+    # the same judgements in another order are nothing new: no revision (the note was already there)
+    assert bc.verdict_revision(first.claim, two) is None and bc.verdict_revision(first.claim, list(reversed(one))) is None
+    assert bi.verdict_revision(claim, one).claim["refutation"] == first.claim["refutation"]
+
+
 # -- one predicate of the rule of the server -----------------------------------------------------------------
 
 

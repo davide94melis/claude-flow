@@ -175,6 +175,51 @@ def test_without_a_state_claim_the_render_leaves_the_manifest_alone(tmp_path):
     assert (root / SCREENS_PATH).read_bytes() == before and not (root / MANIFEST).exists()
 
 
+def _manifest(root: Path) -> dict:
+    return json.loads((root / MANIFEST).read_bytes().decode("utf-8"))
+
+
+def test_a_rule_of_the_client_alone_records_the_prompt_and_leaves_the_card_hash_to_the_states(tmp_path):
+    rule = _state("R-1", "A rule: x.", behavior={"given": "g", "when": "w", "then": "t", "phase": "frontend"})
+    root = _project(tmp_path, [rule])
+    cli_frontend.RENDERERS["frontend"](root)
+    manifest = _manifest(root)
+    assert manifest["prompt_versions"] == {"frontend-rules": bridge_frontend.PROMPT_VERSION}
+    assert SCREENS_PATH not in manifest.get("card_hashes", {})
+
+
+def test_a_refuted_rule_of_the_client_still_records_the_prompt_that_made_it(tmp_path):
+    rule = _state("R-1", "A rule: x.", status="refuted", behavior={"given": "g", "phase": "frontend"})
+    root = _project(tmp_path, [rule])
+    cli_frontend.RENDERERS["frontend"](root)
+    assert _manifest(root)["prompt_versions"] == {"frontend-rules": bridge_frontend.PROMPT_VERSION}
+
+
+def test_a_rule_of_the_server_or_of_no_phase_does_not_record_the_prompt(tmp_path):
+    rules = [
+        _state("R-1", "r: x", behavior={"given": "g", "phase": "backend"}),
+        _state("R-2", "r: y", behavior={"given": "g"}),
+        _state("R-3", "r: z", behavior={"given": "g", "phase": 5}),
+    ]
+    root = _project(tmp_path, rules)
+    cli_frontend.RENDERERS["frontend"](root)
+    assert not (root / MANIFEST).exists()
+
+
+def test_a_screens_file_that_cannot_be_written_is_refused_with_its_name(tmp_path, monkeypatch):
+    root = _project(tmp_path, [_state("S-1", "Order list shown: a.")])
+    real = Path.write_bytes
+
+    def deny(self, data):
+        if self.name == "screens.json":
+            raise PermissionError("access denied")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", deny)
+    with pytest.raises(ScanRefused, match="screens.json.*cannot be written.*access denied"):
+        cli_frontend.RENDERERS["frontend"](root)
+
+
 def test_a_refuted_state_leaves_the_screens_on_the_next_render(tmp_path):
     root = _project(tmp_path, [_state("S-1", "Order list shown: a.")])
     cli_frontend.RENDERERS["frontend"](root)

@@ -22,10 +22,14 @@ directory, or a missing ``scan`` layer or checkout. Nothing is written when the 
 
 ``frontend-prepare`` builds the egress-guarded payloads of the purchased slices that hold pages or scripts (``--slices``
 or the selection) and the arguments of the workflow ``sdlc-asis-frontend-rules`` (see ``bridge_frontend``): it prints
-``wrote <args.json>``, the cost estimate and one ``skipped <slice>: <reason>`` line per slice left out. It needs the
-output of ``frontend-extract``. Exit status: 0 done; 1 refused (the gate, a setting, or a payload that the egress guard
-blocks or refuses; the message holds counts only); 2 wrong arguments, a missing selection, ``scan`` or
-``frontend-extract`` run, or a missing checkout.
+``wrote <args.json>``, the cost estimate, one ``skipped <slice>: <reason>`` line per slice left out, then for each slice
+sent ``<slice>: N server rule(s) sent`` and, if a slice had secrets in the JSP tags that the egress filter does not read,
+``note: <slice>: N secret value(s) in JSP tags redacted ...``. On stderr, ``warning: <slice>: no server rules reached
+(the pages import no Java class)`` for a slice that has forms and no rule of the server (the rules come only from the
+``IMPORTS`` of a page to a Java class). It needs the output of ``frontend-extract``. Exit status: 0 done; 1 refused (the
+gate, a setting, a layer, the ledger or the facts malformed, or a payload that the egress guard blocks or refuses; the
+message holds counts only); 2 wrong arguments, a missing selection, ``scan`` or ``frontend-extract`` run, or a missing
+checkout.
 
 ``frontend-ingest`` checks every citation of the workflow result (``--result``) against the sources at the pins and writes
 ``as-is/.work/frontend/proposals.json``, printing ``wrote <path>``, ``created N, revised M, rejected K`` and one
@@ -113,8 +117,10 @@ def _frontend_prepare(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     print(f"wrote {run.path.relative_to(root).as_posix()}")
-    for line in bridge_frontend.summary_lines(run.args):
+    for line in (*bridge_frontend.summary_lines(run.args), *bridge_frontend.server_rule_lines(run.args), *run.notes):
         print(line)
+    for line in run.warnings:
+        print(line, file=sys.stderr)
     return EXIT_OK
 
 
@@ -142,18 +148,25 @@ def _is_screen(item: object) -> bool:
     return isinstance(item, dict) and isinstance(item.get("id"), str)
 
 
+def _is_client_rule(claim: dict) -> bool:
+    """Whether the claim is a rule of the client: a ``behavior`` whose ``phase`` is this phase's (the prompt that made it)."""
+    behavior = claim.get("behavior")
+    return isinstance(behavior, dict) and behavior.get("phase") == bridge_frontend.FRONTEND.phase
+
+
 def _render_frontend(root: Path | str) -> list[str]:
     """The render that follows an ``apply`` of ``frontend`` proposals: ``as-is/fe/screens.json`` with the states of the
     ledger (``fe_outputs.with_states``, the function that ``frontend-extract`` uses too).
 
     The file is the one ``frontend-extract`` wrote: its screens are read from it, not from the repos (the render knows
-    only the project root). When the ledger holds at least one state claim, the manifest takes the prompt version
-    ``frontend-rules`` and the ``card_hash`` of those claims for ``screens.json``. ``be/rules.jsonl`` is not rendered:
+    only the project root). When the ledger holds at least one claim of this phase (a rule of the client, with
+    ``behavior.phase`` ``frontend``, refuted or not, or a state), the manifest takes the prompt version ``frontend-rules``;
+    when it holds a state, the ``card_hash`` of the states for ``screens.json`` too. ``be/rules.jsonl`` is not rendered:
     the rules of the client are not for it (DP04b-11).
 
     Raises:
-        ScanRefused: ``screens.json`` is missing or is not a document of ``frontend-extract``, the ledger cannot be
-            read, or the manifest cannot be refreshed.
+        ScanRefused: ``screens.json`` is missing or is not a document of ``frontend-extract``, cannot be written, the
+            ledger cannot be read, or the manifest cannot be refreshed.
     """
     root = Path(root)
     path = root / fe_outputs.SCREENS_PATH
@@ -167,15 +180,18 @@ def _render_frontend(root: Path | str) -> list[str]:
     if not isinstance(screens, list) or not all(_is_screen(item) for item in screens):
         raise ScanRefused(f"{fe_outputs.SCREENS_PATH} is not a document of `frontend-extract`: run it again")
     claims = _claims_last_rev(root)
-    path.write_bytes(fe_outputs.json_bytes(fe_outputs.with_states(document, claims)))
+    try:
+        path.write_bytes(fe_outputs.json_bytes(fe_outputs.with_states(document, claims)))
+    except OSError as exc:
+        raise ScanRefused(f"{fe_outputs.SCREENS_PATH} cannot be written: {exc}") from exc
     states = fe_outputs.state_claims(claims)
-    if states:
+    if states or any(_is_client_rule(claim) for claim in claims.values()):
         version = bridge_frontend.PROMPT_VERSION
         try:
             refresh_manifest(
                 root,
                 prompt_versions={bridge_frontend.PROMPT_NAME: version},
-                card_hashes={fe_outputs.SCREENS_PATH: card_hash(list(states), version)},
+                card_hashes={fe_outputs.SCREENS_PATH: card_hash(list(states), version)} if states else None,
             )
         except ValueError as exc:
             raise ScanRefused(f"the manifest cannot be refreshed: {exc}") from exc

@@ -64,6 +64,7 @@ USD_PLACES = 4
 REASON_NOT_L1 = "not a level-1 capability of the map"
 REASON_NO_FILE = "no file of a selected slice in a granted and pinned repo"
 REASON_NOTHING = "nothing to name and no declared claim to judge"
+REASON_TEXT = "not valid UTF-8 text"
 
 
 def _area(module: str) -> str:
@@ -435,6 +436,25 @@ def _unique(items: Iterable[Any]) -> list[Any]:
     return list(dict.fromkeys(items))
 
 
+def _encodable(*values: Any) -> bool:
+    """Whether every string of ``values`` can be written as UTF-8: a lone surrogate (an emoji that a JavaScript ``slice``
+    cut in two) cannot, and ``write_proposals`` would stop on it and lose the proposals of the other entries. Phase 4 calls
+    it too (``bridge_frontend_ingest``)."""
+    try:
+        for value in values:
+            if isinstance(value, str):
+                value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _clean(text: str) -> str:
+    """``text`` with what cannot be written as UTF-8 replaced by ``?``: a line of the report is made of the words of the
+    model (an id that it made up, a name)."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def checked_facts(
     bridge: PhaseBridge, label: str, citations: Any, sent: set[str], sources: CitedSources, confidence: float,
     reject: Callable[[str, str], None],
@@ -515,7 +535,7 @@ def verdict_revision(
         reasons = ([old] if old else []) + [r for r in _unique(j.rationale for j in refuting) if r not in parts]
         text = "; ".join(reasons)
         if confirming:
-            note = f" [conflicting verdict: confirmed on {', '.join(j.capability for j in confirming)}; refuted wins]"
+            note = f" [conflicting verdict: confirmed on {', '.join(_judges(confirming))}; refuted wins]"
             if note not in old:
                 text += note
         if claim["status"] == "confirmed":
@@ -545,7 +565,7 @@ class _State:
         self.judged: dict[str, list[Judged]] = defaultdict(list)
 
     def reject(self, description: str, reason: str) -> None:
-        self.rejected.append((description, reason))
+        self.rejected.append((_clean(description), _clean(reason)))
 
     def tree_of(self, tree: Any) -> dict | None:
         """The entry of ``args["trees"]`` named ``tree``; ``None`` unless it is a string that was sent (untrusted input)."""
@@ -562,6 +582,8 @@ class _State:
         label = f"name of {cap}" if isinstance(cap, str) else "<malformed name entry>"
         if not isinstance(cap, str) or confidence is None or not isinstance(description, str):
             return self.reject(label, REASON_NAME_ENTRY)
+        if not _encodable(name, description):
+            return self.reject(label, REASON_TEXT)
         tree = self.tree_of(entry.get("tree"))
         if tree is None:
             return self.reject(label, f"tree not sent to the model: {_shown(entry.get('tree'))}")
@@ -607,10 +629,12 @@ class _State:
         status = self.claims.get(claim_id, {}).get("status")
         if status not in JUDGED_STATUSES:
             return self.reject(label, f"the claim can no longer be judged (status {status})")
+        rationale = _text(item.get("rationale")) or "see the cited code"
+        if not _encodable(rationale):
+            return self.reject(label, REASON_TEXT)
         facts = self.facts(label, item.get("citations"), set(tree["sources"]), VERDICT_CONFIDENCE)
         if facts is None:
             return
-        rationale = _text(item.get("rationale")) or "see the cited code"
         self.judged[claim_id].append(Judged(verdict, cap, tree["tree"], rationale, tuple(facts)))
 
     def revisions(self) -> list[Proposal]:

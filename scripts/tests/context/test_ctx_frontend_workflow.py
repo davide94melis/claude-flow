@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -381,6 +382,163 @@ def test_prompt_of_a_slice_with_scripts_only_has_no_screens_and_no_states(tmp_pa
     prompt = _prompt(tmp_path, slices=[_slice(screens=[], sources=[SCRIPT])])
     assert "nessuna schermata" in prompt and "`screens` vuota" in prompt and "`states` vuoto" in prompt
     assert PAGE not in prompt and SCRIPT in prompt
+
+
+def test_prompt_makes_the_group_compulsory_with_a_conflict_and_forbids_it_without(tmp_path) -> None:
+    _need_node()
+    prompt = _prompt(tmp_path)
+    assert "se `conflicts_with` non è vuoto, `conflict_group` è OBBLIGATORIO" in prompt
+    assert "se è vuoto, omettilo" in prompt
+    assert "solo se `conflicts_with` non è vuoto" not in prompt  # the old wording made the group look optional
+
+
+def test_prompt_examples_are_far_from_the_demo_and_the_agent_is_told_to_choose_its_own(tmp_path) -> None:
+    _need_node()
+    prompt = _prompt(tmp_path)
+    for copied in ("limite-quantita-riga", "Elenco ordini vuoto"):
+        assert copied not in prompt, copied  # an example that the demo itself would produce is copied as it is
+    assert "eta-minima-iscrizione" in prompt and "Prenotazione in attesa di conferma" in prompt
+    assert prompt.count("scegli un nome tuo") == 2  # the slug of the group and the name of a state
+
+
+def test_prompt_says_that_the_placeholders_are_not_counted_in_the_eight_characters_of_a_quote(tmp_path) -> None:
+    _need_node()
+    prompt = _prompt(tmp_path)
+    assert "almeno 8 caratteri non spazio" in prompt
+    assert "i segnaposti ‹…› non contano negli 8 caratteri" in prompt
+
+
+def test_prompt_explains_the_screens_the_slice_reaches_and_the_functions_outside_it(tmp_path) -> None:
+    _need_node()
+    prompt = _prompt(tmp_path)
+    assert "Schermate raggiunte dalla slice" in prompt and "includono uno dei suoi script" in prompt
+    assert "outside the bought slices" in prompt  # the note of a function whose file is not in the slice
+    assert "non scrivere la regola" in prompt  # a rule that needs what the context does not show is not written
+    assert "le regole del server che le schermate raggiunte" in prompt
+    scripts_only = _prompt(tmp_path, slices=[_slice(screens=[], sources=[SCRIPT])])
+    assert "nessuna schermata" in scripts_only and "Schermate raggiunte dalla slice" not in scripts_only
+
+
+# -- lo schema di uscita e quello che legge `frontend-ingest` -------------------------------------------------------
+
+
+def _output_schema() -> dict:
+    """`OUTPUT_SCHEMA` del workflow, valutato da node (il file non si importa: ha `return` e `budget` al livello alto)."""
+    text = RULES.read_text(encoding="utf-8")
+    code = text[text.index("const CITATION_SCHEMA"):text.index("function declaredFor")]
+    proc = subprocess.run(
+        [NODE, "-e", code + "\nprocess.stdout.write(JSON.stringify(OUTPUT_SCHEMA))"],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+class _Spy(dict):
+    """A dict that remembers the keys that `ingest` asks it for."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.asked: set[str] = set()
+
+    def get(self, key, default=None):
+        self.asked.add(key)
+        return super().get(key, default)
+
+
+class _Sources:
+    """What `CitedSources` gives an ingest: the text of a cited file and its redacted lines."""
+
+    def read(self, _source):
+        text = "const LIMIT = 9999;"
+        return text, [text]
+
+
+def _ingest_state():
+    from sdlc_asis import bridge_frontend_ingest as bi
+
+    args = {
+        "slices": [{"slice": "r:m", "sources": ["@r/a.js"], "screens": ["@r/a.jsp"], "server_rules": ["AS-M-001"]}],
+        "declared": [{"id": "AS-ARCH-001", "slices": ["r:m"]}],
+    }
+    declared = {"id": "AS-ARCH-001", "rev": 1, "kind": "declared", "status": "declared", "statement": "s", "evidence": []}
+    server = {
+        "id": "AS-M-001", "rev": 1, "kind": "design-recovery", "status": "inferred", "statement": "s", "evidence": [],
+        "behavior": {"given": "g", "when": "w", "then": "t"},
+    }
+    return bi._State(args, {"AS-ARCH-001": declared, "AS-M-001": server}, _Sources())
+
+
+CITATION = {"source_file": "@r/a.js", "locator": "L1", "quote": "const LIMIT = 9999;"}
+FULL_RULE = {
+    "slice": "r:m", "screens": ["@r/a.jsp"], "statement": "s", "given": "g", "when": "w", "then": "t", "confidence": 0.5,
+    "citations": [CITATION], "conflicts_with": ["AS-M-001"], "conflict_group": "x",
+}
+FULL_STATE = {"slice": "r:m", "screen": "@r/a.jsp", "name": "Two words", "description": "d", "citations": [CITATION]}
+FULL_VERDICT = {"slice": "r:m", "claim_id": "AS-ARCH-001", "verdict": "refuted", "rationale": "r", "citations": [CITATION]}
+
+
+def _asked(method: str, entry: dict) -> set[str]:
+    spy = _Spy(entry)
+    getattr(_ingest_state(), method)(spy)
+    return spy.asked
+
+
+def test_the_output_schema_has_the_properties_that_frontend_ingest_reads() -> None:
+    _need_node()
+    schema = _output_schema()
+    rule, state, verdict = (schema["properties"][name]["items"]["properties"] for name in ("rules", "states", "verdicts"))
+    # the workflow adds `slice` to every entry it hands over: the agent does not give it
+    assert set(rule) | {"slice"} == _asked("rule", FULL_RULE)
+    assert set(state) | {"slice"} == _asked("state", FULL_STATE)
+    assert set(verdict) | {"slice"} == _asked("verdict", FULL_VERDICT)
+    citation = rule["citations"]["items"]
+    assert set(citation["properties"]) == {"source_file", "locator", "quote"} == set(citation["required"])
+    for name in ("rules", "states", "verdicts"):
+        assert schema["properties"][name]["items"]["properties"]["citations"]["minItems"] == 1
+    assert set(schema["properties"]) == set(schema["required"]) == {"rules", "states", "verdicts"}
+
+
+def test_the_output_schema_requires_what_frontend_ingest_turns_the_entry_away_for() -> None:
+    _need_node()
+    schema = _output_schema()
+    required = {name: set(schema["properties"][name]["items"]["required"]) for name in ("rules", "states", "verdicts")}
+    for key in ("statement", "given", "when", "then", "confidence"):
+        state = _ingest_state()
+        state.rule({name: value for name, value in FULL_RULE.items() if name != key})
+        assert state.rejected[0][1].startswith("malformed rule") and key in required["rules"], key
+    for key in ("screen", "name", "description"):
+        state = _ingest_state()
+        state.state({name: value for name, value in FULL_STATE.items() if name != key})
+        assert state.rejected[0][1].startswith("malformed state") and key in required["states"], key
+    for key in ("claim_id", "verdict"):
+        state = _ingest_state()
+        state.verdict({name: value for name, value in FULL_VERDICT.items() if name != key})
+        assert state.rejected[0][1].startswith("malformed verdict") and key in required["verdicts"], key
+    for name in ("rules", "states", "verdicts"):
+        assert "citations" in required[name]  # an entry with none valid is turned away: the schema asks for one
+
+
+def test_the_output_schema_has_the_limits_that_frontend_ingest_checks() -> None:
+    _need_node()
+    from sdlc_asis import bridge_capabilities as bc
+    from sdlc_asis import bridge_frontend_ingest as bi
+    from sdlc_asis.spans import parse_locator
+
+    schema = _output_schema()
+    rule, state, verdict = (schema["properties"][name]["items"]["properties"] for name in ("rules", "states", "verdicts"))
+    assert rule["conflict_group"]["pattern"] == f"^{bi._SLUG.pattern}$"
+    assert rule["conflict_group"]["maxLength"] == bi.MAX_SLUG_CHARS == 40
+    assert state["name"]["maxLength"] == bc.MAX_NAME_CHARS == 80
+    assert state["description"]["maxLength"] == bc.MAX_DESCRIPTION_CHARS == 300
+    assert verdict["verdict"]["enum"] == list(bc.VERDICTS) == ["confirmed", "refuted"]
+    assert (rule["confidence"]["minimum"], rule["confidence"]["maximum"]) == (0, 1)  # `_confidence` clamps to 0..1
+    locator = re.compile(rule["citations"]["items"]["properties"]["locator"]["pattern"])
+    for text in ("L1", "L10", "L10-L12"):  # what the ingest reads, the schema lets the agent write
+        parse_locator(text)
+        assert locator.fullmatch(text), text
+    for text in ("1", "L1-12", "l1", "L", "L1-"):  # and what it does not read, the schema does not let through
+        assert locator.fullmatch(text) is None, text
 
 
 # -- nessun I/O e README --------------------------------------------------------------------------------------------
