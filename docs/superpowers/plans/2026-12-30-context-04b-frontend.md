@@ -486,11 +486,11 @@ def test_capabilities_build_after_the_extract(...): ...        # la fase 6 legge
   - push. Se il terminale dà 403, lo fa l'utente da VS Code.
 
   Dopo l'atterraggio, un commit `docs(context)` completa la riga 04b dell'indice.
-  - La Parte 2 non atterra senza il Task 9: le frasi della skill e dell'estratto sul filtro di `render_rules` (`be/rules.jsonl` non contiene le regole del client) sono vere solo dopo quel commit.
+  - La Parte 2 non atterra senza il Task 9: le frasi della skill e dell'estratto sul filtro di `render_rules` (`be/rules.jsonl` non contiene le regole del client) sono vere solo dopo quel commit. *(Task 9 eseguito il 2026-12-31, dopo i Task 10-14, con il consenso di Davide: tre commit `core:` (filtro e test, contratti §5, docstring del modulo `bridge`) e un commit della fase 4 con l'asserzione nel test di flusso.)*
 - **Da segnalare a Davide** (nessuna modifica nostra):
   - il rename degli helper privati di `bridge_common`, previsto dal Task 15 del piano 04a, romperebbe gli import di `bridge_capabilities.py` (righe 30-33), e quindi il registro di tutti i comandi;
   - il piano 04a prevede una sezione «6. Piano 04a» nell'estratto, ma la 6 è già del 04d;
   - `egress` non redige i segreti scritti nei tag JSTL/JSP (`<c:set var="dbPassword" value="…">`, `<jsp:setProperty property="password" value="…">`) né nei `<meta name="api-key" content="…">`, e i Task 3-4 del 04a non li coprono. Non copre nemmeno un token nella query di un URL (`?api_key=…`) né la parte di una password prima della `@` in un URL con credenziali. Finché non li copre, la fase 4 redige da sola i tre tag (`bridge_frontend.redact_tags`), e la difesa si toglie quando `egress` li copre;
   - `discovery_render` (`assessment.md`) elenca solo i gruppi dei claim `declared`: i gruppi nati nella fase 4 non compaiono nell'assessment;
   - la riga 04a dell'indice dei piani dice ancora «da scrivere», senza il link al piano `2026-12-28-context-04a-db.md`: è della corsia A;
-  - con il Task 9 cambiano `render_rules` e i contratti §5.
+  - con il Task 9 cambiano `render_rules` e i contratti §5; restano da allineare due testi della corsia A che dicono ancora che `render_rules` non filtra: la guida d'ingresso (riga ~147) e la riga R91 della sezione 4 dell'estratto.
