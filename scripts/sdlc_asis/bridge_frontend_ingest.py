@@ -55,6 +55,7 @@ from .bridge_common import (
 )
 from .bridge_frontend import FRONTEND, JUDGED_STATUSES, PAYLOAD_LANGUAGE, PROMPT_VERSION, SERVER_PHASE
 from .capabilities import rule_claims
+from .fe_outputs import name_key, state_of
 from .inventory import INVENTORY_PATH
 from .scan import ScanEnvironmentError, _claims_last_rev, _settings, _targets
 from .writer import Proposal, ledger_sha256, next_claim_id, revise, write_proposals
@@ -103,10 +104,6 @@ def _by_key(items: Any, key: str) -> dict[str, dict]:
     }
 
 
-def _name_key(name: str) -> str:
-    return " ".join(name.split()).casefold()
-
-
 def _is_server_rule(claim: Mapping[str, Any] | None, claim_id: str) -> bool:
     """A live rule of the server: ``capabilities.rule_claims`` (design-recovery with a ``behavior.given``, not refuted)
     that is not the rule of another phase (``behavior.phase`` absent or ``backend``, DP04b-11)."""
@@ -114,18 +111,6 @@ def _is_server_rule(claim: Mapping[str, Any] | None, claim_id: str) -> bool:
         return False
     phase = claim["behavior"].get("phase")
     return not (isinstance(phase, str) and phase != SERVER_PHASE)
-
-
-def _state_of(claim: Mapping[str, Any]) -> tuple[str, str] | None:
-    """``(screen, name key)`` of a claim that names a state of a screen (DP04b-12), else ``None``: a ``design-recovery``
-    claim that is not refuted, has no ``behavior`` and one screen in its scope, with the statement ``<name>: <text>``."""
-    scope, statement = claim.get("scope"), claim.get("statement")
-    screens = scope.get("screens") if isinstance(scope, dict) else None
-    if claim.get("kind") != "design-recovery" or claim.get("status") == "refuted" or "behavior" in claim:
-        return None
-    if not (isinstance(screens, list) and len(screens) == 1 and isinstance(screens[0], str)):
-        return None
-    return (screens[0], _name_key(statement.partition(":")[0])) if isinstance(statement, str) and ":" in statement else None
 
 
 # ---------------------------------------------------------------------------
@@ -193,7 +178,7 @@ class _State:
         self.declared = _by_key(args.get("declared"), "id")
         self.claims, self.sources, self.ids = claims, sources, set(claims)
         self.groups = {claim["conflict_group"] for claim in claims.values() if isinstance(claim.get("conflict_group"), str)}
-        self.named = {key for key in map(_state_of, claims.values()) if key is not None}
+        self.named = {key for key in map(state_of, claims.values()) if key is not None}
         self.rejected: list[tuple[str, str]] = []
         self.created: list[Proposal] = []
         self.regrouped: dict[str, Proposal] = {}  # server rule id -> the revise that puts it in a group, one per run
@@ -355,7 +340,7 @@ class _State:
         if not description or len(description) > MAX_DESCRIPTION_CHARS:
             return self.reject(label, REASON_DESCRIPTION)
         name = " ".join(name.split())
-        if (screen, _name_key(name)) in self.named:
+        if (screen, name_key(name)) in self.named:
             return self.reject(label, f"state already named for {screen}: {name}")
         facts = self.facts(label, entry.get("citations"), set(item.get("sources") or []), STATE_CONFIDENCE)
         if facts is None:
@@ -364,7 +349,7 @@ class _State:
         claim_id = self.new_id(label, module)
         if claim_id is None:
             return
-        self.named.add((screen, _name_key(name)))
+        self.named.add((screen, name_key(name)))
         claim = {
             "id": claim_id, "rev": 1, "statement": f"{name}: {description}", "kind": "design-recovery", "status": "inferred",
             "evidence": [fact["fact_id"] for fact in facts],

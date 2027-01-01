@@ -17,8 +17,10 @@ Files (DP04b-7):
   every link in the order of the page (``target`` as the page writes it with ``*`` for an expression, ``kind``,
   ``line``, and ``screen``: the page of the graph the target resolves to, the page itself included, or ``null``), the
   scripts it includes (``@<repo>/<path>``), ``errors`` (the ``sendError`` responses: status, line and the text of
-  the condition of the ``if`` that holds it) and ``states`` (an empty list: the model names the states in part 2). A
-  form is identified by its ``name`` or by ``form@L<line>`` (``fe_markup.Form.key``).
+  the condition of the ``if`` that holds it) and ``states`` (the names the model gave to the states of the screen, one
+  ``{claim, name, description}`` per claim of the ledger that is not refuted, in the order of the ids; ``[]`` until a
+  state is accepted: see ``with_states``). A form is identified by its ``name`` or by ``form@L<line>``
+  (``fe_markup.Form.key``).
 * ``navigation.json`` and ``navigation.graphml``: the screens and the ``NAVIGATES`` edges with their kind and line
   (the first occurrence of each pair, as in the layer). A self link is in neither.
 * ``fields.csv``: ``screen,form,field,type,required,maxlength,pattern,line``, one row per ``(screen, form, field)``
@@ -46,8 +48,9 @@ Which files are read (DP04b-2): the rows of ``inventory.inventory_rows(snapshot,
 file that is not UTF-8 text (``non-utf8``, ``binary``, a link, a submodule) is a ``partial-parse`` with reason
 ``not-utf8``: there is no fallback to ISO-8859-1 (a legacy JSP in that charset is reported, not guessed).
 
-The command refuses in this order (DP04b-9): gate, settings, layers, checkouts. Exit statuses are those of
-``cli_frontend``.
+The command refuses in this order (DP04b-9): gate, settings, layers, the ledger, checkouts. Exit statuses are those of
+``cli_frontend``. It reads the ledger only for the states of ``screens.json``: a second run does not lose the states that
+``apply`` has accepted since the first (``cli_frontend`` renders the same file after an ``apply`` of the phase).
 """
 from __future__ import annotations
 
@@ -80,7 +83,7 @@ from .fe_script import Constant, Function, handler_function
 from .graph import LAYER_ORDER, Node, _csv_bytes, merge_layers, read_layer, write_layer
 from .inventory import inventory_rows
 from .repos import RepoError
-from .scan import ScanEnvironmentError, ScanRefused, _gate, _open, _settings, _targets
+from .scan import ScanEnvironmentError, ScanRefused, _claims_last_rev, _gate, _open, _settings, _targets
 from .spans import repo_source
 from .writer import refresh_manifest
 
@@ -105,12 +108,16 @@ __all__ = [
     "fields_rows",
     "frontend_files",
     "json_bytes",
+    "name_key",
     "navigation_document",
     "navigation_graphml",
     "report_document",
     "screens_document",
+    "state_claims",
+    "state_of",
     "summary_line",
     "validation_document",
+    "with_states",
 ]
 
 EXTRACTOR = "frontend-static"
@@ -260,13 +267,64 @@ def _screen_entry(
     return entry
 
 
-def screens_document(files: _Files, result: LayerResult) -> dict[str, Any]:
-    """``screens.json``: ``{"screens": [...]}``, one entry per page, in the order of the ids of the screens."""
+def screens_document(
+    files: _Files, result: LayerResult, claims: Mapping[str, Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
+    """``screens.json``: ``{"screens": [...]}``, one entry per page, in the order of the ids of the screens.
+
+    ``claims`` are the last revisions of the ledger (``scan._claims_last_rev``): the ``states`` of the screens are the
+    ones they name (``with_states``). Without them no screen has a state.
+    """
     by_path = _by_path(files)
     pages = _pages(by_path)
     page_keys = {(file.repo, file.path) for file in pages}
     index = _PageIndex(by_path)
-    return {"screens": [_screen_entry(file, page_keys, result, index) for file in pages]}
+    document = {"screens": [_screen_entry(file, page_keys, result, index) for file in pages]}
+    return with_states(document, claims or {})
+
+
+# -- the states of the screens (DP04b-12) -----------------------------------------------------------------------------
+
+
+def name_key(name: str) -> str:
+    """A name as the ledger compares the names of the states of one screen: blanks collapsed, case ignored."""
+    return " ".join(name.split()).casefold()
+
+
+def state_of(claim: Mapping[str, Any]) -> tuple[str, str] | None:
+    """``(screen, name key)`` of a claim that names a state of a screen (DP04b-12), else ``None``: a ``design-recovery``
+    claim that is not refuted, has no ``behavior`` and one screen in its scope, with the statement ``<name>: <text>``."""
+    scope, statement = claim.get("scope"), claim.get("statement")
+    screens = scope.get("screens") if isinstance(scope, dict) else None
+    if claim.get("kind") != "design-recovery" or claim.get("status") == "refuted" or "behavior" in claim:
+        return None
+    if not (isinstance(screens, list) and len(screens) == 1 and isinstance(screens[0], str)):
+        return None
+    return (screens[0], name_key(statement.partition(":")[0])) if isinstance(statement, str) and ":" in statement else None
+
+
+def state_claims(claims: Mapping[str, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The last revisions among ``claims`` that name a state of a screen (``state_of``), ordered by id."""
+    return sorted((claim for claim in claims.values() if state_of(claim) is not None), key=lambda claim: claim["id"])
+
+
+def with_states(document: dict[str, Any], claims: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Set the ``states`` of every screen of ``document`` (``{"screens": [...]}``) from the claims of the ledger, and
+    return ``document``: ``{claim, name, description}`` for each state claim of the screen (the id of the screen without
+    ``SC:`` is the one in the scope of the claim), in the order of the claim ids. The old ``states`` are replaced.
+
+    It is the one place that writes them: ``frontend-extract`` gets them through ``screens_document``, and the render
+    that follows an ``apply`` of the phase calls it on the file that is already there, so the two give the same bytes.
+    """
+    found: dict[str, list[dict[str, str]]] = {}
+    for claim in state_claims(claims):
+        name, _, description = claim["statement"].partition(":")
+        found.setdefault(claim["scope"]["screens"][0], []).append(
+            {"claim": claim["id"], "name": " ".join(name.split()), "description": " ".join(description.split())}
+        )
+    for screen in document["screens"]:
+        screen["states"] = found.get(screen["id"].removeprefix("SC:"), [])
+    return document
 
 
 # -- navigation.json and navigation.graphml ---------------------------------------------------------------------------
@@ -506,11 +564,11 @@ def _read_perimeter(root: Path, cfg: dict[str, str], targets: list) -> list[Fron
     return files
 
 
-def _rendered(files: _Files, result: LayerResult) -> dict[str, bytes]:
+def _rendered(files: _Files, result: LayerResult, claims: Mapping[str, Mapping[str, Any]]) -> dict[str, bytes]:
     """The bytes of the frontier and of the six files of ``as-is/fe/``, by path, in the order they are written."""
     return {
         FRONTIER_PATH: _csv_bytes(FRONTIER_COLUMNS, list(result.frontier)),
-        SCREENS_PATH: json_bytes(screens_document(files, result)),
+        SCREENS_PATH: json_bytes(screens_document(files, result, claims)),
         NAVIGATION_PATH: json_bytes(navigation_document(result)),
         GRAPHML_PATH: navigation_graphml(result).encode("utf-8"),
         FIELDS_PATH: fields_bytes(fields_rows(files)),
@@ -546,7 +604,8 @@ def extract(
 
     Gate and settings as for ``scan`` (only ``access: granted`` repos with a ``commit_pin`` are read, from git objects
     at the pin). The ``scan`` layer must exist; the ``backend`` layer is optional, and without it every call of the
-    client goes to the frontier (a warning says so). Nothing is written if the gate, a setting, a layer or a checkout
+    client goes to the frontier (a warning says so). The ledger is read, never written: the states of the screens in
+    ``screens.json`` come from its claims. Nothing is written if the gate, a setting, a layer, the ledger or a checkout
     fails.
 
     From the first write on, a failure (a file that cannot be written, layers that cannot be merged, a manifest that
@@ -559,8 +618,9 @@ def extract(
         do not stop the run, and a missing ``backend`` layer) and the summary line.
 
     Raises:
-        ScanRefused: the project fails the gate, a setting is invalid, a layer is incomplete or malformed, no repo is
-            granted and pinned, or the outputs cannot be written, merged or recorded in the manifest.
+        ScanRefused: the project fails the gate, a setting is invalid, a layer is incomplete or malformed, the ledger
+            cannot be read, no repo is granted and pinned, or the outputs cannot be written, merged or recorded in the
+            manifest.
         ScanEnvironmentError: the ``scan`` layer is missing, git is missing, or a checkout is missing or does not
             hold its pin.
     """
@@ -568,6 +628,7 @@ def extract(
     warnings = _gate(root, sdlc_local, checkouts_dir)
     cfg = _settings(root, sdlc_local, checkouts_dir)
     endpoints, backend_present = _read_layers(root / "as-is")
+    claims = _claims_last_rev(root)  # for the states of the screens: apply puts them in the ledger, not this command
     if not backend_present:
         warnings.append(
             "the backend layer of the graph is missing: every call of the client goes to the frontier "
@@ -578,5 +639,5 @@ def extract(
         raise ScanRefused("no repo of perimeter.repos in the landscape is granted and pinned: nothing to extract")
     files = _read_perimeter(root, cfg, targets)
     result = build_layer(files, endpoints)
-    written = _write(root, result, _rendered(files, result))
+    written = _write(root, result, _rendered(files, result, claims))
     return ExtractRun(written, warnings, summary_line(result))
